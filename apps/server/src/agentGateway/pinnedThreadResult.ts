@@ -207,6 +207,33 @@ export const makePinnedThreadResultReader = (
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const readNativeCompletion = yield* makeNativeTurnCompletionReader;
+    // A message natively steered into a live turn never opens a turn of its own, so no turn
+    // carries it as its pending message. The live turn answers it, and settles it.
+    const readSteeredTurn = (threadId: ThreadId, messageId: string | null) =>
+      Effect.gen(function* () {
+        if (messageId === null) return undefined;
+        const message = (yield* sql<{
+          createdAt: string;
+          turnId: string | null;
+          startsNewTurn: number | null;
+        }>`
+          SELECT created_at AS "createdAt", turn_id AS "turnId", starts_new_turn AS "startsNewTurn"
+          FROM projection_thread_messages
+          WHERE thread_id = ${threadId} AND message_id = ${messageId} AND role = 'user'
+        `)[0];
+        if (!message || message.startsNewTurn !== 0) return undefined;
+        const turns = (yield* dependencies.projectionTurns.listByThreadId({ threadId })).filter(
+          (entry) => entry.turnId !== null,
+        );
+        if (message.turnId !== null) return turns.find((entry) => entry.turnId === message.turnId);
+        const live = turns
+          .filter((entry) => entry.requestedAt <= message.createdAt)
+          .toSorted((left, right) => right.requestedAt.localeCompare(left.requestedAt))[0];
+        // A turn that ended before the steer arrived did not take it.
+        return live && (live.completedAt === null || live.completedAt >= message.createdAt)
+          ? live
+          : undefined;
+      });
     const read = (
       pin: PinnedThreadTarget,
       hops: number,
@@ -253,7 +280,7 @@ export const makePinnedThreadResultReader = (
                   turnId: TurnId.makeUnsafe(pin.runId),
                 }),
               )
-            : (yield* dependencies.projectionTurns.listByThreadId({ threadId }))
+            : ((yield* dependencies.projectionTurns.listByThreadId({ threadId }))
                 .filter(
                   (entry) => entry.turnId !== null && entry.pendingMessageId === pin.messageId,
                 )
@@ -261,7 +288,7 @@ export const makePinnedThreadResultReader = (
                   (left, right) =>
                     left.requestedAt.localeCompare(right.requestedAt) ||
                     (left.turnId ?? "").localeCompare(right.turnId ?? ""),
-                )[0];
+                )[0] ?? (yield* readSteeredTurn(threadId, pin.messageId)));
         if (!turn || turn.turnId === null) {
           if (pin.runId !== null) {
             return result("interrupted", pin.runId, AWAITED_RUN_UNAVAILABLE);

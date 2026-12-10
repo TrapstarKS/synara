@@ -12,12 +12,15 @@ import { ThreadId, type OrchestrationThreadActivity, type TurnId } from "@synara
 import { useEffect, useMemo } from "react";
 
 import { deriveWorkLogEntries, isLatestTurnSettled, type WorkLogEntry } from "../../session-logic";
-import { useStore } from "../../store";
 import { createThreadSelector } from "../../storeSelectors";
-import { retainThreadDetailSubscription } from "../../threadDetailSubscriptionRetention";
 import type { Thread } from "../../types";
 import { enrichSubagentWorkEntries, resolveComposerStripWorkLogEntries } from "../ChatView.logic";
 import { createRelevantWorkLogThreadsSelector } from "../ChatView.selectors";
+import {
+  retainChatThreadDetail,
+  useChatPeerEnvironmentId,
+  useChatScopedStore,
+} from "./chatEnvironmentScope";
 import {
   deriveEnvironmentSubagentRoster,
   EMPTY_ENVIRONMENT_SUBAGENT_ROSTER,
@@ -86,7 +89,9 @@ export function useSubagentStripSource(input: {
   // PARENT thread's activities so all sibling subagents (plus a way back to the
   // main thread) stay visible, with the open subagent marked as viewed.
   const stripParentThreadId = activeThread?.parentThreadId ?? null;
-  const stripParentThread = useStore(
+  // A peer thread's parent, children and sessions live in that peer's store partition.
+  const peerEnvironmentId = useChatPeerEnvironmentId();
+  const stripParentThread = useChatScopedStore(
     useMemo(() => createThreadSelector(stripParentThreadId), [stripParentThreadId]),
   );
   // Deep links can land on a subagent thread before the parent has a detail
@@ -95,8 +100,8 @@ export function useSubagentStripSource(input: {
     if (!stripParentThreadId) {
       return;
     }
-    return retainThreadDetailSubscription(stripParentThreadId);
-  }, [stripParentThreadId]);
+    return retainChatThreadDetail(peerEnvironmentId, stripParentThreadId);
+  }, [peerEnvironmentId, stripParentThreadId]);
   const sourceThread = stripParentThread ?? activeThread;
   const stripSourceThreadId = sourceThread?.id ?? null;
   const stripSourceActivities = sourceThread?.activities ?? EMPTY_ACTIVITIES;
@@ -161,7 +166,7 @@ export function useSubagentStripSource(input: {
     () => stripRawWorkLogEntries.some((entry) => (entry.subagents?.length ?? 0) > 0),
     [stripRawWorkLogEntries],
   );
-  const stripRelevantWorkLogThreads = useStore(
+  const stripRelevantWorkLogThreads = useChatScopedStore(
     useMemo(
       () =>
         createRelevantWorkLogThreadsSelector({
@@ -213,13 +218,13 @@ export function useSubagentStripSource(input: {
     }
     const releases = liveSubagentThreadIdsKey
       .split("\n")
-      .map((threadId) => retainThreadDetailSubscription(ThreadId.makeUnsafe(threadId)));
+      .map((threadId) => retainChatThreadDetail(peerEnvironmentId, ThreadId.makeUnsafe(threadId)));
     return () => {
       for (const release of releases) {
         release();
       }
     };
-  }, [liveSubagentThreadIdsKey]);
+  }, [liveSubagentThreadIdsKey, peerEnvironmentId]);
   const backgroundedSubagentToolUseIds = useMemo(
     () => collectBackgroundedSubagentToolUseIds(stripSourceActivities),
     [stripSourceActivities],
@@ -285,7 +290,7 @@ export function useThreadSubagentRoster(threadId: ThreadId): {
   roster: EnvironmentSubagentRoster;
   source: SubagentStripSource;
 } {
-  const thread = useStore(useMemo(() => createThreadSelector(threadId), [threadId]));
+  const thread = useChatScopedStore(useMemo(() => createThreadSelector(threadId), [threadId]));
   const source = useSubagentStripSource({
     activeThread: thread,
     latestTurnSettled: isLatestTurnSettled(thread?.latestTurn ?? null, thread?.session ?? null),

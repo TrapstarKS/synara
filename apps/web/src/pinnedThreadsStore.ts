@@ -11,6 +11,11 @@ import { normalizePinnedIds, pinId, prunePinnedIds, unpinId } from "./pinning.lo
 
 interface PinnedThreadsStoreState {
   pinnedThreadIds: ThreadId[];
+  // Pins live on the server (`isPinned`) so every client shows the same ones. Ids saved here
+  // by older versions are pushed to the server once, then this list is retired: keeping it
+  // would let a stale device re-pin a thread another device just unpinned.
+  legacyPinsMigrated: boolean;
+  completeLegacyMigration: () => void;
   pinThread: (threadId: ThreadId) => void;
   unpinThread: (threadId: ThreadId) => void;
   togglePinnedThread: (threadId: ThreadId) => void;
@@ -23,9 +28,18 @@ export const usePinnedThreadsStore = create<PinnedThreadsStoreState>()(
   persist(
     (set) => ({
       pinnedThreadIds: [],
+      legacyPinsMigrated: false,
+      completeLegacyMigration: () => {
+        set((state) =>
+          state.legacyPinsMigrated && state.pinnedThreadIds.length === 0
+            ? state
+            : { legacyPinsMigrated: true, pinnedThreadIds: [] },
+        );
+      },
       pinThread: (threadId) => {
         if (threadId.length === 0) return;
         set((state) => {
+          if (state.legacyPinsMigrated) return state;
           const result = pinId(state.pinnedThreadIds, threadId);
           if (!result.changed) {
             return state;
@@ -50,6 +64,7 @@ export const usePinnedThreadsStore = create<PinnedThreadsStoreState>()(
       togglePinnedThread: (threadId) => {
         if (threadId.length === 0) return;
         set((state) => {
+          if (state.legacyPinsMigrated) return state;
           if (state.pinnedThreadIds.includes(threadId)) {
             return { pinnedThreadIds: unpinId(state.pinnedThreadIds, threadId).pinnedIds };
           }
@@ -70,14 +85,19 @@ export const usePinnedThreadsStore = create<PinnedThreadsStoreState>()(
       storage: createJSONStorage(getExecutionStorage),
       partialize: (state) => ({
         pinnedThreadIds: normalizePinnedIds(state.pinnedThreadIds),
+        legacyPinsMigrated: state.legacyPinsMigrated,
       }),
       merge: (persistedState, currentState) => {
-        const candidate =
-          (persistedState as Partial<Pick<PinnedThreadsStoreState, "pinnedThreadIds">> | undefined)
-            ?.pinnedThreadIds ?? [];
+        const persisted = persistedState as
+          | Partial<Pick<PinnedThreadsStoreState, "pinnedThreadIds" | "legacyPinsMigrated">>
+          | undefined;
+        const legacyPinsMigrated = persisted?.legacyPinsMigrated === true;
         return {
           ...currentState,
-          pinnedThreadIds: normalizePinnedIds(candidate),
+          legacyPinsMigrated,
+          pinnedThreadIds: legacyPinsMigrated
+            ? []
+            : normalizePinnedIds(persisted?.pinnedThreadIds ?? []),
         };
       },
     },

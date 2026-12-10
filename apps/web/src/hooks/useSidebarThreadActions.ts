@@ -160,6 +160,10 @@ export function useSidebarThreadActions(input: {
   const pinThreadLocally = usePinnedThreadsStore((store) => store.pinThread);
   const unpinThread = usePinnedThreadsStore((store) => store.unpinThread);
   const prunePinnedThreads = usePinnedThreadsStore((store) => store.prunePinnedThreads);
+  const completeLegacyPinMigration = usePinnedThreadsStore(
+    (store) => store.completeLegacyMigration,
+  );
+  const legacyPinsMigrated = usePinnedThreadsStore((store) => store.legacyPinsMigrated);
   const removeThreadFromSplitViews = useSplitViewStore((store) => store.removeThreadFromSplitViews);
   const clearTemporaryThread = useTemporaryThreadStore((store) => store.clearTemporaryThread);
   const removeFromSelection = useThreadSelectionStore((store) => store.removeFromSelection);
@@ -659,28 +663,41 @@ export function useSidebarThreadActions(input: {
   }, [sidebarThreads, threadsHydrated, prunePinnedThreads]);
 
   useEffect(() => {
-    if (!threadsHydrated || persistedPinnedThreadIds.length === 0) return;
+    if (!threadsHydrated || legacyPinsMigrated) return;
     const threadsById = new Map(sidebarThreads.map((thread) => [thread.id, thread] as const));
+    const migrations: Promise<void>[] = [];
+    let inFlight = false;
     for (const threadId of persistedPinnedThreadIds) {
       const thread = threadsById.get(threadId);
+      if (!thread || thread.isPinned === true) continue;
       if (
-        !thread ||
-        thread.isPinned === true ||
         optimisticPinnedStateByThreadIdRef.current.has(threadId) ||
         legacyPinMigrationThreadIdsRef.current.has(threadId)
       ) {
+        inFlight = true;
         continue;
       }
       legacyPinMigrationThreadIdsRef.current.add(threadId);
-      void dispatchThreadPinnedState(threadId, true)
-        .catch((error) => {
-          console.error("Failed to migrate pinned thread state", { threadId, error });
-        })
-        .finally(() => {
+      migrations.push(
+        dispatchThreadPinnedState(threadId, true).finally(() => {
           legacyPinMigrationThreadIdsRef.current.delete(threadId);
-        });
+        }),
+      );
     }
-  }, [dispatchThreadPinnedState, sidebarThreads, threadsHydrated, persistedPinnedThreadIds]);
+    if (inFlight) return;
+    // Every saved pin is on the server (or its thread is gone): retire the local list so
+    // it cannot override pins and unpins made on other devices.
+    void Promise.all(migrations).then(completeLegacyPinMigration, (error) => {
+      console.error("Failed to migrate pinned thread state", { error });
+    });
+  }, [
+    completeLegacyPinMigration,
+    dispatchThreadPinnedState,
+    legacyPinsMigrated,
+    sidebarThreads,
+    threadsHydrated,
+    persistedPinnedThreadIds,
+  ]);
 
   const deleteThread = useCallback(
     async (

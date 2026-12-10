@@ -256,6 +256,8 @@ function makeTestLayer(options?: {
     readonly id: string;
     readonly enabled?: boolean;
     readonly modelSelection?: unknown;
+    readonly sourceThreadId?: string | null;
+    readonly targetThreadId?: string | null;
   }> = [];
   const automationDeletes: string[] = [];
   const runNowCalls: string[] = [];
@@ -528,11 +530,15 @@ function makeTestLayer(options?: {
       readonly id: string;
       readonly enabled?: boolean;
       readonly modelSelection?: unknown;
+      readonly sourceThreadId?: string | null;
+      readonly targetThreadId?: string | null;
     }) => {
       automationUpdates.push({
         id: String(input.id),
         ...(input.enabled === undefined ? {} : { enabled: input.enabled }),
         ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
+        ...(input.sourceThreadId === undefined ? {} : { sourceThreadId: input.sourceThreadId }),
+        ...(input.targetThreadId === undefined ? {} : { targetThreadId: input.targetThreadId }),
       });
       return Effect.succeed({ id: input.id, prompt: "" });
     },
@@ -5278,6 +5284,280 @@ it.effect("restartCoordinator stops the provider session and re-fires the heartb
       ))._tag,
       "Failure",
     );
+  }).pipe(Effect.provide(harness.layer));
+});
+
+// Hub "Clear": a fresh run of the same hub. The helper seeds one hub with a
+// running linked-repo worker, a group thread, per-run state and an ordinary
+// chat in the linked repo that must never be touched.
+const seedClearableHub = (harness: ReturnType<typeof makeTestLayer>, requestId: string) =>
+  Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    const workRepository = yield* HubWorkRepository;
+    const overview = yield* configureTestGroup(service, requestId, { goal: "Ship the thing" });
+    const oldCoordinatorId = overview.config!.coordinatorThreadId!;
+    harness.automationDefinitions.push({
+      id: "automation-1",
+      enabled: true,
+      archivedAt: null,
+      prompt: PROJECT_BOT_HEARTBEAT_PROMPT,
+      targetThreadId: oldCoordinatorId,
+      sourceThreadId: oldCoordinatorId,
+    });
+    yield* service.linkRepository(
+      { requestId: `${requestId}-link`, projectId: groupId, linkedProjectId: ordinaryId },
+      coordinatorPrincipal(oldCoordinatorId),
+    );
+    yield* indexThread(repository, groupMemberThreadId);
+    harness.threadShells[groupMemberThreadId] = {
+      projectId: groupId,
+      title: "Member",
+      session: { status: "running", updatedAt: now, lastError: null },
+      latestTurn: { state: "running", startedAt: now },
+    };
+    // A worker the coordinator created in the linked repo ...
+    const linkedWorkerId = ThreadId.makeUnsafe(`thread-clear-worker-${requestId}`);
+    yield* service.recordManagedWorkerThreads({
+      requestId: `${requestId}-worker`,
+      callerThreadId: oldCoordinatorId,
+      threadIds: [linkedWorkerId],
+      titles: ["Linked worker"],
+      prompts: ["Do the work"],
+    });
+    harness.threadShells[linkedWorkerId] = {
+      projectId: ordinaryId,
+      title: "Linked worker",
+      session: { status: "running", updatedAt: now, lastError: null },
+      latestTurn: { state: "running", startedAt: now },
+    };
+    // ... and the user's own chat in the same repo, indexed and task-assigned.
+    const ordinaryChatId = ThreadId.makeUnsafe(`thread-clear-ordinary-${requestId}`);
+    yield* indexThread(repository, ordinaryChatId);
+    harness.threadShells[ordinaryChatId] = {
+      projectId: ordinaryId,
+      title: "My own chat",
+      session: { status: "running", updatedAt: now, lastError: null },
+      latestTurn: { state: "running", startedAt: now },
+    };
+    const goalId = ProjectGoalId.makeUnsafe(`goal-${requestId}`);
+    yield* seedGoal(repository, goalId, "Run state");
+    yield* seedTask(repository, ProjectTaskId.makeUnsafe(`task-${requestId}`), goalId, "Task", {
+      assignedThreadId: ordinaryChatId,
+    });
+    const work = (id: string, state: HubWorkRecord["state"]): HubWorkRecord => ({
+      id,
+      projectId: groupId,
+      targetProjectId: groupId,
+      sourceThreadId: oldCoordinatorId,
+      sourceMessageId: null,
+      title: id,
+      workerThreadId: state === "queued" ? null : linkedWorkerId,
+      state,
+      queueReason: null,
+      resultSummary: null,
+      progress: null,
+      requestId: `request-${id}`,
+      scopeKey: `scope-${id}`,
+      fingerprint: `plan-${id}`,
+      taskIndex: 0,
+      creationSpec: { prompt: id, target: modelSelection },
+      sourceMessages: [],
+      slotHeld: state !== "queued",
+      admittedAt: null,
+      admissionCommandId: null,
+      admissionMessageId: null,
+      admissionPreviousState: null,
+      admissionPreviousSlotHeld: false,
+      revision: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    for (const record of [
+      work(`${requestId}-running`, "working"),
+      work(`${requestId}-queued`, "queued"),
+    ])
+      yield* workRepository.submit({
+        projectId: groupId,
+        requestId: record.requestId,
+        scopeKey: record.scopeKey,
+        fingerprint: record.fingerprint,
+        records: [record],
+      });
+    harness.dispatched.length = 0;
+    return {
+      service,
+      repository,
+      workRepository,
+      oldCoordinatorId,
+      linkedWorkerId,
+      ordinaryChatId,
+    };
+  });
+
+const commandsOfType = (harness: ReturnType<typeof makeTestLayer>, type: string) =>
+  new Set(
+    harness.dispatched
+      .filter((command) => command.type === type)
+      .map((command) => (command as { threadId?: ThreadId }).threadId),
+  );
+
+it.effect("clear (archive) starts a fresh coordinator and archives only the hub's threads", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const {
+      service,
+      repository,
+      workRepository,
+      oldCoordinatorId,
+      linkedWorkerId,
+      ordinaryChatId,
+    } = yield* seedClearableHub(harness, "req-clear-a");
+
+    // Owner-only: the coordinator itself cannot clear its own hub.
+    assert.equal(
+      (yield* Effect.exit(
+        service.clearGroup(
+          { requestId: "req-clear-a-x", projectId: groupId, mode: "archive" },
+          coordinatorPrincipal(oldCoordinatorId),
+        ),
+      ))._tag,
+      "Failure",
+    );
+    assert.equal(harness.dispatched.length, 0);
+
+    const cleared = yield* service.clearGroup(
+      { requestId: "req-clear-a-1", projectId: groupId, mode: "archive" },
+      { kind: "user" },
+    );
+    const config = cleared.config!;
+    const freshId = config.coordinatorThreadId;
+    assert.notEqual(freshId, oldCoordinatorId);
+    // Same hub configuration on a new coordinator thread.
+    assert.equal(config.coordinatorName, "Alpha");
+    assert.deepEqual(config.coordinatorModelSelection, modelSelection);
+    assert.equal(config.goal, "Ship the thing");
+    assert.equal(config.automationId, "automation-1");
+    assert.deepEqual(config.linkedProjectIds, [ordinaryId]);
+    const created = harness.dispatched.filter((command) => command.type === "thread.create");
+    assert.equal(created.length, 1);
+    assert.equal(created[0]!.threadId, freshId);
+    assert.equal(
+      harness.dispatched.some(
+        (command) => command.type === "thread.messages.import" && command.threadId === freshId,
+      ),
+      true,
+    );
+    // The heartbeat automation keeps its id and follows the new coordinator.
+    const retarget = harness.automationUpdates.find((update) => update.id === "automation-1");
+    assert.equal(retarget?.targetThreadId, freshId);
+    assert.equal(retarget?.sourceThreadId, freshId);
+
+    // Running threads are interrupted, then the hub's threads are archived —
+    // never the user's own chat in the linked repo.
+    const interrupted = commandsOfType(harness, "thread.turn.interrupt");
+    assert.equal(interrupted.has(groupMemberThreadId), true);
+    assert.equal(interrupted.has(linkedWorkerId), true);
+    assert.equal(interrupted.has(ordinaryChatId), false);
+    const archived = commandsOfType(harness, "thread.archive");
+    assert.deepEqual(
+      [...archived].toSorted(),
+      [oldCoordinatorId, groupMemberThreadId, linkedWorkerId].toSorted(),
+    );
+    assert.equal(archived.has(freshId), false);
+    assert.equal(commandsOfType(harness, "thread.delete").size, 0);
+
+    // Per-run state is gone; open work was cancelled cleanly, never failed.
+    assert.deepEqual(
+      yield* repository.listTasks({ projectId: groupId, includeArchived: true, limit: 50 }),
+      [],
+    );
+    assert.equal(Option.isNone(yield* repository.getActiveGoal(groupId)), true);
+    assert.equal(Option.isNone(yield* repository.findManagedWorkerByThread(linkedWorkerId)), true);
+    assert.deepEqual(yield* workRepository.list(groupId), []);
+    const index = yield* repository.listThreadIndex(groupId);
+    assert.equal(
+      index.some((entry) => entry.threadId === groupMemberThreadId),
+      false,
+    );
+    assert.equal(
+      index.some((entry) => entry.threadId === ordinaryChatId),
+      true,
+    );
+
+    // A retry with the same requestId replays the receipt without new work.
+    harness.dispatched.length = 0;
+    const replay = yield* service.clearGroup(
+      { requestId: "req-clear-a-1", projectId: groupId, mode: "archive" },
+      { kind: "user" },
+    );
+    assert.equal(replay.config!.coordinatorThreadId, freshId);
+    assert.equal(harness.dispatched.length, 0);
+
+    // A paused hub must be resumed first.
+    yield* service.pauseGroup(
+      { requestId: "req-clear-a-pause", projectId: groupId },
+      { kind: "user" },
+    );
+    assert.equal(
+      (yield* Effect.exit(
+        service.clearGroup(
+          { requestId: "req-clear-a-2", projectId: groupId, mode: "archive" },
+          { kind: "user" },
+        ),
+      ))._tag,
+      "Failure",
+    );
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("clear (delete) deletes the hub's threads and nothing else", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const { service, oldCoordinatorId, linkedWorkerId, ordinaryChatId } = yield* seedClearableHub(
+      harness,
+      "req-clear-d",
+    );
+    const cleared = yield* service.clearGroup(
+      { requestId: "req-clear-d-1", projectId: groupId, mode: "delete" },
+      { kind: "user" },
+    );
+    const freshId = cleared.config!.coordinatorThreadId;
+    assert.notEqual(freshId, oldCoordinatorId);
+    const deleted = commandsOfType(harness, "thread.delete");
+    assert.deepEqual(
+      [...deleted].toSorted(),
+      [oldCoordinatorId, groupMemberThreadId, linkedWorkerId].toSorted(),
+    );
+    assert.equal(deleted.has(ordinaryChatId), false);
+    assert.equal(deleted.has(freshId), false);
+    assert.equal(commandsOfType(harness, "thread.archive").size, 0);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("clear (delete) aborts before dropping state when a thread refuses to delete", () => {
+  const harness = makeTestLayer({ failCommandTypes: ["thread.delete"] });
+  return Effect.gen(function* () {
+    const { service, repository, oldCoordinatorId } = yield* seedClearableHub(
+      harness,
+      "req-clear-f",
+    );
+    assert.equal(
+      (yield* Effect.exit(
+        service.clearGroup(
+          { requestId: "req-clear-f-1", projectId: groupId, mode: "delete" },
+          { kind: "user" },
+        ),
+      ))._tag,
+      "Failure",
+    );
+    // The run state is still there, so the same clear can be retried.
+    assert.equal(
+      (yield* repository.listTasks({ projectId: groupId, includeArchived: true, limit: 50 }))
+        .length,
+      1,
+    );
+    assert.equal(oldCoordinatorId.length > 0, true);
   }).pipe(Effect.provide(harness.layer));
 });
 

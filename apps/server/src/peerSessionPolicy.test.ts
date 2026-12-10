@@ -57,11 +57,13 @@ describe("peerSessionPolicy", () => {
       [
         WS_METHODS.serverGetEnvironment,
         WS_METHODS.serverReadAttachment,
+        WS_METHODS.serverUploadAttachment,
         WS_METHODS.serverGetRuntimeStatus,
         WS_METHODS.providerListModels,
         WS_METHODS.providerGetComposerCapabilities,
         WS_METHODS.gitStatus,
         WS_METHODS.gitReadWorkingTreeDiff,
+        WS_METHODS.serverReadThreadDiagnostics,
         ORCHESTRATION_WS_METHODS.getShellSnapshot,
         ORCHESTRATION_WS_METHODS.getThreadDetailSnapshot,
         ORCHESTRATION_WS_METHODS.searchThreads,
@@ -83,6 +85,19 @@ describe("peerSessionPolicy", () => {
         WS_METHODS.matesCancelDelegation,
         WS_METHODS.matesStopAll,
         WS_METHODS.matesMergeProof,
+        // The composer catalog, seen state and Hub reads (owner decision, 2026-12-10).
+        WS_METHODS.serverGetComposerCatalog,
+        ORCHESTRATION_WS_METHODS.markThreadSeen,
+        WS_METHODS.projectAgentGetOverview,
+        WS_METHODS.projectAgentListSummaries,
+        WS_METHODS.projectAgentListProposals,
+        WS_METHODS.projectAgentListTasks,
+        WS_METHODS.projectAgentListEvidence,
+        WS_METHODS.projectAgentListThreadIndex,
+        WS_METHODS.projectAgentListActivity,
+        WS_METHODS.projectAgentListDocuments,
+        WS_METHODS.projectAgentReadDocument,
+        WS_METHODS.subscribeProjectAgentEvents,
       ].toSorted(),
     );
   });
@@ -117,6 +132,17 @@ describe("peerSessionPolicy", () => {
         "thread.approval.respond",
         "thread.user-input.respond",
         "thread.interaction-mode.set",
+        // Thread management from a paired computer (owner decision, 2026-12-10).
+        "thread.meta.update",
+        "thread.archive",
+        "thread.unarchive",
+        "thread.delete",
+        "thread.pinned-message.add",
+        "thread.pinned-message.remove",
+        "thread.pinned-message.done.set",
+        "thread.pinned-message.label.set",
+        "thread.task.stop",
+        "thread.session.stop",
       ].toSorted(),
     );
     for (const type of ["unknown.type", "", "toString", "__proto__", "constructor"]) {
@@ -356,6 +382,43 @@ describe("peerSessionPolicy", () => {
       const withWorkspace = { ...withPrivileges, workingDirectory: "/tmp/elsewhere" };
       expectDenied(run("peer", withWorkspace), PEER_WORKSPACE_DENIED_MESSAGE, "workspace");
     });
+  });
+});
+
+describe("peer thread.meta.update limits", () => {
+  it("keeps presentation and Orchestra fields and drops paths, links and handoffs", () => {
+    const command = Schema.decodeUnknownSync(ClientOrchestrationCommand)({
+      type: "thread.meta.update",
+      commandId: "cmd-meta",
+      threadId: "thread-1",
+      title: "Renamed",
+      isPinned: true,
+      orchestraWorker: { provider: "claudeAgent", model: "claude-opus-5-5" },
+      snoozedUntil: null,
+      worktreePath: "/tmp/elsewhere",
+      workingDirectory: "/tmp/elsewhere",
+      branch: "main",
+      parentThreadId: "thread-0",
+      providerHandoff: true,
+    });
+    const stripped = stripPeerDispatchCommandPrivileges(command) as Record<string, unknown>;
+    expect(stripped).toMatchObject({
+      type: "thread.meta.update",
+      threadId: "thread-1",
+      title: "Renamed",
+      isPinned: true,
+      orchestraWorker: { provider: "claudeAgent", model: "claude-opus-5-5" },
+      snoozedUntil: null,
+    });
+    for (const field of [
+      "worktreePath",
+      "workingDirectory",
+      "branch",
+      "parentThreadId",
+      "providerHandoff",
+    ]) {
+      expect(field in stripped, field).toBe(false);
+    }
   });
 });
 

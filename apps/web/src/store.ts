@@ -424,6 +424,12 @@ interface AppStore extends AppState {
   ) => void;
   evictEnvironmentThreadDetail: (ref: ThreadRef) => void;
   markEnvironmentThreadDetailSyncFailed: (ref: ThreadRef) => void;
+  /**
+   * Marks a paired computer's thread read in its partition. Reads come from that computer's
+   * own clients (its `thread-seen` signal) and from this window opening the chat; the caller
+   * tells that computer about the latter.
+   */
+  markEnvironmentThreadVisited: (ref: ThreadRef, visitedAt?: string) => boolean;
   clearEnvironmentThreadDetailSyncFailure: (ref: ThreadRef) => void;
   /** Removes a peer's partition and its offline cache. */
   removePeerEnvironment: (environmentId: EnvironmentId) => void;
@@ -552,6 +558,25 @@ export const useStore = create<AppStore>((set) => ({
         (environmentState) => evictThreadDetailFromClientState(environmentState, ref.threadId),
       ),
     ),
+  markEnvironmentThreadVisited: (ref, visitedAt) => {
+    const at = visitedAt ?? new Date().toISOString();
+    let advanced = false;
+    set((state) => {
+      const next = updateEnvironmentState(
+        state,
+        resolvePeerEnvironmentId(ref.environmentId),
+        (environmentState) =>
+          markThreadVisited(
+            environmentState as AppState,
+            ref.threadId,
+            at,
+          ) as typeof environmentState,
+      );
+      advanced = next !== state;
+      return next;
+    });
+    return advanced;
+  },
   markEnvironmentThreadDetailSyncFailed: (ref) =>
     set((state) =>
       updateEnvironmentState(

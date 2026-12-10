@@ -641,8 +641,10 @@ tests("Hub work provenance, ownership and lifecycle", (it) => {
         assert.equal((yield* h.repository.get(claimed!.id))?.slotHeld, true);
         h.setPending([]);
         yield* h.service.reconcile(h.projectId);
-        assert.equal((yield* h.repository.get(claimed!.id))?.state, "idle");
+        assert.equal((yield* h.repository.get(claimed!.id))?.state, "completed");
         assert.equal((yield* h.repository.get(claimed!.id))?.slotHeld, false);
+        // Cancelling finished work is a no-op, so reopen it as idle to cancel it.
+        yield* h.service.setState({ workItemId: claimed!.id, state: "idle" });
         yield* h.service.cancel({ workItemId: claimed!.id }, { kind: "user" });
         h.setShells([]);
         yield* h.service.reconcile(h.projectId);
@@ -731,7 +733,7 @@ tests("Hub work provenance, ownership and lifecycle", (it) => {
       yield* h.service.reconcile(h.projectId);
       const settled = yield* h.repository.get(claimed!.id);
       assert.equal(settled?.slotHeld, false);
-      assert.equal(settled?.state, "idle");
+      assert.equal(settled?.state, "completed");
       assert.isNotNull(yield* h.service.claimNext(h.projectId));
     }),
   );
@@ -935,6 +937,168 @@ tests("Hub work provenance, ownership and lifecycle", (it) => {
       assert.equal(current?.state, "starting");
       assert.equal(current?.slotHeld, true);
       assert.equal(current?.admissionCommandId, commandId);
+    }),
+  );
+
+  const finishedShell = (
+    h: { readonly workerId: ThreadId },
+    overrides: Record<string, unknown> = {},
+    latestTurn: Record<string, unknown> = {},
+  ) =>
+    ({
+      id: h.workerId,
+      archivedAt: null,
+      session: { status: "ready", updatedAt: now, activeTurnId: null, lastError: null },
+      latestTurn: {
+        turnId: TurnId.makeUnsafe("single-turn"),
+        state: "completed",
+        requestedAt: "2099-01-01T00:00:00.000Z",
+        startedAt: "2099-01-01T00:00:00.000Z",
+        completedAt: "2099-01-01T01:00:00.000Z",
+        assistantMessageId: null,
+        ...latestTurn,
+      },
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+      ...overrides,
+    }) as unknown as OrchestrationThreadShell;
+
+  it.effect(
+    "completes an item when a second delegation steered mid-turn is answered by the one finished turn",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* harness("steered-second-delegation-completes");
+        yield* h.service.submit(h.input);
+        const claimed = yield* h.service.claimNext(h.projectId);
+        yield* h.service.attachWorker({ workItemId: claimed!.id, workerThreadId: h.workerId });
+        const commandId = CommandId.makeUnsafe("second-delegation:send");
+        const messageId = MessageId.makeUnsafe("second-delegation:message");
+        const admission = yield* h.service.admitFollowup({
+          threadId: h.workerId,
+          commandId,
+          messageId,
+        });
+        yield* h.commandReceipts.insert({
+          commandId,
+          aggregateKind: "thread",
+          aggregateId: h.workerId,
+          acceptedAt: admission!.admittedAt!,
+          resultSequence: 1,
+          status: "accepted",
+          error: null,
+          fingerprintVersion: 1,
+          commandFingerprint: "d".repeat(64),
+        });
+        yield* h.messages.upsert({
+          threadId: h.workerId,
+          messageId,
+          turnId: null,
+          role: "user",
+          text: "Also check the scoreboard",
+          startsNewTurn: false,
+          isStreaming: false,
+          source: "native",
+          createdAt: admission!.admittedAt!,
+          updatedAt: admission!.admittedAt!,
+        });
+        const answerId = MessageId.makeUnsafe("second-delegation:answer");
+        yield* h.messages.upsert({
+          threadId: h.workerId,
+          messageId: answerId,
+          turnId: TurnId.makeUnsafe("single-turn"),
+          role: "assistant",
+          text: "Both reviews are done: tutorial fine, scoreboard needs a fix.",
+          isStreaming: false,
+          source: "native",
+          createdAt: now,
+          updatedAt: now,
+        });
+        // One turn, which began before the second delegation, finishes after it.
+        h.setShells([
+          finishedShell(h, {}, { assistantMessageId: answerId, requestedAt: now, startedAt: now }),
+        ]);
+        yield* h.service.reconcile(h.projectId);
+        const settled = yield* h.repository.get(claimed!.id);
+        assert.equal(settled?.state, "completed");
+        assert.equal(settled?.slotHeld, false);
+        assert.equal(
+          settled?.resultSummary,
+          "Both reviews are done: tutorial fine, scoreboard needs a fix.",
+        );
+        // Reconciling again changes nothing.
+        yield* h.service.reconcile(h.projectId);
+        assert.equal((yield* h.repository.get(claimed!.id))?.revision, settled?.revision);
+        // A completed worker still accepts a follow-up.
+        assert.isNotNull(
+          yield* h.service.admitFollowup({
+            threadId: h.workerId,
+            commandId: CommandId.makeUnsafe("after-complete:send"),
+            messageId: "after-complete:message",
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "keeps waiting instead of completing while the finished turn left a question open",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* harness("completed-turn-open-question");
+        yield* h.service.submit(h.input);
+        const claimed = yield* h.service.claimNext(h.projectId);
+        yield* h.service.attachWorker({ workItemId: claimed!.id, workerThreadId: h.workerId });
+        h.setShells([finishedShell(h, { hasPendingUserInput: true })]);
+        yield* h.service.reconcile(h.projectId);
+        assert.equal((yield* h.repository.get(claimed!.id))?.state, "waiting");
+      }),
+  );
+
+  it.effect("does not cancel finished work when its worker thread is archived or removed", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("completed-not-cancelled");
+      yield* h.service.submit(h.input);
+      const claimed = yield* h.service.claimNext(h.projectId);
+      yield* h.service.attachWorker({ workItemId: claimed!.id, workerThreadId: h.workerId });
+      h.setShells([finishedShell(h)]);
+      yield* h.service.reconcile(h.projectId);
+      assert.equal((yield* h.repository.get(claimed!.id))?.state, "completed");
+      // Cleanup of the finished worker (archive, then removal) keeps its outcome.
+      h.setShells([finishedShell(h, { archivedAt: "2099-01-02T00:00:00.000Z" })]);
+      yield* h.service.reconcile(h.projectId);
+      assert.equal((yield* h.repository.get(claimed!.id))?.state, "completed");
+      h.setShells([]);
+      yield* h.service.reconcile(h.projectId);
+      assert.equal((yield* h.repository.get(claimed!.id))?.state, "completed");
+      // Stopping finished work later does not rewrite it either.
+      yield* h.service.cancel({ workItemId: claimed!.id }, { kind: "user" });
+      assert.equal((yield* h.repository.get(claimed!.id))?.state, "completed");
+    }),
+  );
+
+  it.effect("completes an idle item whose worker finished and was archived before it settled", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("idle-finished-archived");
+      yield* h.service.submit(h.input);
+      const claimed = yield* h.service.claimNext(h.projectId);
+      yield* h.service.attachWorker({ workItemId: claimed!.id, workerThreadId: h.workerId });
+      yield* h.service.setState({ workItemId: claimed!.id, state: "idle" });
+      h.setShells([finishedShell(h, { archivedAt: "2099-01-02T00:00:00.000Z" })]);
+      yield* h.service.reconcile(h.projectId);
+      assert.equal((yield* h.repository.get(claimed!.id))?.state, "completed");
+    }),
+  );
+
+  it.effect("still cancels unfinished work when its worker thread is archived", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("unfinished-archived");
+      yield* h.service.submit(h.input);
+      const claimed = yield* h.service.claimNext(h.projectId);
+      yield* h.service.attachWorker({ workItemId: claimed!.id, workerThreadId: h.workerId });
+      h.setShells([
+        finishedShell(h, { archivedAt: "2099-01-02T00:00:00.000Z" }, { state: "interrupted" }),
+      ]);
+      yield* h.service.reconcile(h.projectId);
+      assert.equal((yield* h.repository.get(claimed!.id))?.state, "cancelled");
     }),
   );
 });

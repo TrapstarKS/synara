@@ -279,7 +279,7 @@ describe("peer thread pause (#431)", () => {
 
     // Only subscriptions go out, from the peer's cursor; no command is dispatched.
     expect(latest().requests).toEqual([
-      { method: ORCHESTRATION_WS_METHODS.subscribeShell, params: {} },
+      { method: ORCHESTRATION_WS_METHODS.subscribeShell, params: { includeThreadSeen: true } },
       {
         method: ORCHESTRATION_WS_METHODS.subscribeThread,
         params: { threadId: THREAD, afterSequence: 5, batchReplay: true },

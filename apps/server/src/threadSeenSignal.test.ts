@@ -32,3 +32,19 @@ it.effect("fans a thread-seen signal out to the other clients but not back to th
     assert.deepStrictEqual(yield* Fiber.join(sender), [expectedB]);
   }),
 );
+
+it.effect("replays the newest read per thread to a client that was away", () =>
+  Effect.gen(function* () {
+    const hub = makeThreadSeenHub();
+    yield* hub.publish(1, seen("thread-a", "2026-12-09T10:00:00.000Z"));
+    yield* hub.publish(1, seen("thread-a", "2026-12-09T10:05:00.000Z"));
+    // An older read never replaces a newer one.
+    yield* hub.publish(2, seen("thread-a", "2026-12-09T09:00:00.000Z"));
+    yield* hub.publish(2, seen("thread-b", "2026-12-09T10:01:00.000Z"));
+    yield* hub.publish(2, seen("thread-c", "not a date"));
+    assert.deepStrictEqual(hub.replay(), [
+      { kind: "thread-seen", ...seen("thread-a", "2026-12-09T10:05:00.000Z") },
+      { kind: "thread-seen", ...seen("thread-b", "2026-12-09T10:01:00.000Z") },
+    ]);
+  }),
+);

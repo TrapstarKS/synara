@@ -10,17 +10,18 @@ import { useCallback, useMemo } from "react";
 import { useTranslation } from "~/i18n";
 import { newCommandId } from "~/lib/utils";
 import { readNativeApi } from "~/nativeApi";
-import { useStore } from "../../store";
 import { createThreadSelector } from "../../storeSelectors";
 import { deriveThreadBackgroundTasks, type WorkLogBackgroundTask } from "../../workLog";
 import { toastManager } from "../ui/toast";
+import { useChatScopedStore } from "./chatEnvironmentScope";
 
 const EMPTY_BACKGROUND_TASKS: ReadonlyArray<WorkLogBackgroundTask> = [];
 
 export function useThreadBackgroundTasks(
   threadId: ThreadId | null,
 ): ReadonlyArray<WorkLogBackgroundTask> {
-  const thread = useStore(useMemo(() => createThreadSelector(threadId), [threadId]));
+  // A peer thread's activities live in that peer's store partition.
+  const thread = useChatScopedStore(useMemo(() => createThreadSelector(threadId), [threadId]));
   const activities = thread?.activities;
   return useMemo(
     () => (activities ? deriveThreadBackgroundTasks(activities) : EMPTY_BACKGROUND_TASKS),

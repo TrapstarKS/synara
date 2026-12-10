@@ -2,6 +2,7 @@ import {
   type HubWorkItem,
   type ModelSelection,
   type ProjectActivity,
+  type ProjectAgentClearGroupMode,
   type ProjectAgentDeleteGroupResult,
   type ProjectAgentOverview,
   type ProjectAgentStreamEvent,
@@ -500,6 +501,14 @@ export function useProjectAgent(input: {
     [groupControl],
   );
 
+  const clearGroup = useCallback(
+    async (projectId: ProjectId, mode: ProjectAgentClearGroupMode) =>
+      groupControl(projectId, (projectAgent) =>
+        projectAgent.clearGroup({ requestId: crypto.randomUUID(), projectId, mode }),
+      ),
+    [groupControl],
+  );
+
   const deleteGroup = useCallback(
     async (projectId: ProjectId, confirmName: string, options?: { requireEmpty?: boolean }) => {
       const api = readNativeApi();
@@ -764,6 +773,7 @@ export function useProjectAgent(input: {
     archiveGroup,
     unarchiveGroup,
     restartCoordinator,
+    clearGroup,
     deleteGroup,
     startGoal,
     pauseGoal,

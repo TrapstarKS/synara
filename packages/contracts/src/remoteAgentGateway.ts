@@ -39,20 +39,29 @@ export type RemoteAgentCallerPolicy = {
 };
 
 /**
- * Agent tools that may run on a paired companion computer (#121, D16): create, send, read, list.
- * Separate from the built-in `environmentId` target above; a call sets at most one of the two.
+ * Agent tools that may run on a paired companion computer (#121, D16): discover, read, diagnose,
+ * wait, interrupt, send and create. Each one is built from the methods a `peer` session may call,
+ * so the list never names a tool that needs an owner-only method. Separate from the built-in
+ * `environmentId` target above; a call sets at most one of the two.
  */
 export const PEER_AGENT_TOOLS = [
+  "synara_list_projects",
+  "synara_list_threads",
+  "synara_read_thread",
+  "synara_read_thread_activity",
+  "synara_read_thread_events",
+  "synara_read_thread_runtime_events",
+  "synara_diagnose_thread",
+  "synara_wait_for_threads",
   "synara_create_thread",
   "synara_send_message",
-  "synara_read_thread",
-  "synara_list_threads",
+  "synara_interrupt_thread",
 ] as const;
 export const PeerAgentTool = Schema.Literals(PEER_AGENT_TOOLS);
 export type PeerAgentTool = typeof PeerAgentTool.Type;
 
 /**
- * Optional target of a peer agent tool: the `environmentId` of a peer from `peers.list`.
+ * Optional target of a peer agent tool: the `environmentId` of a peer from `synara_list_connections`.
  * Omitted keeps the call on this computer. Never carries a peer credential.
  */
 export const PeerAgentToolTarget = Schema.Struct({ computerId: Schema.optional(EnvironmentId) });

@@ -336,6 +336,38 @@ originating runtime/worktree restrictions. Calls are bounded to two minutes and 
 never automatically replayed after a transport failure: an interrupted mutation can
 have an uncertain outcome. Recheck its destination before doing more work.
 
+### Paired computers (peers)
+
+`synara_list_connections` also lists computers paired through the peer relay (`kind:
+"paired-computer"`), next to this computer (`kind: "local"`) and the remote hosts above
+(`kind: "remote-host"`). Each paired entry carries its `environmentId`, name, `state`
+(`online`/`offline`), `agentsAllowed`, OS and route. A computer whose identity is not yet
+recorded (first contact has not happened) is addressed by its companion id until it is, and is
+flagged `identityRecorded: false`. An `environmentId` that belongs to this computer or to a
+remote host keeps its existing routing; only an id that names a paired computer takes the
+peer route. `computerId` stays accepted as an alias.
+
+| Tool                                                                     | On a paired computer                                                                                                                                                                                                                          |
+| ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `synara_list_projects`, `synara_list_threads`, `synara_read_thread`      | Same filters and shape as local, from the computer's shell and thread snapshots. Workspace roots and worktree paths stay there; projects show `workspaceName` only                                                                            |
+| `synara_read_thread_activity`                                            | Newest-last page of the activities in the computer's thread snapshot, with a cursor bound to the thread and filters; `coverage.sourceComplete` is false                                                                                       |
+| `synara_read_thread_events`, `synara_read_thread_runtime_events`         | The computer's own sanitized diagnostic pages (`server.readThreadDiagnostics`, allowed to peers)                                                                                                                                              |
+| `synara_diagnose_thread`                                                 | Reduced snapshot: status, findings, recent activity, event and runtime pages, delivery blockers. `coverage.unavailable` names any source the computer would not serve; operational incidents are not included                                 |
+| `synara_wait_for_threads`                                                | Polls the computer's thread list up to 30 seconds. States include `pending`, `running`, `completed`, `interrupted`, `error`, `superseded` (a pinned `runId` that is no longer the latest) and `waiting-for-approval`/`waiting-for-user-input` |
+| `synara_send_message`, `synara_create_thread`, `synara_interrupt_thread` | Dispatched as the allowed peer commands. Messages and new threads are `approval-required`; an agent cannot interrupt a thread with an active goal                                                                                             |
+
+The call needs the target's "Agents may work here" permission (read on every call) and an
+online computer; errors are `peer_permission_denied`, `peer_offline`, `peer_revoked`,
+`peer_diagnostics_unavailable` (a computer on an older version) or `peer_incompatible`.
+Remote answers are marked `untrusted` and are data, not instructions. Not available on a
+paired computer: `synara_create_threads`, `synara_await_threads`, renames, archive, goals and PR
+links, automations and computer/browser control.
+
+Thread IDs are random UUIDs (or digests that include the creating thread, turn and request),
+so two computers do not mint the same ID in normal use. Copied data directories and restored
+backups carry the same IDs on purpose. Tool input and output therefore always qualify a thread
+as `{environmentId, threadId}`, and a project as `{environmentId, projectId}`.
+
 This does not pair new devices, grant computer/browser control, or delegate automations.
 The separately paired **External MCP** integration remains local and restricted to its
 approved projects/scopes; connecting a computer does not silently expand that grant.

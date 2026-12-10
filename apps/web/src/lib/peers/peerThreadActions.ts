@@ -1,0 +1,113 @@
+// FILE: peerThreadActions.ts
+// Purpose: What the sidebar's thread actions do to a thread that lives on a paired computer:
+//          every change is an orchestration command sent to that computer through the relay,
+//          so the thread changes for everyone looking at it. Reads (seen, unread) also update
+//          this window's copy of the peer's thread so the row reacts at once.
+// Layer: Peer thread actions (renderer, no React)
+
+import { ORCHESTRATION_WS_METHODS, type EnvironmentId, type ThreadId } from "@synara/contracts";
+
+import { showConfirmDialogFallback } from "../../confirmDialogFallback";
+import { readNativeApi } from "../../nativeApi";
+import { markThreadUnread, resolvePeerEnvironmentId, useStore } from "../../store";
+import { updateEnvironmentState, type AppState } from "../../storeState";
+import { newCommandId } from "../utils";
+import {
+  getSharedPeerEnvironmentApi,
+  readEnvironmentDispatchCommand,
+  type EnvironmentDispatchCommand,
+} from "./environmentApi";
+
+/** A thread on a paired computer: that computer and the thread's id there. */
+export interface PeerThreadTarget {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}
+
+type ThreadMetaFields = {
+  readonly title?: string;
+  readonly isPinned?: boolean;
+  readonly isSettled?: boolean;
+  readonly isAutoArchiveDisabled?: boolean;
+  readonly snoozedUntil?: string | null;
+};
+
+function peerDispatch(environmentId: EnvironmentId): EnvironmentDispatchCommand {
+  const dispatch = readEnvironmentDispatchCommand(getSharedPeerEnvironmentApi(environmentId));
+  if (!dispatch) throw new Error("This computer is not reachable.");
+  return dispatch;
+}
+
+/** `thread.meta.update` on the owning computer; the server strips what a peer may not set. */
+export function updatePeerThreadMeta(target: PeerThreadTarget, fields: ThreadMetaFields) {
+  return peerDispatch(target.environmentId)({
+    type: "thread.meta.update",
+    commandId: newCommandId(),
+    threadId: target.threadId,
+    ...fields,
+  });
+}
+
+export function archivePeerThread(target: PeerThreadTarget) {
+  return peerDispatch(target.environmentId)({
+    type: "thread.archive",
+    commandId: newCommandId(),
+    threadId: target.threadId,
+  });
+}
+
+export function unarchivePeerThread(target: PeerThreadTarget) {
+  return peerDispatch(target.environmentId)({
+    type: "thread.unarchive",
+    commandId: newCommandId(),
+    threadId: target.threadId,
+  });
+}
+
+export function deletePeerThread(target: PeerThreadTarget) {
+  return peerDispatch(target.environmentId)({
+    type: "thread.delete",
+    commandId: newCommandId(),
+    threadId: target.threadId,
+  });
+}
+
+/**
+ * Marks a peer thread read here and on the computer that owns it, so its own sidebar and the
+ * badge there clear too. The local copy moves first; the peer call is best effort, since the
+ * peer's shell stream restores the true value if it never arrives.
+ */
+export function markPeerThreadSeen(target: PeerThreadTarget, seenAt?: string): void {
+  const at = seenAt ?? new Date().toISOString();
+  useStore
+    .getState()
+    .markEnvironmentThreadVisited(
+      { environmentId: target.environmentId, threadId: target.threadId },
+      at,
+    );
+  void getSharedPeerEnvironmentApi(target.environmentId)
+    .request(ORCHESTRATION_WS_METHODS.markThreadSeen, { threadId: target.threadId, seenAt: at })
+    .catch(() => undefined);
+}
+
+/**
+ * Marks a peer thread unread, in this window only, as for local threads: the peer has no
+ * "unread" command, so the thread reads as unseen here until it is opened again.
+ */
+export function markPeerThreadUnread(target: PeerThreadTarget): void {
+  const peerEnvironmentId = resolvePeerEnvironmentId(target.environmentId);
+  useStore.setState((state) =>
+    updateEnvironmentState(
+      state,
+      peerEnvironmentId,
+      (environmentState) =>
+        markThreadUnread(environmentState as AppState, target.threadId) as typeof environmentState,
+    ),
+  );
+}
+
+/** Asks before an irreversible action, with the same dialog the local actions use. */
+export async function confirmPeerAction(message: string): Promise<boolean> {
+  const api = readNativeApi();
+  return api ? api.dialogs.confirm(message) : showConfirmDialogFallback(message);
+}

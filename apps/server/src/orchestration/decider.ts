@@ -59,6 +59,7 @@ import {
   NATIVE_REVIEW_ATTACHMENTS_UNSUPPORTED,
   OrchestrationCommandInvariantError,
   threadModelSelectionChangedDetail,
+  threadSessionChangedDetail,
 } from "./Errors.ts";
 import { projectEvent } from "./projector.ts";
 import { withProjectRelocationEvents } from "./projectRelocation.ts";
@@ -3692,7 +3693,7 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
       if (sessionChanged) {
         return yield* new OrchestrationCommandInvariantError({
           commandType: command.type,
-          detail: `Thread '${command.threadId}' session changed before the conditional update.`,
+          detail: threadSessionChangedDetail(command.threadId),
         });
       }
       return {

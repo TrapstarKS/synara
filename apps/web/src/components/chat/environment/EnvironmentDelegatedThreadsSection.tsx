@@ -17,9 +17,9 @@ import {
   resolveDelegatedThreadStatus,
 } from "~/lib/delegatedThreads";
 import { formatClockDuration } from "~/session-logic";
-import { useStore } from "~/store";
 
 import { ProviderIcon } from "../../ProviderIcon";
+import { useChatScopedStore } from "../chatEnvironmentScope";
 import { DelegatedThreadStatusMark } from "../DelegatedThreads";
 import {
   ENVIRONMENT_ROW_ICON_CLASS_NAME,
@@ -41,7 +41,7 @@ export function EnvironmentDelegatedThreadsSection({
   readonly onOpenThread: (threadId: ThreadId) => void;
 }) {
   const { t } = useTranslation();
-  const summaries = useStore(
+  const summaries = useChatScopedStore(
     useMemo(() => createDelegatedThreadsSelector(creatorThreadId), [creatorThreadId]),
   );
   const threads = summaries

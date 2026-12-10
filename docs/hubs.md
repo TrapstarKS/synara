@@ -255,7 +255,9 @@ attachment before it is copied to the worker, causing that task to fail explicit
 Task cards appear below the original request. They show queued, starting, working, waiting, idle,
 completed, failed, or cancelled work and open the worker conversation once it exists. A worker can
 publish a checklist that survives reloads and restarts. Checking every step does not by itself mark
-the task complete. Queued and starting tasks also appear in the Hubs panel.
+the task complete; a worker turn that ends cleanly with nothing pending does, with the worker's
+report or its final answer as the result. Archiving a finished worker keeps the task completed, and
+cancelling a completed task changes nothing. Queued and starting tasks also appear in the Hubs panel.
 
 New Hubs run **3 workers at once**. Change **Parallel threads** in Hub settings → **General** to
 choose a limit from 1 to 8. Existing Hubs retain their saved limit, with an effective ceiling of 8. Excess new tasks wait in a
@@ -548,12 +550,34 @@ steer additional worker threads, including when their task has finished or no ta
 These controls live at the bottom of settings → **General**, under **Lifecycle** and **Danger
 zone**.
 
-| Action                  | What happens                                                                                                 |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------ |
-| **Pause hub**           | Interrupts running threads and stops new coordinator wakes and hub automations. **Resume** restores them     |
-| **Restart coordinator** | Stops and restarts the coordinator's session. The transcript is kept. Not available while paused or archived |
-| **Archive hub**         | Archives every thread and hides the hub. Find it under **Archived hubs** → **Unarchive**                     |
-| **Delete hub**          | Type the hub name to confirm. Deletes the hub, its coordinator, context, and automations                     |
+| Action                  | What happens                                                                                                                                   |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Pause hub**           | Interrupts running threads and stops new coordinator wakes and hub automations. **Resume** restores them                                       |
+| **Restart coordinator** | Stops and restarts the coordinator's session. The transcript is kept. Not available while paused or archived                                   |
+| **Clear hub**           | Starts the hub over with a fresh coordinator chat. Choose to archive or permanently delete its threads. Not available while paused or archived |
+| **Archive hub**         | Archives every thread and hides the hub. Find it under **Archived hubs** → **Unarchive**                                                       |
+| **Delete hub**          | Type the hub name to confirm. Deletes the hub, its coordinator, context, and automations                                                       |
+
+When you clear a hub:
+
+- Pick **Archive** (the default) or tick **Delete the threads permanently**. Archiving keeps the
+  old chats in the archive so you can restore them. Deleting follows the normal thread delete, so
+  provider sessions, transcripts and managed attachments are removed and the storage is freed. It
+  cannot be undone.
+- Running work is interrupted first. Open work items are cancelled rather than reported as failed.
+- The coordinator chat is replaced by a new coordinator thread with the same name, model and
+  heartbeat automation, and Synara opens it. The old coordinator chat is archived or deleted with
+  the other threads.
+- Threads in the hub folder and the workers the coordinator created in linked repositories are
+  cleared. Chats you opened yourself in a linked repository, even ones the hub indexed or assigned
+  to a task, are never touched.
+- Per-run state is dropped: the goal run, tasks, worker records, work items and queue, activity
+  feed, wake inbox and the coordinator summary of past threads.
+- Everything you configured is kept: name, icon, colors, instructions, goal text, model and worker
+  settings, linked repositories, connectors, notes, decisions, memory and the Library. Pending
+  hub proposals are also kept.
+- Clearing is an owner-only action, like the other lifecycle controls. A retry of the same request
+  does not clear twice.
 
 When you delete a hub:
 

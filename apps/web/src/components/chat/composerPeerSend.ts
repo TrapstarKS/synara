@@ -1,6 +1,7 @@
 // FILE: composerPeerSend.ts
-// Purpose: Sends a new-chat composer's text to a paired computer: one `thread.create` and one
-//          `thread.turn.start` through that computer's relay, each sent once per press.
+// Purpose: Sends a new-chat composer's text and attachments to a paired computer: one
+//          `thread.create` and one `thread.turn.start` through that computer's relay, each sent
+//          once per press. Images and files are uploaded to that computer first (`server.uploadAttachment`).
 // Layer: Chat composer send logic (no React)
 // Depends on: peer thread creation (DEV-56), the remote follow-up command (DEV-50) and the
 //             composer-turn settlement (DEV-51), so an uncertain send is settled, never resent.
@@ -14,6 +15,11 @@ import {
   type ComposerTurnApi,
 } from "../../lib/composerTurnSettlement";
 import { isRequestOutcomeUnknown } from "../../lib/requestOutcome";
+import type { ComposerFileAttachment, ComposerImageAttachment } from "../../composerDraftDomain";
+import {
+  stagePeerComposerAttachments,
+  type PeerAttachmentUploader,
+} from "../../lib/peers/peerAttachmentUpload";
 import {
   markComposerPeerThreadCreated,
   recordComposerPeerCreateCommand,
@@ -32,12 +38,21 @@ export type ComposerPeerSendResult =
   | { readonly kind: "uncertain" }
   | { readonly kind: "failed"; readonly stage: "create" | "message"; readonly error: unknown };
 
+const hasAttachmentsToSend = (input: Pick<ComposerPeerSendInput, "images" | "files">) =>
+  (input.images?.length ?? 0) > 0 || (input.files?.length ?? 0) > 0;
+
 export interface ComposerPeerSendInput {
   readonly api: ComposerTurnApi;
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly modelSelection: ModelSelection;
+  /** Orchestra worker for the new thread; null or absent leaves Orchestra off. */
+  readonly orchestraWorker?: ModelSelection | null;
   readonly text: string;
+  /** Uploaded to that computer's thread through `uploadAttachment` before the first message. */
+  readonly images?: ReadonlyArray<ComposerImageAttachment>;
+  readonly files?: ReadonlyArray<ComposerFileAttachment>;
+  readonly uploadAttachment?: PeerAttachmentUploader | null;
   /** The `thread.create` an earlier press recorded, and whether that computer accepted it. */
   readonly createCommand: PeerThreadCreateCommand | null;
   readonly threadCreated: boolean;
@@ -49,15 +64,23 @@ export interface ComposerPeerSendInput {
 
 /**
  * Creates the thread on the peer (once) and starts its first turn. The peer forces
- * approval-required and keeps its own paths; the turn is text only, like a peer follow-up.
+ * approval-required and keeps its own paths; the turn carries text and the attachments
+ * uploaded to that thread, like a peer follow-up.
  */
 export async function sendComposerTurnToPeer(
   input: ComposerPeerSendInput,
 ): Promise<ComposerPeerSendResult> {
   const now = input.now ?? (() => new Date().toISOString());
   const text = input.text.trim();
-  if (text.length === 0) {
+  if (text.length === 0 && !hasAttachmentsToSend(input)) {
     return { kind: "failed", stage: "message", error: new Error("The message is empty.") };
+  }
+  if (hasAttachmentsToSend(input) && !input.uploadAttachment) {
+    return {
+      kind: "failed",
+      stage: "message",
+      error: new Error("Attachments cannot be sent to this computer."),
+    };
   }
   let threadId: ThreadId;
   if (input.threadCreated && input.createCommand) {
@@ -93,6 +116,36 @@ export async function sendComposerTurnToPeer(
     threadId = createCommand.threadId;
   }
 
+  if (input.orchestraWorker) {
+    // The worker is a thread setting (as for a local draft promoted to a thread), applied
+    // before the first message so its first turn already runs as an orchestrator.
+    try {
+      await input.api.orchestration.dispatchCommand({
+        type: "thread.meta.update",
+        commandId: newCommandId(),
+        threadId,
+        orchestraWorker: input.orchestraWorker,
+      });
+    } catch (error) {
+      if (isRequestOutcomeUnknown(error, { requireSent: true })) return { kind: "uncertain" };
+      return { kind: "failed", stage: "create", error };
+    }
+  }
+
+  let staged: Awaited<ReturnType<typeof stagePeerComposerAttachments>> | null = null;
+  if (input.uploadAttachment && hasAttachmentsToSend(input)) {
+    try {
+      staged = await stagePeerComposerAttachments({
+        upload: input.uploadAttachment,
+        threadId,
+        images: input.images ?? [],
+        files: input.files ?? [],
+      });
+    } catch (error) {
+      if (isRequestOutcomeUnknown(error, { requireSent: true })) return { kind: "uncertain" };
+      return { kind: "failed", stage: "message", error };
+    }
+  }
   const command = buildRemoteFollowUpTurnStart({
     threadId,
     text,
@@ -102,12 +155,16 @@ export async function sendComposerTurnToPeer(
     commandId: newCommandId(),
     messageId: newMessageId(),
     createdAt: now(),
+    ...(staged ? { attachments: staged.attachments } : {}),
   });
   if (!command) {
+    await staged?.cleanup();
     return { kind: "failed", stage: "message", error: new Error("The message is empty.") };
   }
   try {
-    await dispatchOwnedComposerTurn(input.api, command, undefined, input.environmentId);
+    const dispatch = () =>
+      dispatchOwnedComposerTurn(input.api, command, undefined, input.environmentId);
+    await (staged ? staged.runWithDispatch(dispatch) : dispatch());
     return { kind: "sent", threadId };
   } catch (error) {
     if (composerTurnMayHaveBeenSent(error)) return { kind: "uncertain" };
@@ -125,6 +182,7 @@ export interface ComposerPeerPressTarget {
   readonly project: { readonly id: ProjectId } | null;
   readonly baseSelection: ModelSelection | null;
   readonly modelSelection: ModelSelection | null;
+  readonly orchestraWorker?: ModelSelection | null;
 }
 
 export type ComposerPeerPressResult =
@@ -143,7 +201,11 @@ export type ComposerPeerPressResult =
 export async function pressSendToPeer(input: {
   readonly target: ComposerPeerPressTarget;
   readonly text: string;
-  readonly hasAttachments: boolean;
+  /** True when the draft has attachments the caller cannot supply (see `images`/`files`). */
+  readonly hasAttachments?: boolean;
+  readonly images?: ReadonlyArray<ComposerImageAttachment>;
+  readonly files?: ReadonlyArray<ComposerFileAttachment>;
+  readonly uploadAttachment?: PeerAttachmentUploader | null;
   readonly api: ComposerTurnApi | null;
   readonly t: (message: string, values?: Record<string, unknown>) => string;
 }): Promise<ComposerPeerPressResult> {
@@ -166,10 +228,16 @@ export async function pressSendToPeer(input: {
         : t("workspace:peerThread_noModel"),
     };
   }
-  if (input.hasAttachments) {
+  const hasAttachments = hasAttachmentsToSend(input);
+  if (
+    (input.hasAttachments === true && !hasAttachments) ||
+    (hasAttachments && !input.uploadAttachment)
+  ) {
     return { kind: "error", message: t("chat:remoteFollowUpAttachmentsUnsupported") };
   }
-  if (input.text.trim().length === 0 || !input.api) return { kind: "ignored" };
+  if ((input.text.trim().length === 0 && !hasAttachments) || !input.api) {
+    return { kind: "ignored" };
+  }
   // A second press while this draft's send is in flight would race the first one.
   if (peerPressesInFlight.has(draftThreadId)) return { kind: "ignored" };
   peerPressesInFlight.add(draftThreadId);
@@ -179,7 +247,11 @@ export async function pressSendToPeer(input: {
     environmentId,
     projectId: target.project.id,
     modelSelection: target.modelSelection,
+    orchestraWorker: target.orchestraWorker ?? null,
     text: input.text,
+    ...(input.images ? { images: input.images } : {}),
+    ...(input.files ? { files: input.files } : {}),
+    ...(input.uploadAttachment ? { uploadAttachment: input.uploadAttachment } : {}),
     createCommand: target.selection.createCommand,
     threadCreated: target.selection.threadCreated,
     recordCreateCommand: (command) => recordComposerPeerCreateCommand(draftThreadId, command),

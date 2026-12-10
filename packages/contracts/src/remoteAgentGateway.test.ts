@@ -61,7 +61,7 @@ describe("remote gateway wire contracts", () => {
       }),
     ).toThrow();
   });
-  it("keeps computerId optional, credential-free and limited to the four peer tools", () => {
+  it("keeps computerId optional, credential-free and limited to the peer tools", () => {
     const decode = Schema.decodeUnknownSync(PeerAgentToolTarget);
     expect(decode({})).toEqual({});
     expect(decode({ computerId: "mini", token: "fake-secret" })).toEqual({ computerId: "mini" });

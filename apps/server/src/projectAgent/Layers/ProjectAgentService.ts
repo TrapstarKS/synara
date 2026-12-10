@@ -2695,9 +2695,11 @@ export const makeProjectAgentService = Effect.gen(function* () {
     readonly projectId: ProjectId;
     readonly title: string;
     readonly modelSelection: ProjectAgentConfig["coordinatorModelSelection"];
+    // Lets a retried lifecycle action land on the same thread id.
+    readonly threadId?: ThreadId;
   }) =>
     Effect.gen(function* () {
-      const threadId = branded.thread();
+      const threadId = input.threadId ?? branded.thread();
       const command: OrchestrationCommand = {
         type: "thread.create",
         commandId: branded.command(),
@@ -6027,6 +6029,223 @@ export const makeProjectAgentService = Effect.gen(function* () {
         yield* storeReceipt(input.requestId, input.projectId, "restartCoordinator", overview);
         return overview;
       }),
+
+    // Clear = a fresh run of the same hub. The coordinator conversation is
+    // replaced by a brand-new coordinator thread (same name, model and
+    // heartbeat automation); the old coordinator and every thread the hub
+    // created are archived or deleted; per-run state (goals, tasks, workers,
+    // work items, activity, wake inbox) is dropped. Configuration, linked
+    // repositories, documents, library and memory are kept.
+    clearGroup: (input, principal) =>
+      withProjectLock(
+        input.projectId,
+        Effect.gen(function* () {
+          yield* requireUserLifecycleAction("Clearing a hub", principal);
+          const existingReceipt = yield* replayReceipt(
+            input.requestId,
+            input.projectId,
+            (json) => JSON.parse(json) as ProjectAgentOverview,
+          );
+          if (existingReceipt) return existingReceipt;
+          yield* resolveGroupCoordinatorProject(input.projectId);
+          const config = yield* requireConfig(input.projectId);
+          if (config.pausedAt !== null || config.archivedAt !== null) {
+            return yield* Effect.fail(
+              fail("Resume or unarchive the hub before clearing it.", "conflict"),
+            );
+          }
+          // The replacement id derives from the request so a retry of this
+          // request lands on the same thread instead of leaving an orphan.
+          const freshCoordinatorThreadId = ThreadId.makeUnsafe(
+            `hub-clear-${createHash("sha256")
+              .update(`${input.projectId}:${input.requestId}`)
+              .digest("hex")
+              .slice(0, 32)}`,
+          );
+          const { shells } = yield* listGroupThreadShells({
+            projectId: input.projectId,
+            coordinatorThreadId: config.coordinatorThreadId,
+          });
+          // Hub members = threads living in the hub project plus the workers
+          // the coordinator created in linked repositories. Indexed or
+          // task-assigned threads that merely live in a linked repository are
+          // the user's own chats and are never touched.
+          const managedWorkers = yield* repository
+            .listManagedWorkers(input.projectId)
+            .pipe(Effect.mapError(toServiceError("Failed to load managed workers.")));
+          const workRecords = Option.isSome(hubWorkRepository)
+            ? yield* hubWorkRepository.value
+                .list(input.projectId)
+                .pipe(Effect.mapError(toServiceError("Failed to load hub work.")))
+            : [];
+          const hubCreatedWorkerIds = new Set<string>([
+            ...managedWorkers.map((worker) => worker.threadId as string),
+            ...workRecords.flatMap((record) =>
+              record.workerThreadId === null ? [] : [record.workerThreadId as string],
+            ),
+          ]);
+          const members = shells.filter(
+            (shell) =>
+              shell.id !== freshCoordinatorThreadId &&
+              (shell.projectId === input.projectId || hubCreatedWorkerIds.has(shell.id)),
+          );
+          const alreadySwapped = config.coordinatorThreadId === freshCoordinatorThreadId;
+          const retiredCoordinatorIds = alreadySwapped ? [] : [config.coordinatorThreadId];
+
+          // 1. Stop whatever is still running, as Pause does.
+          const liveMemberIds = members
+            .filter(
+              (shell) =>
+                shell.latestTurn?.state === "running" ||
+                shell.session?.status === "running" ||
+                shell.session?.status === "starting",
+            )
+            .map((shell) => shell.id);
+          const retiringCoordinator = yield* snapshotQuery
+            .getThreadShellById(config.coordinatorThreadId)
+            .pipe(Effect.catch(() => Effect.succeed(Option.none())));
+          const coordinatorLive =
+            !alreadySwapped &&
+            Option.isSome(retiringCoordinator) &&
+            (retiringCoordinator.value.latestTurn?.state === "running" ||
+              retiringCoordinator.value.session?.status === "running" ||
+              retiringCoordinator.value.session?.status === "starting");
+          yield* dispatchGroupThreadCommand(
+            coordinatorLive ? [config.coordinatorThreadId, ...liveMemberIds] : liveMemberIds,
+            "thread.turn.interrupt",
+          );
+
+          // 2. Cancel open work first. A "cancelled" record is terminal for the
+          // lifecycle resolver, so removing the threads below cannot flip it to
+          // "failed" and wake the coordinator with noise about the old run.
+          if (Option.isSome(hubWorkRepository)) {
+            const cancelledAt = isoNow();
+            for (const record of workRecords) {
+              if (
+                record.state === "completed" ||
+                record.state === "failed" ||
+                record.state === "cancelled"
+              ) {
+                continue;
+              }
+              yield* hubWorkRepository.value
+                .save({
+                  record: {
+                    ...record,
+                    state: "cancelled",
+                    slotHeld: false,
+                    revision: record.revision + 1,
+                    updatedAt: cancelledAt,
+                  },
+                  expectedRevision: record.revision,
+                })
+                .pipe(Effect.catch(() => Effect.void));
+            }
+          }
+
+          // 3. Fresh coordinator thread + the same heartbeat automation.
+          if (!alreadySwapped) {
+            const created = yield* snapshotQuery
+              .getThreadShellById(freshCoordinatorThreadId)
+              .pipe(Effect.catch(() => Effect.succeed(Option.none())));
+            if (Option.isNone(created)) {
+              yield* createCoordinatorThread({
+                projectId: input.projectId,
+                title: config.coordinatorName,
+                modelSelection: config.coordinatorModelSelection,
+                threadId: freshCoordinatorThreadId,
+              });
+            }
+            yield* importCoordinatorGreeting({ threadId: freshCoordinatorThreadId });
+            const now = isoNow();
+            const swapped = yield* repository
+              .saveConfig(
+                {
+                  ...config,
+                  coordinatorThreadId: freshCoordinatorThreadId,
+                  revision: config.revision + 1,
+                  updatedAt: now,
+                },
+                config.revision,
+              )
+              .pipe(Effect.mapError(toServiceError("Failed to switch to the new coordinator.")));
+            yield* publish({ type: "config-upserted", config: swapped });
+          }
+          if (config.automationId !== null) {
+            const listed = yield* automationService
+              .list({ projectId: input.projectId })
+              .pipe(Effect.mapError(toServiceError("Failed to load project heartbeat.")));
+            const heartbeat = listed.definitions.find(
+              (definition) => definition.id === config.automationId,
+            );
+            if (heartbeat !== undefined && heartbeat.targetThreadId !== freshCoordinatorThreadId) {
+              yield* automationService
+                .update({
+                  id: config.automationId,
+                  sourceThreadId: freshCoordinatorThreadId,
+                  targetThreadId: freshCoordinatorThreadId,
+                })
+                .pipe(Effect.mapError(toServiceError("Failed to retarget the coordinator.")));
+            }
+          }
+
+          // 4. Retire the old threads. Deleting aborts on the first failure so
+          // the user sees it; archiving keeps going like the Archive action.
+          const retiredThreadIds = [
+            ...retiredCoordinatorIds,
+            ...members
+              .filter((shell) => input.mode === "delete" || shell.archivedAt == null)
+              .map((shell) => shell.id),
+          ];
+          yield* dispatchGroupThreadCommand(
+            retiredThreadIds,
+            input.mode === "delete" ? "thread.delete" : "thread.archive",
+            input.mode === "delete" ? { stopOnError: true } : undefined,
+          );
+
+          // 5. Per-run state goes only after the threads are gone, so a failed
+          // attempt can be retried with the same membership.
+          yield* repository
+            .clearRunState({
+              projectId: input.projectId,
+              threadIds: [...retiredCoordinatorIds, ...members.map((shell) => shell.id)],
+            })
+            .pipe(Effect.mapError(toServiceError("Failed to clear hub state.")));
+          const coverage = yield* indexProjectThreads(input.projectId);
+          const clearedAt = isoNow();
+          yield* repository
+            .saveDigest({
+              projectId: input.projectId,
+              summary: INITIAL_PROJECT_DIGEST_SUMMARY,
+              focusItems: [],
+              coverageFromSequence: 0,
+              coverageToSequence: 0,
+              historicalCoverage: coverage.pendingThreadCount > 0 ? "partial" : "none",
+              summarizedThreadCount: coverage.summarizedThreadCount,
+              pendingThreadCount: coverage.pendingThreadCount,
+              generationState: "idle",
+              generatedAt: clearedAt,
+              lastGoodAt: clearedAt,
+              lastError: null,
+            })
+            .pipe(Effect.mapError(toServiceError("Failed to reset the hub digest.")));
+          yield* appendActivity({
+            projectId: input.projectId,
+            kind: "config-updated",
+            actorKind: "user",
+            actorThreadId: null,
+            goalId: null,
+            taskId: null,
+            source: null,
+            summary: input.mode === "delete" ? "Cleared hub (threads deleted)." : "Cleared hub.",
+            createdAt: clearedAt,
+          });
+          const overview = yield* buildOverview(input.projectId);
+          yield* storeReceipt(input.requestId, input.projectId, "clearGroup", overview);
+          yield* publish({ type: "snapshot", overview });
+          return overview;
+        }),
+      ),
 
     deleteGroup: (input, principal) =>
       withProjectLock(

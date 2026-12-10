@@ -18,7 +18,12 @@ import {
   type Ref,
 } from "react";
 
-import type { OrchestrationThreadPullRequest, ProjectId, ThreadId } from "@synara/contracts";
+import type {
+  EnvironmentId,
+  OrchestrationThreadPullRequest,
+  ProjectId,
+  ThreadId,
+} from "@synara/contracts";
 import { Schema } from "effect";
 import { resolveThreadEnvironmentPresentation } from "~/lib/threadEnvironment";
 
@@ -206,6 +211,11 @@ export interface ExternalActivityRow {
   onOpen: () => void;
   status: ThreadStatusPill | null;
   entry?: WorkspaceThreadEntry;
+  /**
+   * Paired peers only: the computer that owns the row and its own thread id. Such a row has
+   * the menu, quick actions, rename and nesting of a local row; the owner runs each action.
+   */
+  peer?: { environmentId: EnvironmentId; threadId: ThreadId };
 }
 
 /** A paired computer's state beside its group label; nothing while online or for local groups. */
@@ -307,14 +317,15 @@ export function ActivityThreadRow({
   // Rename/context-menu gestures live on the row wrapper (not the row button) so
   // they also fire over the trailing status and hover-action cluster, which are
   // absolutely positioned siblings of the button.
-  const rowGestures = external
-    ? undefined
-    : createSidebarThreadRowGestures({
-        threadId: thread.id,
-        onRename,
-        onRenamePointerUp,
-        onContextMenu,
-      });
+  const rowGestures =
+    external && !external.peer
+      ? undefined
+      : createSidebarThreadRowGestures({
+          threadId: thread.id,
+          onRename,
+          onRenamePointerUp,
+          onContextMenu,
+        });
   // Done rows fade their fill and their content together; the hover actions keep full ink.
   const settledClassName =
     isSettled && "opacity-55 transition-opacity group-hover/activity-row:opacity-85";
@@ -461,7 +472,7 @@ export function ActivityThreadRow({
             // otherwise sits at the edge.
             trailingStatus && !threadJumpLabel && "pr-4",
             // Local and connected remote rows yield the same space to their three actions.
-            (!external || external.entry) &&
+            (!external || external.entry || external.peer) &&
               "max-md:pr-[7rem] md:group-hover/activity-row:pr-[4.25rem] md:group-focus-within/activity-row:pr-[4.25rem]",
           )}
         >
@@ -489,7 +500,8 @@ export function ActivityThreadRow({
               data-slot="remote-thread-marker"
               className={cn(
                 "inline-flex shrink-0",
-                external.entry && sidebarHoverRevealHideClassName("activity-row"),
+                (external.entry || external.peer) &&
+                  sidebarHoverRevealHideClassName("activity-row"),
               )}
             >
               <GlobeIcon
@@ -570,7 +582,7 @@ export function ActivityThreadRow({
           <SidebarStatusTrailingGlyph status={trailingStatus} />
         </span>
       ) : null}
-      {!external ? (
+      {!external || external.peer ? (
         <span
           className={cn(ACTIVITY_ROW_TITLE_SLOT_CLASS_NAME, ACTIVITY_ROW_ACTIONS_REVEAL_CLASS_NAME)}
         >
@@ -632,7 +644,7 @@ export function ActivityThreadRow({
       </WorkspaceThreadActions>
     );
   }
-  return withHoverCard(rowContent, external ? undefined : rowGestures);
+  return withHoverCard(rowContent, external && !external.peer ? undefined : rowGestures);
 }
 
 /**
@@ -1539,7 +1551,8 @@ export function SidebarActivityView({
 
   const markAllRead = () => {
     for (const thread of unreadThreads) {
-      if (externalRows?.has(thread.id)) continue;
+      // A peer's rows are read on their own computer too; other remote rows are not ours to mark.
+      if (externalRows?.has(thread.id) && !externalRows.get(thread.id)?.peer) continue;
       onMarkThreadRead(thread.id, resolveActivityThreadReadAt(thread));
     }
   };
@@ -1586,8 +1599,8 @@ export function SidebarActivityView({
             isOpen={activeThreadId === child.id}
             hasPendingDraft={draftThreadIdSet.has(child.id)}
             threadJumpLabel={threadJumpLabelByThreadId.get(child.id) ?? null}
-            status={resolveThreadStatus(child)}
-            onOpen={() => onOpenThread(child.id)}
+            status={resolveRowStatus(child)}
+            onOpen={externalRows?.get(child.id)?.onOpen ?? (() => onOpenThread(child.id))}
             onRename={onRenameThread}
             onRenamePointerUp={onThreadRenamePointerUp}
             onContextMenu={onThreadContextMenu}
@@ -1627,7 +1640,7 @@ export function SidebarActivityView({
     registerActiveRow = true,
   ) => {
     const external = externalRows?.get(thread.id);
-    const childThreads = external ? undefined : resolveRowChildThreads(thread);
+    const childThreads = external && !external.peer ? undefined : resolveRowChildThreads(thread);
     const row = (
       <ActivityThreadRow
         key={thread.id}
@@ -1754,7 +1767,11 @@ export function SidebarActivityView({
           onChangeGroupMode={onChangeGroupMode}
           density={density}
           onChangeDensity={setDensity}
-          markAllReadDisabled={!unreadThreads.some((thread) => !externalRows?.has(thread.id))}
+          markAllReadDisabled={
+            !unreadThreads.some(
+              (thread) => !externalRows?.has(thread.id) || externalRows.get(thread.id)?.peer,
+            )
+          }
           onMarkAllRead={markAllRead}
           clearReadPriorityDisabled={clearReadPriorityDisabled}
           onClearReadPriority={clearReadPriority}

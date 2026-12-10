@@ -250,6 +250,7 @@ import type {
   ProjectAgentExportDocumentsResult,
   ProjectAgentGetOverviewInput,
   ProjectAgentDeleteGroupInput,
+  ProjectAgentClearGroupInput,
   ProjectAgentGroupControlInput,
   ProjectAgentDeleteGroupResult,
   ProjectAgentListSummariesInput,
@@ -2178,6 +2179,7 @@ export interface NativeApi {
     archiveGroup: (input: ProjectAgentGroupControlInput) => Promise<ProjectAgentOverview>;
     unarchiveGroup: (input: ProjectAgentGroupControlInput) => Promise<ProjectAgentOverview>;
     restartCoordinator: (input: ProjectAgentGroupControlInput) => Promise<ProjectAgentOverview>;
+    clearGroup: (input: ProjectAgentClearGroupInput) => Promise<ProjectAgentOverview>;
     deleteGroup: (input: ProjectAgentDeleteGroupInput) => Promise<ProjectAgentDeleteGroupResult>;
     resolveWorker: (
       input: ProjectAgentResolveWorkerInput,

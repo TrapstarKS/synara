@@ -122,7 +122,70 @@ function EnvironmentUsageAccountRow({
   );
 }
 
+/**
+ * A chat on another computer. Provider accounts and their limits belong to that computer and
+ * no method lets a paired window read them, so this window's own accounts are never listed as
+ * the thread's. Only the thread's own rate-limit warning (from its activities) is shown.
+ */
+function EnvironmentRemoteUsageSection({
+  provider,
+  rateLimitStatus,
+}: {
+  provider: ProviderKind;
+  rateLimitStatus: RateLimitStatus | null;
+}) {
+  const { t, formatLocale } = useTranslation();
+  if (!rateLimitStatus) return null;
+  const providerName = providerUsageDisplayName(provider);
+  return (
+    <EnvironmentLabeledSection label={t("chat:general_usage")}>
+      <div
+        className="flex w-full items-center gap-2 rounded-lg px-2 py-1 text-ui text-[var(--color-text-foreground)]"
+        data-testid="environment-remote-usage-row"
+      >
+        <EnvironmentRowBody
+          icon={
+            <ProviderIcon
+              provider={provider}
+              tone="header"
+              className={ENVIRONMENT_ROW_ICON_CLASS_NAME}
+            />
+          }
+          label={
+            <span className="flex flex-col gap-0.5">
+              <span>{providerName}</span>
+              <span className="whitespace-normal text-ui-xs text-warning">
+                {formatRateLimitMessage(rateLimitStatus, t, formatLocale)}
+              </span>
+            </span>
+          }
+        />
+      </div>
+    </EnvironmentLabeledSection>
+  );
+}
+
 export function EnvironmentUsageSection({
+  remote = false,
+  ...props
+}: {
+  provider: ProviderKind;
+  activeInstanceId?: string | undefined;
+  rateLimitStatus?: RateLimitStatus | null | undefined;
+  /** The chat belongs to another paired computer; its accounts are not readable here. */
+  remote?: boolean | undefined;
+}) {
+  return remote ? (
+    <EnvironmentRemoteUsageSection
+      provider={props.provider}
+      rateLimitStatus={props.rateLimitStatus ?? null}
+    />
+  ) : (
+    <EnvironmentLocalUsageSection {...props} />
+  );
+}
+
+function EnvironmentLocalUsageSection({
   provider,
   activeInstanceId,
   rateLimitStatus = null,

@@ -44,6 +44,37 @@ describe("SubagentsList", () => {
     expect(markup).toContain("Show 2 more");
   });
 
+  it("shows the same rows without Stop or background for a chat this window only watches", () => {
+    const markup = renderToStaticMarkup(
+      <SubagentsList
+        roster={{
+          active: [
+            runningSubagentRosterItem("Scout", {
+              modelLabel: "Sonnet 5.5 · High",
+              isBackground: true,
+              lastToolName: "Bash",
+              totalTokens: 210_000,
+            }),
+          ],
+          previous: [subagentRosterItem("Icons")],
+        }}
+        parent={null}
+        nowMs={Date.parse("2026-10-10T10:02:00.000Z")}
+        onOpen={noop}
+        onBackground={null}
+        onStop={null}
+        className="embedded-list"
+      />,
+    );
+    expect(markup).toContain("Active · 1");
+    expect(markup).toContain("Done · 1");
+    expect(markup).toContain(" · Sonnet 5.5 · High");
+    expect(markup).toContain("background · Bash · 210k tokens");
+    expect(markup).toContain("embedded-list");
+    expect(markup).not.toContain("Stop subagent");
+    expect(markup).not.toContain("in background");
+  });
+
   it("shows each subagent's model on active and done rows", () => {
     const markup = renderToStaticMarkup(
       <SubagentsList

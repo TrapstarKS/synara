@@ -839,6 +839,27 @@ layer("await and continue", (it) => {
     }),
   );
 
+  it.effect("a deadline never calls a thread with an ended run unfinished", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("deadline-ended-run");
+      const notices = yield* makeNoticeRepository;
+      yield* h.register();
+      yield* h.finish(h.caller, "waiting");
+      // The run ended, but its output is not yet acknowledged, so the result is not recorded.
+      yield* h.finish(h.children[0]!, "done", "completed", false);
+      const wait = (yield* h.repository.getByScope(h.caller, `${h.caller}:run`))!;
+      yield* TestClock.setTime(waitDeadlineMs(wait));
+      for (let sweep = 0; sweep < 3; sweep += 1) yield* h.service.deliverPending();
+      expect((yield* h.repository.getById(wait.waitId))?.state).toBe("waiting");
+      const text = yield* notices.claim(h.caller, 31, 4_000);
+      expect(text).toContain(`${h.children[0]} (${h.children[0]}): completed, last activity`);
+      expect(text).toContain("ended their latest run, but Synara has not recorded their result");
+      expect(text).not.toContain("have not reached a final state");
+      expect(text).not.toContain("still running");
+      expect(text).toContain("Nothing was stopped, and the wait stays active.");
+    }),
+  );
+
   it.effect("the configured default deadline replaces the 30-minute default", () =>
     Effect.gen(function* () {
       const h = yield* harness("deadline-configured");

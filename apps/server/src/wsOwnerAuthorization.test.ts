@@ -2,7 +2,11 @@ import { Effect } from "effect";
 import { describe, expect, it, vi } from "vitest";
 
 import { CurrentWsSessionRole } from "./wsConnectionSessions";
-import { requireUsageAnalyticsAccess, requireWsOwnerSession } from "./wsOwnerAuthorization";
+import {
+  requireUsageAnalyticsAccess,
+  requireWsOwnerOrPeerSession,
+  requireWsOwnerSession,
+} from "./wsOwnerAuthorization";
 
 describe("owner-only read admission", () => {
   it("requires the connection owner role before calling a reader", async () => {
@@ -30,4 +34,18 @@ it("keeps external provider session analytics owner-only", async () => {
   await expect(check("mac", "owner")).resolves.toBeUndefined();
   await expect(check("synara", "client")).resolves.toBeUndefined();
   await expect(check(undefined, "client")).resolves.toBeUndefined();
+});
+
+it("lets the owner and a paired computer through, and nobody else", async () => {
+  const check = (role: "owner" | "client" | "peer" | undefined) =>
+    Effect.runPromise(
+      role === undefined
+        ? requireWsOwnerOrPeerSession
+        : requireWsOwnerOrPeerSession.pipe(Effect.provideService(CurrentWsSessionRole, role)),
+    );
+  await expect(check("owner")).resolves.toBeUndefined();
+  await expect(check("peer")).resolves.toBeUndefined();
+  await expect(check("client")).rejects.toThrow("Owner authorization");
+  // No registered session keeps the conservative default role.
+  await expect(check(undefined)).rejects.toThrow("Owner authorization");
 });

@@ -149,6 +149,10 @@ describe("remote Synara agent tools", () => {
       "book",
       "mini",
     ]);
+    expect(result.computers.map((host: { kind: string }) => host.kind)).toEqual([
+      "local",
+      "remote-host",
+    ]);
     expect(JSON.stringify(result)).not.toContain("wsPath");
   });
   it("keeps identical thread ids separate and never changes the local default", async () => {

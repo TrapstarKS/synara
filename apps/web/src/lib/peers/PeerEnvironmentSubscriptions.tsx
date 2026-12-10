@@ -45,6 +45,9 @@ export const appPeerSubscriptionStore: PeerSubscriptionStore = {
     useStore.getState().markEnvironmentThreadDetailSyncFailed({ environmentId, threadId }),
   clearThreadDetailFailure: (environmentId, threadId) =>
     useStore.getState().clearEnvironmentThreadDetailSyncFailure({ environmentId, threadId }),
+  markThreadSeen: (environmentId, threadId, seenAt) => {
+    useStore.getState().markEnvironmentThreadVisited({ environmentId, threadId }, seenAt);
+  },
 };
 
 export interface PeerConnectionStatesState {

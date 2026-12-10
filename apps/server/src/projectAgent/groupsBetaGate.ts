@@ -72,6 +72,7 @@ export function gateProjectAgentServiceForStable(
     archiveGroup: refuse,
     unarchiveGroup: refuse,
     restartCoordinator: refuse,
+    clearGroup: refuse,
     deleteGroup: refuse,
     assertGroupCoordinatorTurnAllowed: () => Effect.void,
     assertCallerMayCreateThreadInProject: () => Effect.void,

@@ -10,6 +10,7 @@ import {
 import { resolveComputerControlDefault } from "../computerControlMode";
 import {
   MessageId,
+  ORCHESTRATION_WS_METHODS,
   OrchestrationThreadActivity,
   PROVIDER_DISPLAY_NAMES,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
@@ -266,7 +267,8 @@ import {
   useSplitViewStore,
   type SplitViewPanePanelState,
 } from "../splitViewStore";
-import { useStore } from "../store";
+import { selectEnvironmentState, useStore } from "../store";
+import type { AppState } from "../storeState";
 import { useIsMateProject } from "../mates/mateHubs";
 import { useMateRuleAction } from "./mates/thread/useMateRuleOffer";
 import { useCreateProjectDialogStore } from "../createProjectDialogStore";
@@ -453,6 +455,7 @@ import {
   useComposerPeerTarget,
 } from "./chat/ComposerPeerControls";
 import { pressSendToPeer } from "./chat/composerPeerSend";
+import { readPeerAttachmentUploader } from "../lib/peers/peerAttachmentUpload";
 import { chooseComposerPeerProject } from "../lib/peers/composerPeerTarget";
 import { ProviderHealthBanner } from "./chat/ProviderHealthBanner";
 import { resolveProviderModelLabel } from "./chat/ProviderModelPicker";
@@ -1719,6 +1722,39 @@ export default function ChatView({
     isInactiveSplitPane,
     latestTurnSettled,
     markThreadVisited,
+    peerEnvironmentId,
+  ]);
+
+  // A paired computer's chat opened here reads as read on that computer too, and in this
+  // window's copy of it, the same way a local chat does.
+  useEffect(() => {
+    if (!autoReadThreadId || isInactiveSplitPane || !peerEnvironmentId) return;
+    if (!latestTurnSettled || !activeTurnCompletedAt) return;
+    const turnCompletedAt = Date.parse(activeTurnCompletedAt);
+    if (Number.isNaN(turnCompletedAt)) return;
+    const visitedAt = getThreadFromState(
+      selectEnvironmentState(useStore.getState(), peerEnvironmentId) as AppState,
+      autoReadThreadId,
+    )?.lastVisitedAt;
+    const lastVisitedAt = visitedAt ? Date.parse(visitedAt) : NaN;
+    if (!Number.isNaN(lastVisitedAt) && lastVisitedAt >= turnCompletedAt) return;
+    const seenAt = new Date().toISOString();
+    const advanced = useStore
+      .getState()
+      .markEnvironmentThreadVisited(
+        { environmentId: peerEnvironmentId, threadId: autoReadThreadId },
+        seenAt,
+      );
+    if (!advanced) return;
+    void environmentApi
+      .request(ORCHESTRATION_WS_METHODS.markThreadSeen, { threadId: autoReadThreadId, seenAt })
+      .catch(() => undefined);
+  }, [
+    activeTurnCompletedAt,
+    autoReadThreadId,
+    environmentApi,
+    isInactiveSplitPane,
+    latestTurnSettled,
     peerEnvironmentId,
   ]);
 
@@ -5485,7 +5521,11 @@ export default function ChatView({
       const result = await pressSendToPeer({
         target,
         text: composerEditorRef.current?.readSnapshot().value ?? promptRef.current,
-        hasAttachments: composerImages.length > 0 || composerFiles.length > 0,
+        images: composerImages,
+        files: composerFiles,
+        uploadAttachment: readPeerAttachmentUploader(
+          getSharedPeerEnvironmentApi(target.selection.environmentId),
+        ),
         api: readEnvironmentComposerTurnApi(
           getSharedPeerEnvironmentApi(target.selection.environmentId),
         ),
@@ -5507,8 +5547,8 @@ export default function ChatView({
     [
       clearComposerInput,
       composerEditorRef,
-      composerFiles.length,
-      composerImages.length,
+      composerFiles,
+      composerImages,
       navigate,
       promptRef,
       setThreadError,
@@ -5532,20 +5572,21 @@ export default function ChatView({
         // A peer chat sends its text once, through the peer. Queue drains never send to it:
         // only a person pressing Send does.
         args[0]?.preventDefault();
-        if (args[2] !== undefined || !activeThread) return false;
-        if (composerImages.length > 0 || composerFiles.length > 0) {
-          setThreadError(activeThread.id, t("chat:remoteFollowUpAttachmentsUnsupported"));
-          return false;
-        }
+        if (args[2] !== undefined || !activeThread || isPreparingComposerImages) return false;
         const threadIdForSend = activeThread.id;
         const accepted = await onSendRemoteFollowUp({
           text: composerEditorRef.current?.readSnapshot().value ?? promptRef.current,
-          dispatchMode: resolveFollowUpDispatchMode({
-            behavior: settings.followUpBehavior,
-            hasLiveTurn,
-          }),
+          // The key handler already applied Ctrl/Cmd+Enter's opposite choice.
+          dispatchMode:
+            args[1] ??
+            resolveFollowUpDispatchMode({
+              behavior: settings.followUpBehavior,
+              hasLiveTurn,
+            }),
           failureMessage: t("chat:remoteFollowUpSendFailed"),
           uncertainMessage: t("chat:remoteFollowUpUncertain"),
+          images: composerImages,
+          files: composerFiles,
         });
         if (accepted) clearComposerInput(threadIdForSend);
         return accepted;
@@ -5570,13 +5611,14 @@ export default function ChatView({
       claudeSwitchKey,
       clearComposerInput,
       composerEditorRef,
-      composerFiles.length,
-      composerImages.length,
+      composerFiles,
+      composerImages,
       composerPeerTarget,
       composerReply,
       hasLiveTurn,
       isNativeSubagentMessagingUnavailable,
       isPeerComputerOffline,
+      isPreparingComposerImages,
       onResumeTurn,
       onSendRemoteFollowUp,
       peerEnvironmentId,
@@ -5764,7 +5806,11 @@ export default function ChatView({
   );
   // While a paired computer is chosen, its models replace this computer's pickers.
   const composerPickerControls = composerPeerTarget ? (
-    <ComposerPeerModelPicker target={composerPeerTarget} compact={isComposerFooterCompact} />
+    <ComposerPeerModelPicker
+      target={composerPeerTarget}
+      compact={isComposerFooterCompact}
+      onSelectionCommitted={scheduleComposerFocus}
+    />
   ) : (
     <>
       {showProviderInstancePicker ? (
@@ -7495,11 +7541,6 @@ export default function ChatView({
                         fastModeEnabled={composerTraitSelection.fastModeEnabled}
                         threadId={threadId}
                         onAddAttachments={addComposerAttachments}
-                        attachmentsUnavailableReason={
-                          composerPeerTarget
-                            ? t("workspace:peerComposer_attachmentsUnavailable")
-                            : undefined
-                        }
                         onToggleFastMode={toggleFastMode}
                         trapFastMode={
                           trapFastMode === undefined

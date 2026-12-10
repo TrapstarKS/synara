@@ -464,6 +464,15 @@ export function GroupSettingsDialog(props: {
                       agent={agent}
                       projectName={props.projectName}
                       onDeleted={() => props.onOpenChange(false)}
+                      onCleared={(freshCoordinatorThreadId) => {
+                        props.onOpenChange(false);
+                        if (freshCoordinatorThreadId) {
+                          void navigate({
+                            to: "/$threadId",
+                            params: { threadId: freshCoordinatorThreadId },
+                          });
+                        }
+                      }}
                     />
                   ) : null}
                 </>

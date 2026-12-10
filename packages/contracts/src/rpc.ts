@@ -233,6 +233,7 @@ import {
   ProjectAgentBackfillInput,
   ProjectAgentDeleteGroupInput,
   ProjectAgentDeleteGroupResult,
+  ProjectAgentClearGroupInput,
   ProjectAgentGroupControlInput,
   ProjectAgentListThreadIndexInput,
   ProjectAgentListThreadIndexResult,
@@ -562,8 +563,11 @@ import {
   ServerGenerateThreadRecapInput,
   ServerGenerateThreadRecapResult,
   ServerGetEnvironmentResult,
+  ServerGetComposerCatalogResult,
   ServerReadAttachmentInput,
   ServerReadAttachmentResult,
+  ServerUploadAttachmentInput,
+  ServerUploadAttachmentResult,
   ServerConsumeCodexResetCreditInput,
   ServerConsumeCodexResetCreditResult,
   ServerGetProviderUsageSnapshotInput,
@@ -1719,9 +1723,21 @@ export const WsServerGetEnvironmentRpc = Rpc.make(WS_METHODS.serverGetEnvironmen
   error: WsRpcError,
 });
 
+export const WsServerGetComposerCatalogRpc = Rpc.make(WS_METHODS.serverGetComposerCatalog, {
+  payload: Schema.Struct({}),
+  success: ServerGetComposerCatalogResult,
+  error: WsRpcError,
+});
+
 export const WsServerReadAttachmentRpc = Rpc.make(WS_METHODS.serverReadAttachment, {
   payload: ServerReadAttachmentInput,
   success: ServerReadAttachmentResult,
+  error: WsRpcError,
+});
+
+export const WsServerUploadAttachmentRpc = Rpc.make(WS_METHODS.serverUploadAttachment, {
+  payload: ServerUploadAttachmentInput,
+  success: ServerUploadAttachmentResult,
   error: WsRpcError,
 });
 
@@ -3041,6 +3057,11 @@ export const WsProjectAgentRestartCoordinatorRpc = Rpc.make(
     error: WsRpcError,
   },
 );
+export const WsProjectAgentClearGroupRpc = Rpc.make(WS_METHODS.projectAgentClearGroup, {
+  payload: ProjectAgentClearGroupInput,
+  success: ProjectAgentOverview,
+  error: WsRpcError,
+});
 export const WsProjectAgentDeleteGroupRpc = Rpc.make(WS_METHODS.projectAgentDeleteGroup, {
   payload: ProjectAgentDeleteGroupInput,
   success: ProjectAgentDeleteGroupResult,
@@ -3352,7 +3373,9 @@ const WsServerProviderFeatureRpcGroup = RpcGroup.make(
   WsServerGetRuntimeStatusRpc,
   WsServerGetConfigRpc,
   WsServerGetEnvironmentRpc,
+  WsServerGetComposerCatalogRpc,
   WsServerReadAttachmentRpc,
+  WsServerUploadAttachmentRpc,
   WsServerDesktopUpdateStatusRpc,
   WsServerDesktopUpdateRpc,
   WsServerGetMaintenanceInventoryRpc,
@@ -3574,6 +3597,7 @@ export const WsProjectAgentRpcGroup = RpcGroup.make(
   WsProjectAgentArchiveGroupRpc,
   WsProjectAgentUnarchiveGroupRpc,
   WsProjectAgentRestartCoordinatorRpc,
+  WsProjectAgentClearGroupRpc,
   WsProjectAgentDeleteGroupRpc,
   WsProjectAgentStartGoalRpc,
   WsProjectAgentUpdateGoalRpc,

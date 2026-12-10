@@ -5,7 +5,7 @@
 //          per task, truncated, with a static terminal glyph: no spinners, and the time
 //          labels refresh once a minute.
 // Layer: Chat right-dock UI
-// Exports: BackgroundTasksDockPane
+// Exports: BackgroundTasksDockPane, BackgroundTasksList (the presentational list it renders)
 
 import type { ThreadId } from "@synara/contracts";
 
@@ -121,14 +121,17 @@ function BackgroundTaskListRow({
   );
 }
 
-function BackgroundTasksList({
+export function BackgroundTasksList({
   tasks,
   nowMs,
   onStop,
+  className = DOCK_LIST_CLASS_NAME,
 }: {
   tasks: ReadonlyArray<WorkLogBackgroundTask>;
   nowMs: number;
   onStop: ((taskId: string) => void) | null;
+  /** Container classes; the dock pane scrolls itself, an embedded list does not. */
+  className?: string;
 }) {
   const { t } = useTranslation();
 
@@ -137,7 +140,7 @@ function BackgroundTasksList({
   const finished = tasks.filter((task) => task.status !== "running").toReversed();
 
   return (
-    <div className={DOCK_LIST_CLASS_NAME} data-testid="background-tasks-dock-pane">
+    <div className={className} data-testid="background-tasks-dock-pane">
       {tasks.length === 0 ? (
         <PanelStateMessage>{t("chat:noBackgroundTasksInThisChatYet")}</PanelStateMessage>
       ) : null}

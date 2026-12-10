@@ -251,15 +251,16 @@ function AllDevicesThreadRow({
     scope: "activity",
     threadId: thread.id,
   });
-  // Rename and the thread menu act on this computer's threads only.
-  const rowGestures = external
-    ? undefined
-    : createSidebarThreadRowGestures({
-        threadId: thread.id,
-        onRename,
-        onRenamePointerUp,
-        onContextMenu,
-      });
+  // Rename and the thread menu act on this computer's threads and on paired peers' (run there).
+  const rowGestures =
+    external && !external.peer
+      ? undefined
+      : createSidebarThreadRowGestures({
+          threadId: thread.id,
+          onRename,
+          onRenamePointerUp,
+          onContextMenu,
+        });
   return (
     <Tooltip>
       <TooltipTrigger

@@ -134,6 +134,7 @@ export function makeRemoteAwareTools(input: RemoteGatewayDependencies): readonly
               environmentId: local.environmentId,
               label: local.label,
               local: true,
+              kind: "local",
               state: "connected",
             },
             ...(local.capabilities.remoteConnections
@@ -142,6 +143,7 @@ export function makeRemoteAwareTools(input: RemoteGatewayDependencies): readonly
                   hostId: host.hostId,
                   label: host.hostName,
                   local: false,
+                  kind: "remote-host",
                   state: host.state ?? "connected",
                 }))
               : []),
@@ -198,7 +200,7 @@ export function makeRemoteAwareTools(input: RemoteGatewayDependencies): readonly
               return gatewayToolErrorResult(
                 new GatewayToolError(
                   "remote_unavailable",
-                  "No verified connection to this computer. Connect it in Synara Settings first.",
+                  "No verified connection to this computer. Connect or pair it in Synara Settings first.",
                 ),
               );
             if (tool.requiresActiveTurn) yield* context.assertCallerTurnActive();

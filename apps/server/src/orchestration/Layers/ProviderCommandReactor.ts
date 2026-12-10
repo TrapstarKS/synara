@@ -263,6 +263,7 @@ import {
   OrchestrationCommandInvariantError,
   OrchestrationCommandPreviouslyRejectedError,
   threadModelSelectionChangedDetail,
+  threadSessionChangedDetail,
   ProviderDeliveryRecoveryError,
   type OrchestrationDispatchError,
 } from "../Errors.ts";
@@ -2415,25 +2416,42 @@ const make = Effect.gen(function* () {
     readonly pendingResumeMessageId?: MessageId;
     readonly createdAt: string;
   }) =>
-    orchestrationEngine.dispatch({
-      type: "thread.session.set",
-      commandId: serverCommandId("provider-session-set"),
-      threadId: input.threadId,
-      session: input.session,
-      ...(input.pendingResumeMessageId !== undefined
-        ? { pendingResumeMessageId: input.pendingResumeMessageId }
-        : {}),
-      ...(input.expectedSession !== undefined
-        ? {
-            expectedSessionStatus: input.expectedSession.status,
-            expectedSessionUpdatedAt: input.expectedSession.updatedAt,
-          }
-        : {}),
-      ...(input.expectedPendingMessageId !== undefined
-        ? { expectedPendingMessageId: input.expectedPendingMessageId }
-        : {}),
-      createdAt: input.createdAt,
-    });
+    orchestrationEngine
+      .dispatch({
+        type: "thread.session.set",
+        commandId: serverCommandId("provider-session-set"),
+        threadId: input.threadId,
+        session: input.session,
+        ...(input.pendingResumeMessageId !== undefined
+          ? { pendingResumeMessageId: input.pendingResumeMessageId }
+          : {}),
+        ...(input.expectedSession !== undefined
+          ? {
+              expectedSessionStatus: input.expectedSession.status,
+              expectedSessionUpdatedAt: input.expectedSession.updatedAt,
+            }
+          : {}),
+        ...(input.expectedPendingMessageId !== undefined
+          ? { expectedPendingMessageId: input.expectedPendingMessageId }
+          : {}),
+        createdAt: input.createdAt,
+      })
+      .pipe(
+        // A conditional write that lost its race to another session writer (a runtime
+        // event, a wake, a restart reconcile) is not a provider failure: the newer session
+        // state wins, so drop the write instead of failing the command that issued it.
+        // Left to propagate, it quarantines the thread behind a "provider failure".
+        input.expectedSession === undefined
+          ? (effect) => effect
+          : Effect.catchTag("OrchestrationCommandInvariantError", (error) =>
+              error.commandType === "thread.session.set" &&
+              error.detail === threadSessionChangedDetail(input.threadId)
+                ? Effect.logDebug("thread session write dropped: the session changed first", {
+                    threadId: input.threadId,
+                  })
+                : Effect.fail(error),
+            ),
+      );
 
   const resolveKnownProviderForModelSelection = Effect.fnUntraced(function* (
     modelSelection: ModelSelection,

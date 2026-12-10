@@ -2,7 +2,8 @@
 // talks to the peer only through its own server's `/peers/<environmentId>/ws`
 // relay; the renderer never sees peer credentials. The remote server forces
 // approval-required for peer-created threads (DEV-26), so this command carries
-// no paths, provider options or permissive runtime mode.
+// no paths, provider start options or permissive runtime mode. Model traits (effort,
+// fast mode, context window) do travel, as in a local chat.
 import {
   CommandId,
   type EnvironmentId,
@@ -76,10 +77,12 @@ export function buildPeerThreadCreateCommand(input: {
     threadId: input.threadId ?? ThreadId.makeUnsafe(randomUUID()),
     projectId: input.projectId,
     title: input.title?.trim() || PEER_THREAD_DEFAULT_TITLE,
+    // Effort and the other model traits travel with the model, like a local chat's.
     modelSelection: {
       provider: input.modelSelection.provider,
       instanceId: input.modelSelection.instanceId,
       model: input.modelSelection.model,
+      ...(input.modelSelection.options ? { options: input.modelSelection.options } : {}),
     } as ModelSelection,
     runtimeMode: "approval-required" as const,
     interactionMode: "default" as const,

@@ -13,6 +13,13 @@ export const COMMAND_PRODUCED_NO_EVENTS = "Command produced no events.";
 export const threadModelSelectionChangedDetail = (threadId: string): string =>
   `Thread '${threadId}' model selection changed before the conditional update.`;
 
+/**
+ * Detail of a conditional `thread.session.set` that lost a race: another writer changed the
+ * session after the caller read it. It is benign; the newer session state wins.
+ */
+export const threadSessionChangedDetail = (threadId: string): string =>
+  `Thread '${threadId}' session changed before the conditional update.`;
+
 export class OrchestrationCommandInvariantError extends Schema.TaggedErrorClass<OrchestrationCommandInvariantError>()(
   "OrchestrationCommandInvariantError",
   {

@@ -4,8 +4,6 @@
 //          full list in the right dock (SubagentsDockPane).
 // Layer: Environment panel UI
 
-import { pluralize } from "~/i18n/pluralize";
-
 import { SubagentAvatarStack } from "../SubagentAvatar";
 import {
   ENVIRONMENT_ROW_CLASS_NAME,
@@ -13,7 +11,10 @@ import {
   EnvironmentSectionDivider,
   EnvironmentSectionLabel,
 } from "./EnvironmentRow";
-import type { EnvironmentSubagentRoster } from "./EnvironmentSubagentsSection.logic";
+import {
+  describeEnvironmentSubagentRoster,
+  type EnvironmentSubagentRoster,
+} from "./EnvironmentSubagentsSection.logic";
 import { useTranslation } from "~/i18n";
 
 const SUMMARY_AVATAR_LIMIT = 3;
@@ -36,19 +37,7 @@ export function EnvironmentSubagentsSection({
 
   // Live agents lead the stack; with none running, the most recent finished ones stand in.
   const avatars = (active.length > 0 ? active : previous).slice(0, SUMMARY_AVATAR_LIMIT);
-  const runningCount = active.filter((item) => item.statusKind === "running").length;
-  const queuedCount = active.length - runningCount;
-  const label =
-    active.length > 0
-      ? [
-          runningCount > 0 ? `${runningCount} running` : null,
-          queuedCount > 0 ? `${queuedCount} queued` : null,
-        ]
-          .filter(Boolean)
-          .join(", ")
-      : t("chat:symbol7", { value0: total, value1: pluralize(total, "subagent") });
-  const doneLabel =
-    active.length > 0 && previous.length > 0 ? t("chat:done2", { value0: previous.length }) : null;
+  const { label, doneLabel } = describeEnvironmentSubagentRoster(roster, t);
 
   return (
     <>

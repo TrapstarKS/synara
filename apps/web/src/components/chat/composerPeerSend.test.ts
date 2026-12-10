@@ -8,6 +8,7 @@ import {
   type OrchestrationSettleTurnDispatchResult,
 } from "@synara/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ComposerImageAttachment } from "../../composerDraftDomain";
 import type { ComposerTurnApi } from "../../lib/composerTurnSettlement";
 import {
   useComposerPeerSelectionStore,
@@ -58,6 +59,38 @@ function fakeApi() {
     orchestration: { dispatchCommand, settleTurnDispatch },
   } as unknown as ComposerTurnApi;
   return { api, dispatchCommand, settleTurnDispatch };
+}
+
+function pngImage(name = "shot.png"): ComposerImageAttachment {
+  const bytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9]);
+  return {
+    type: "image",
+    id: `local-${name}`,
+    name,
+    mimeType: "image/png",
+    sizeBytes: bytes.byteLength,
+    previewUrl: "blob:preview",
+    file: new File([bytes as BlobPart], name, { type: "image/png" }),
+  };
+}
+
+/** The peer's `server.uploadAttachment`: stages and returns the turn's reference. */
+function fakeUploader() {
+  let next = 0;
+  return vi.fn(async (input: { readonly action: string; readonly attachmentId?: string }) => {
+    if (input.action === "cancel") return { action: "cancel", cancelled: true } as const;
+    next += 1;
+    return {
+      action: "upload",
+      attachment: {
+        type: "image",
+        id: `att_v2_${String(next).padStart(32, "0")}`,
+        name: "shot.png",
+        mimeType: "image/png",
+        sizeBytes: 9,
+      },
+    } as const;
+  });
 }
 
 /** Mirrors the selection store: what a press records is what the next press reads. */
@@ -125,6 +158,90 @@ describe("sendComposerTurnToPeer", () => {
     expect(create?.commandId).not.toBe(turn?.commandId);
     expect(result).toEqual({ kind: "sent", threadId: state.createCommand?.threadId });
     expect(state.threadCreated).toBe(true);
+  });
+
+  it("uploads attachments to the new thread, then sends them with the first turn", async () => {
+    const { api, dispatchCommand } = fakeApi();
+    dispatchCommand.mockResolvedValue({ sequence: 1 });
+    const uploadAttachment = fakeUploader();
+    const { input } = pressState();
+
+    const result = await sendComposerTurnToPeer({
+      ...input(api),
+      text: "",
+      images: [pngImage()],
+      uploadAttachment: uploadAttachment as never,
+    });
+
+    expect(result.kind).toBe("sent");
+    const [create, turn] = dispatchCommand.mock.calls.map(([command]) => command);
+    expect(uploadAttachment).toHaveBeenCalledTimes(1);
+    expect(uploadAttachment.mock.calls[0]![0]).toMatchObject({
+      action: "upload",
+      threadId: create?.type === "thread.create" ? create.threadId : undefined,
+      type: "image",
+    });
+    expect(turn).toMatchObject({
+      type: "thread.turn.start",
+      message: {
+        text: "",
+        attachments: [{ type: "image", id: expect.stringMatching(/^att_v2_/u) }],
+      },
+    });
+  });
+
+  it("cancels the staged attachments when the first turn is rejected", async () => {
+    const { api, dispatchCommand } = fakeApi();
+    dispatchCommand
+      .mockResolvedValueOnce({ sequence: 1 })
+      .mockRejectedValueOnce(new Error("The thread does not accept messages."));
+    const uploadAttachment = fakeUploader();
+    const { input } = pressState();
+
+    await expect(
+      sendComposerTurnToPeer({
+        ...input(api),
+        images: [pngImage()],
+        uploadAttachment: uploadAttachment as never,
+      }),
+    ).resolves.toMatchObject({ kind: "failed", stage: "message" });
+    expect(uploadAttachment.mock.calls.map(([call]) => call.action)).toEqual(["upload", "cancel"]);
+  });
+
+  it("refuses attachments it has no way to upload, before sending anything", async () => {
+    const { api, dispatchCommand } = fakeApi();
+    const { input } = pressState();
+    await expect(
+      sendComposerTurnToPeer({ ...input(api), images: [pngImage()] }),
+    ).resolves.toMatchObject({ kind: "failed", stage: "message" });
+    expect(dispatchCommand).not.toHaveBeenCalled();
+  });
+
+  it("sets the chosen Orchestra worker on the new thread before its first turn", async () => {
+    const { api, dispatchCommand } = fakeApi();
+    dispatchCommand.mockResolvedValue({ sequence: 1 });
+    const { input } = pressState();
+    const worker = {
+      provider: "claudeAgent",
+      instanceId: "claudeAgent",
+      model: "claude-opus-5-5",
+      options: { effort: "low" },
+    } as unknown as ModelSelection;
+
+    const result = await sendComposerTurnToPeer({ ...input(api), orchestraWorker: worker });
+
+    expect(dispatchCommand.mock.calls.map(([command]) => command.type)).toEqual([
+      "thread.create",
+      "thread.meta.update",
+      "thread.turn.start",
+    ]);
+    const create = dispatchCommand.mock.calls[0]![0];
+    expect(dispatchCommand.mock.calls[1]![0]).toMatchObject({
+      type: "thread.meta.update",
+      threadId: create.type === "thread.create" ? create.threadId : undefined,
+      orchestraWorker: worker,
+    });
+    expect(result.kind).toBe("sent");
   });
 
   it("sends nothing for an empty message", async () => {
@@ -221,6 +338,7 @@ describe("pressSendToPeer", () => {
       environmentId: PEER,
       projectId: PROJECT,
       modelSlug: null,
+      orchestraWorker: null,
       createCommand: null,
       threadCreated: false,
     },
@@ -258,10 +376,34 @@ describe("pressSendToPeer", () => {
     expect(dispatchCommand).not.toHaveBeenCalled();
   });
 
-  it("refuses attachments, which a peer chat cannot receive yet", async () => {
+  it("refuses a draft flagged with attachments the caller could not supply", async () => {
     const { api, dispatchCommand } = fakeApi();
     await expect(
       pressSendToPeer({ target: target(), text: "hi", hasAttachments: true, api, t }),
+    ).resolves.toEqual({ kind: "error", message: "chat:remoteFollowUpAttachmentsUnsupported" });
+    expect(dispatchCommand).not.toHaveBeenCalled();
+  });
+
+  it("sends an image-only press through the peer's upload", async () => {
+    const { api, dispatchCommand } = fakeApi();
+    dispatchCommand.mockResolvedValue({ sequence: 1 });
+    const uploadAttachment = fakeUploader();
+    const result = await pressSendToPeer({
+      target: target(),
+      text: "  ",
+      images: [pngImage()],
+      uploadAttachment: uploadAttachment as never,
+      api,
+      t,
+    });
+    expect(result).toMatchObject({ kind: "sent", environmentId: PEER });
+    expect(uploadAttachment).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses attachments when the computer offers no upload", async () => {
+    const { api, dispatchCommand } = fakeApi();
+    await expect(
+      pressSendToPeer({ target: target(), text: "hi", images: [pngImage()], api, t }),
     ).resolves.toEqual({ kind: "error", message: "chat:remoteFollowUpAttachmentsUnsupported" });
     expect(dispatchCommand).not.toHaveBeenCalled();
   });

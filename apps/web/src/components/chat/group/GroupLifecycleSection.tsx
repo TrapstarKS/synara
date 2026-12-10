@@ -1,13 +1,25 @@
 // FILE: GroupLifecycleSection.tsx
 // Purpose: Group lifecycle controls inside group settings — pause/resume,
-//          archive, restart coordinator, and the typed-name delete zone.
+//          clear (archive or delete the hub's threads), archive, restart
+//          coordinator, and the typed-name delete zone.
 //          Actions go through useProjectAgent's lifecycle methods so the
 //          summaries store and overview stay in sync.
 // Layer: Web component
 // Exports: GroupLifecycleSection
 
+import type { ThreadId } from "@synara/contracts";
 import { useState } from "react";
 
+import {
+  AlertDialog,
+  AlertDialogClose,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "~/components/ui/alert-dialog";
+import { Checkbox } from "~/components/ui/checkbox";
 import { Input } from "~/components/ui/input";
 import { Button } from "~/components/ui/button";
 import { SettingsCard, SettingsSectionShell } from "~/components/settings/SettingsPanelPrimitives";
@@ -21,6 +33,7 @@ export function GroupLifecycleSection(props: {
   readonly agent: ReturnType<typeof useProjectAgent>;
   readonly projectName: string;
   readonly onDeleted: () => void;
+  readonly onCleared: (coordinatorThreadId: ThreadId | null) => void;
 }) {
   const { t } = useTranslation();
 
@@ -28,12 +41,15 @@ export function GroupLifecycleSection(props: {
   const [confirmName, setConfirmName] = useState("");
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [clearOpen, setClearOpen] = useState(false);
+  const [clearDeletesThreads, setClearDeletesThreads] = useState(false);
+  const [clearing, setClearing] = useState(false);
 
   const config = agent.overview?.config ?? null;
   if (!config) return null;
   const paused = config.pausedAt != null;
   const archived = config.archivedAt != null;
-  const busy = agent.busy || deleting;
+  const busy = agent.busy || deleting || clearing;
   const nameMatches = confirmName.trim() === projectName.trim() && projectName.trim().length > 0;
 
   const run = async (work: () => Promise<unknown>, errorTitle: string) => {
@@ -45,6 +61,31 @@ export function GroupLifecycleSection(props: {
         description: agent.error ?? t("common:proposedPlan_unknownError"),
       });
     }
+  };
+
+  const handleClear = async () => {
+    if (busy) return;
+    setClearing(true);
+    const overview = await agent
+      .clearGroup(config.projectId, clearDeletesThreads ? "delete" : "archive")
+      .finally(() => setClearing(false));
+    if (overview === null) {
+      toastManager.add({
+        type: "error",
+        title: t("workspace:unableToClearHub"),
+        description: agent.error ?? t("common:proposedPlan_unknownError"),
+      });
+      return;
+    }
+    setClearOpen(false);
+    setClearDeletesThreads(false);
+    toastManager.add({
+      type: "success",
+      title: t("workspace:hubCleared"),
+      description: t("workspace:hubClearedDescription"),
+    });
+    // The old coordinator chat is gone: let the caller land on its replacement.
+    props.onCleared(overview.config?.coordinatorThreadId ?? null);
   };
 
   const handleDelete = async () => {
@@ -130,6 +171,23 @@ export function GroupLifecycleSection(props: {
           </div>
           <div className="flex items-center justify-between gap-3 px-4 py-3">
             <div className="min-w-0">
+              <p className="text-ui font-medium">{t("workspace:clearHub")}</p>
+              <p className="text-ui-sm text-muted-foreground">
+                {t("workspace:clearHubDescription")}
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy || paused || archived}
+              onClick={() => setClearOpen(true)}
+            >
+              {t("workspace:clearHubButton")}
+            </Button>
+          </div>
+          <div className="flex items-center justify-between gap-3 px-4 py-3">
+            <div className="min-w-0">
               <p className="text-ui font-medium">{t("workspace:archiveHub")}</p>
               <p className="text-ui-sm text-muted-foreground">
                 {t("workspace:archivesEveryThreadAndHidesTheHubInThe")}
@@ -205,6 +263,63 @@ export function GroupLifecycleSection(props: {
           </div>
         </SettingsCard>
       </SettingsSectionShell>
+      <AlertDialog
+        open={clearOpen}
+        onOpenChange={(next) => {
+          if (!next && !clearing) {
+            setClearOpen(false);
+            setClearDeletesThreads(false);
+          }
+        }}
+      >
+        <AlertDialogPopup>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("workspace:clearHubDialogTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("workspace:clearHubDialogDescription")}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="space-y-2 px-4 py-3">
+            <label className="flex cursor-pointer items-center gap-3 text-ui">
+              <Checkbox
+                checked={clearDeletesThreads}
+                disabled={clearing}
+                onCheckedChange={setClearDeletesThreads}
+              />
+              {t("workspace:clearHubDeleteThreads")}
+            </label>
+            <p
+              className={
+                clearDeletesThreads
+                  ? "text-ui-sm text-destructive"
+                  : "text-ui-sm text-muted-foreground"
+              }
+              role={clearDeletesThreads ? "alert" : undefined}
+            >
+              {clearDeletesThreads
+                ? t("workspace:clearHubDeleteWarning")
+                : t("workspace:clearHubArchiveNote")}
+            </p>
+          </div>
+          <AlertDialogFooter>
+            <AlertDialogClose disabled={clearing} render={<Button variant="outline" size="sm" />}>
+              {t("common:form_cancel")}
+            </AlertDialogClose>
+            <Button
+              size="sm"
+              variant={clearDeletesThreads ? "destructive" : "default"}
+              disabled={busy}
+              onClick={() => void handleClear()}
+            >
+              {clearing
+                ? t("workspace:clearingHub")
+                : clearDeletesThreads
+                  ? t("workspace:clearHubConfirmDelete")
+                  : t("workspace:clearHubConfirm")}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogPopup>
+      </AlertDialog>
     </div>
   );
 }

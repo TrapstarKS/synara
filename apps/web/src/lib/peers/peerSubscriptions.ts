@@ -25,6 +25,9 @@ import type { PeerEnvironmentApi } from "./environmentApi";
 
 type ReadModelThread = OrchestrationReadModel["threads"][number];
 
+/** Peer shells include that computer's live "thread read" signals. */
+const PEER_SHELL_SUBSCRIBE_INPUT = { includeThreadSeen: true } as const;
+
 /** Store writes for one peer partition. */
 export interface PeerSubscriptionStore {
   syncShellSnapshot(environmentId: EnvironmentId, snapshot: OrchestrationShellSnapshot): void;
@@ -37,6 +40,8 @@ export interface PeerSubscriptionStore {
   markThreadDetailFailed(environmentId: EnvironmentId, threadId: ThreadId): void;
   /** A retry is under way; the chat goes back to its loading state. */
   clearThreadDetailFailure(environmentId: EnvironmentId, threadId: ThreadId): void;
+  /** Another client of that computer read the thread: it reads as read here too. */
+  markThreadSeen(environmentId: EnvironmentId, threadId: ThreadId, seenAt: string): void;
 }
 
 export interface PeerSubscriptionManagerOptions {
@@ -230,7 +235,9 @@ export class PeerSubscriptionManager {
       shellPending: [],
     };
     this.peers.set(environmentId, peer);
-    void api.request(ORCHESTRATION_WS_METHODS.subscribeShell, {}).catch(ignoreFailure);
+    void api
+      .request(ORCHESTRATION_WS_METHODS.subscribeShell, PEER_SHELL_SUBSCRIBE_INPUT)
+      .catch(ignoreFailure);
     for (const [threadId, subscription] of this.threads.get(environmentId) ?? []) {
       this.startThread(environmentId, threadId, subscription, peer);
     }
@@ -325,8 +332,11 @@ export class PeerSubscriptionManager {
   private handleShellItem(environmentId: EnvironmentId, item: OrchestrationShellStreamItem): void {
     const peer = this.peers.get(environmentId);
     if (!peer) return;
-    // Seen marks of another computer's threads are not applied to this window's read state.
-    if (item.kind === "thread-seen") return;
+    // A read on that computer (or on another window of it) clears the unread mark here too.
+    if (item.kind === "thread-seen") {
+      this.options.store.markThreadSeen(environmentId, item.threadId, item.seenAt);
+      return;
+    }
     if (item.kind === "snapshot") {
       const sequence = item.snapshot.snapshotSequence;
       this.options.store.syncShellSnapshot(environmentId, item.snapshot);
@@ -340,7 +350,9 @@ export class PeerSubscriptionManager {
       peer.shellPending.push(item);
       if (peer.shellPending.length > this.pendingEventLimit) {
         peer.shellPending = [];
-        void peer.api.request(ORCHESTRATION_WS_METHODS.subscribeShell, {}).catch(ignoreFailure);
+        void peer.api
+          .request(ORCHESTRATION_WS_METHODS.subscribeShell, PEER_SHELL_SUBSCRIBE_INPUT)
+          .catch(ignoreFailure);
       }
       return;
     }

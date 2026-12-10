@@ -830,6 +830,19 @@ export const ProjectAgentGroupControlInput = Schema.Struct({
 });
 export type ProjectAgentGroupControlInput = typeof ProjectAgentGroupControlInput.Type;
 
+// Clearing a group resets it to a fresh run while keeping its configuration.
+// `archive` keeps the old threads (hidden, restorable); `delete` removes them
+// with the regular thread-delete semantics so their storage is freed.
+export const ProjectAgentClearGroupMode = Schema.Literals(["archive", "delete"]);
+export type ProjectAgentClearGroupMode = typeof ProjectAgentClearGroupMode.Type;
+
+export const ProjectAgentClearGroupInput = Schema.Struct({
+  requestId: ProjectAgentRequestId,
+  projectId: ProjectId,
+  mode: ProjectAgentClearGroupMode,
+});
+export type ProjectAgentClearGroupInput = typeof ProjectAgentClearGroupInput.Type;
+
 // Deleting a group additionally requires the group's current title, checked
 // server-side — the typed-name confirmation is not just a client nicety.
 // `requireEmpty` is the guarded onboarding-discard path: the service re-checks

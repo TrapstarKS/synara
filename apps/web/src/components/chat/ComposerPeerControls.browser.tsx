@@ -196,6 +196,26 @@ beforeEach(() => {
     true,
   );
   fixture.request.mockReset().mockImplementation(async (method: string) => {
+    if (method === WS_METHODS.serverGetComposerCatalog) {
+      const account = (instanceId: string, driver: string, displayName?: string) => ({
+        instanceId,
+        driver,
+        ...(displayName ? { displayName } : {}),
+        enabled: true,
+        status: "ready",
+        available: true,
+        authStatus: "authenticated",
+        checkedAt: "2026-12-10T00:00:00.000Z",
+      });
+      return {
+        orchestraMode: true,
+        providers: [
+          account("codex", "codex"),
+          account("claudeAgent", "claudeAgent"),
+          account("claude_alt", "claudeAgent", "alt"),
+        ],
+      };
+    }
     if (method === WS_METHODS.providerListModels) {
       return {
         models: [
@@ -269,11 +289,17 @@ describe("new-chat device chip", () => {
       instanceId: "claudeAgent",
       refresh: "if-stale",
     });
-    await page.getByTestId("composer-peer-model-picker").click();
-    await page.getByRole("menuitem", { name: "Sonnet 5" }).click();
-    await expect
-      .element(page.getByTestId("composer-peer-model-picker"))
-      .toHaveTextContent("Sonnet 5");
+    // Every account of that computer is asked for its models, not only the project's.
+    for (const [provider, instanceId] of [
+      ["codex", "codex"],
+      ["claudeAgent", "claude_alt"],
+    ]) {
+      expect(fixture.request).toHaveBeenCalledWith(WS_METHODS.providerListModels, {
+        provider,
+        instanceId,
+        refresh: "if-stale",
+      });
+    }
     await screen.unmount();
   });
 

@@ -11,6 +11,8 @@ import type {
   ThreadId,
 } from "@synara/contracts";
 import { create } from "zustand";
+import { useComposerDraftStore } from "../../composerDraftStore";
+import { peerComposerDraftThreadId } from "./peerComposerCatalog";
 import type { PeerEnvironment } from "./environmentRegistry";
 import type { buildPeerThreadCreateCommand } from "./peerThreadCreate";
 
@@ -21,6 +23,8 @@ export interface ComposerPeerSelection {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId | null;
   readonly modelSlug: string | null;
+  /** Orchestra worker for the thread there; null leaves Orchestra off. */
+  readonly orchestraWorker: ModelSelection | null;
   /** The `thread.create` sent (or being sent) for this draft; replayed as-is if its outcome was unknown. */
   readonly createCommand: PeerThreadCreateCommand | null;
   /** True once that computer accepted `createCommand`; later presses only send the message. */
@@ -85,6 +89,7 @@ export function chooseComposerComputer(
         environmentId,
         projectId: null,
         modelSlug: null,
+        orchestraWorker: null,
         createCommand: null,
         threadCreated: false,
       },
@@ -109,6 +114,16 @@ export function chooseComposerPeerModel(draftThreadId: ThreadId, modelSlug: stri
   );
 }
 
+/** The Orchestra worker the thread there starts with (null: Orchestra off). */
+export function chooseComposerPeerWorker(
+  draftThreadId: ThreadId,
+  orchestraWorker: ModelSelection | null,
+): void {
+  updateOwnSelection(draftThreadId, (current) =>
+    current.orchestraWorker === orchestraWorker ? current : { ...current, orchestraWorker },
+  );
+}
+
 /** Records the `thread.create` before it is sent, so a retry replays the same command id. */
 export function recordComposerPeerCreateCommand(
   draftThreadId: ThreadId,
@@ -125,13 +140,14 @@ export function markComposerPeerThreadCreated(draftThreadId: ThreadId): void {
 
 /** Back to this computer. With a draft id, only that draft's selection is cleared. */
 export function resetComposerPeerSelection(draftThreadId?: ThreadId): void {
-  useComposerPeerSelectionStore.setState((state) => {
-    if (!state.selection) return state;
-    if (draftThreadId !== undefined && state.selection.draftThreadId !== draftThreadId) {
-      return state;
-    }
-    return { selection: null };
-  });
+  const current = useComposerPeerSelectionStore.getState().selection;
+  if (!current) return;
+  if (draftThreadId !== undefined && current.draftThreadId !== draftThreadId) return;
+  useComposerPeerSelectionStore.setState({ selection: null });
+  // That computer's model and effort choices belonged to this draft only.
+  useComposerDraftStore
+    .getState()
+    .clearDraftThread(peerComposerDraftThreadId(current.draftThreadId, current.environmentId));
 }
 
 /**

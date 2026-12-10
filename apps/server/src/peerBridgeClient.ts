@@ -25,7 +25,12 @@ import {
 import { WebSocket } from "ws";
 
 import { serverEnvironmentChannel } from "./environment/Layers/ServerEnvironment";
-import { type CompanionAdmin, companionDirectory, makeCompanionAdmin } from "./wsPeersRpc";
+import {
+  type CompanionAdmin,
+  companionDirectory,
+  makeCompanionAdmin,
+  toPeerSummary,
+} from "./wsPeersRpc";
 
 export const MOBILE_BRIDGE_SECRET_FILE_ENV = "SYNARA_MOBILE_BRIDGE_SECRET_FILE";
 export const MOBILE_BRIDGE_SECRET_HEADER = "x-synara-bridge-secret";
@@ -101,6 +106,45 @@ export async function findCompanionPeer(
     peers.find((peer) => peer.environmentId === environmentId) ??
     peers.find((peer) => peer.id === environmentId);
   return match ? { id: match.id, agentsAllowed: match.agentsAllowed === true } : null;
+}
+
+/** One paired computer as an agent sees it: display fields only, never a credential. */
+export interface CompanionPeerListing {
+  /** The companion's id for the computer; what the bridge route is addressed by. */
+  readonly id: string;
+  readonly name: string;
+  /** Recorded on first contact (DEV-32); null until then. */
+  readonly environmentId: string | null;
+  readonly online: boolean;
+  readonly agentsAllowed: boolean;
+  readonly os: string | null;
+  readonly route: "tailnet" | "hub";
+  readonly lastSeenAt: string | null;
+}
+
+/**
+ * Every paired computer the companion knows, reduced to well-formed display fields. Companion
+ * output is untrusted: a malformed record drops instead of failing the whole list.
+ */
+export async function listCompanionPeers(admin: CompanionAdmin): Promise<CompanionPeerListing[]> {
+  const response = await admin.request("GET", "/peers");
+  if (response.status !== 200 || !Array.isArray(response.data.peers)) return [];
+  return response.data.peers.flatMap((raw: unknown) => {
+    const summary = toPeerSummary(raw);
+    if (!summary || !environmentIdPattern.test(summary.id)) return [];
+    return [
+      {
+        id: summary.id,
+        name: summary.name,
+        environmentId: summary.environmentId,
+        online: summary.state === "online",
+        agentsAllowed: summary.agentsAllowed === true,
+        os: summary.os,
+        route: summary.route,
+        lastSeenAt: summary.lastSeenAt,
+      },
+    ];
+  });
 }
 
 export async function resolvePeerIdFromCompanion(

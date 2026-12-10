@@ -48,6 +48,7 @@ import {
   resolveSidebarThreadListPaging,
   resolveProjectEmptyState,
   resolveSettingsBackTarget,
+  resolveHubActivityIndicator,
   resolveProjectStatusIndicator,
   resolveSidebarRootThreadId,
   resolveSidebarProjectRowLabel,
@@ -2918,5 +2919,55 @@ describe("Waiting on Thread status", () => {
     expect(describeWaitingOnThreadStatus([], titleOf)).toEqual({
       key: "workspace:threadStatusWaitingOnThread",
     });
+  });
+});
+
+describe("resolveHubActivityIndicator", () => {
+  const pill = (label: ThreadStatusPill["label"], extra: Partial<ThreadStatusPill> = {}) =>
+    ({
+      label,
+      colorClass: "",
+      dotClass: "",
+      pulse: false,
+      dismissible: false,
+      ...extra,
+    }) as ThreadStatusPill;
+
+  it("shows nothing for a quiet Hub", () => {
+    expect(resolveHubActivityIndicator([])).toBeNull();
+    expect(resolveHubActivityIndicator([null, null])).toBeNull();
+  });
+
+  it("shows work in progress from any member or the coordinator", () => {
+    expect(resolveHubActivityIndicator([null, pill("Working")])?.label).toBe("Working");
+    expect(resolveHubActivityIndicator([pill("Preparing worktree")])?.label).toBe(
+      "Preparing worktree",
+    );
+  });
+
+  it("shows a finished result the user has not seen", () => {
+    expect(resolveHubActivityIndicator([null, pill("Completed")])?.label).toBe("Completed");
+  });
+
+  it("lets work in progress outrank an unseen result", () => {
+    expect(resolveHubActivityIndicator([pill("Completed"), pill("Working")])?.label).toBe(
+      "Working",
+    );
+  });
+
+  it("leaves questions and approvals to the Hub's needs-you dot", () => {
+    expect(
+      resolveHubActivityIndicator([pill("Pending Approval"), pill("Awaiting Input")]),
+    ).toBeNull();
+    expect(resolveHubActivityIndicator([pill("Pending Approval"), pill("Completed")])?.label).toBe(
+      "Completed",
+    );
+  });
+
+  it("ignores the link state of an away computer", () => {
+    expect(
+      resolveHubActivityIndicator([pill("Reconnecting", { peerState: "reconnecting" })]),
+    ).toBeNull();
+    expect(resolveHubActivityIndicator([pill("Offline", { peerState: "offline" })])).toBeNull();
   });
 });

@@ -98,12 +98,14 @@ describe("buildPeerThreadCreateCommand", () => {
     }
   });
 
-  it("keeps only provider, instance and model from the selection", () => {
+  it("keeps the model with its traits (effort) and nothing else from the selection", () => {
     expect(command.modelSelection).toEqual({
       provider: "claudeAgent",
       instanceId: "claudeAgent",
       model: "claude-opus-5-5",
+      options: { effort: "high" },
     });
+    expect("providerOptions" in command).toBe(false);
   });
 
   it("falls back to the default title and fresh ids", () => {

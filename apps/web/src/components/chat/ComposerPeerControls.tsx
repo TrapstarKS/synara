@@ -1,20 +1,28 @@
 // FILE: ComposerPeerControls.tsx
 // Purpose: The new-chat composer's device chip and, while a paired computer is chosen, its
-//          model chip. The project chip reuses ProjectPicker scoped to that computer.
+//          model, effort and worker pickers. The project chip reuses ProjectPicker scoped to
+//          that computer.
 // Layer: Chat composer controls
 // Depends on: the environment registry (paired computers), the peer store partitions filled
-//             from each computer's shell snapshot, and `providerListModels` through its relay.
+//             from each computer's shell snapshot, and that computer's composer catalog
+//             (`server.getComposerCatalog`, `provider.listModels`) through its relay.
 
-import type { EnvironmentId, ModelSelection, ThreadId } from "@synara/contracts";
-import { useQuery } from "@tanstack/react-query";
+import {
+  ThreadId,
+  type EnvironmentId,
+  type ModelSelection,
+  type ModelSlug,
+  type ProviderInstanceId,
+  type ProviderKind,
+} from "@synara/contracts";
 import { useEffect, useMemo } from "react";
 import { useTranslation } from "~/i18n";
-import { CheckIcon, DeviceComputerIcon } from "~/lib/icons";
+import { DeviceComputerIcon } from "~/lib/icons";
 import {
   chooseComposerComputer,
   chooseComposerPeerModel,
+  chooseComposerPeerWorker,
   resetComposerPeerSelection,
-  resolveComposerPeerModelSelection,
   resolveComposerPeerSelection,
   useComposerPeerSelectionStore,
   type ComposerPeerSelection,
@@ -25,19 +33,30 @@ import {
   useEnvironmentRegistry,
   type PeerEnvironment,
 } from "~/lib/peers/environmentRegistry";
-import { loadPeerModels, type PeerRequest } from "~/lib/peers/peerThreadCreate";
+import {
+  peerComposerDraftThreadId,
+  resolvePeerComposerModelSelection,
+  usePeerComposerCatalog,
+  type PeerComposerCatalog,
+} from "~/lib/peers/peerComposerCatalog";
+import type { PeerRequest } from "~/lib/peers/peerThreadCreate";
+import { useComposerDraftStore } from "../../composerDraftStore";
+import { makeModelSelection } from "../../composerDraftModels";
 import { useStore } from "../../store";
 import { selectEnvironmentState } from "../../storeState";
 import type { Project } from "../../types";
 import { ComputerPicker, type ComputerChoice } from "../hosts/ComputerPicker";
 import { ProviderIcon } from "../ProviderIcon";
-import { Menu, MenuItem, MenuTrigger } from "../ui/menu";
-import { ComposerPickerMenuPopup } from "./ComposerPickerMenuPopup";
+import { ComposerModelPicker, type ComposerModelSelectionOptions } from "./ComposerModelPicker";
+import { OrchestraWorkerPicker } from "./ComposerOrchestraWorkerPicker";
+import { resolveRuntimeModelDescriptor } from "./runtimeModelCapabilities";
 import { COMPOSER_TOOLBAR_CHIP_TRIGGER_CLASS_NAME } from "./composerPickerStyles";
 import { PickerTriggerButton } from "./PickerTriggerButton";
 
 const LOCAL_CHOICE_ID = "local";
 const EMPTY_PROJECTS: readonly Project[] = [];
+// Read while no computer is chosen; nothing is ever stored under it.
+const PLACEHOLDER_PEER_DRAFT_ID = ThreadId.makeUnsafe("peer-draft:none");
 
 /** Reads a computer's models through its relay. Injected in tests. */
 export type ReadPeerRequest = (environmentId: EnvironmentId) => PeerRequest;
@@ -52,20 +71,22 @@ export interface ComposerPeerTarget {
   readonly name: string;
   readonly projects: readonly Project[];
   readonly project: Project | null;
-  readonly models: {
-    readonly list: ReadonlyArray<{ readonly slug: string; readonly name: string }>;
-    readonly loading: boolean;
-    readonly failed: boolean;
-  };
+  /** That computer's accounts and models, shaped for the local pickers. */
+  readonly catalog: PeerComposerCatalog;
+  /** The composer draft holding that computer's model and effort choices. */
+  readonly peerDraftThreadId: ThreadId;
   /** The project's default (else the composer's) provider instance, when there is one. */
   readonly baseSelection: ModelSelection | null;
+  /** Model, account and effort the thread there starts with; null until the catalog loads. */
   readonly modelSelection: ModelSelection | null;
+  readonly orchestraWorker: ModelSelection | null;
 }
 
 /**
  * The paired computer this draft sends to, or null for this computer. Its projects come from
- * that computer's shell snapshot; its models from `providerListModels` on the project's
- * provider instance (the composer's own selection when the project has no default).
+ * that computer's shell snapshot; its accounts, models and Orchestra support from
+ * `server.getComposerCatalog` and `provider.listModels` there, so the pickers match a chat
+ * started on that computer.
  */
 export function useComposerPeerTarget(
   draftThreadId: ThreadId | null,
@@ -91,18 +112,32 @@ export function useComposerPeerTarget(
     ? (project.defaultModelSelection ?? fallbackModelSelection ?? null)
     : null;
   const online = peer?.state === "online";
-  const models = useQuery({
-    queryKey: [
-      "composer-peer-models",
-      environmentId,
-      baseSelection?.provider ?? null,
-      baseSelection?.instanceId ?? null,
-    ],
-    enabled: Boolean(environmentId && baseSelection && online),
-    retry: 1,
-    staleTime: 60_000,
-    queryFn: () => loadPeerModels(readPeerRequest(environmentId!), baseSelection!),
+  const catalog = usePeerComposerCatalog(environmentId, online, readPeerRequest);
+  const peerDraftThreadId =
+    selection && environmentId
+      ? peerComposerDraftThreadId(selection.draftThreadId, environmentId)
+      : PLACEHOLDER_PEER_DRAFT_ID;
+  const draftSelection = useComposerDraftStore((store) => {
+    const draft = store.draftsByThreadId[peerDraftThreadId];
+    return draft?.activeProvider ? draft.modelSelectionByProvider[draft.activeProvider] : null;
   });
+  const modelSelection = useMemo(
+    () =>
+      resolvePeerComposerModelSelection({
+        draftSelection,
+        projectDefault: project?.defaultModelSelection,
+        fallback: project ? fallbackModelSelection : null,
+        instances: catalog.providerInstances,
+        modelOptionsByProviderInstance: catalog.modelOptionsByProviderInstance,
+      }),
+    [
+      catalog.modelOptionsByProviderInstance,
+      catalog.providerInstances,
+      draftSelection,
+      fallbackModelSelection,
+      project,
+    ],
+  );
   if (!selection) return null;
   return {
     selection,
@@ -111,18 +146,11 @@ export function useComposerPeerTarget(
     name: peer?.name ?? selection.environmentId,
     projects,
     project,
-    models: {
-      list: models.data ?? [],
-      loading: models.isLoading,
-      failed: models.isError,
-    },
+    catalog,
+    peerDraftThreadId,
     baseSelection,
-    modelSelection: resolveComposerPeerModelSelection({
-      projectDefault: project?.defaultModelSelection,
-      fallback: project ? fallbackModelSelection : null,
-      models: models.data,
-      modelSlug: selection.modelSlug,
-    }),
+    modelSelection: project ? modelSelection : null,
+    orchestraWorker: catalog.orchestraMode ? selection.orchestraWorker : null,
   };
 }
 
@@ -190,52 +218,125 @@ export function ComposerDevicePicker({
   );
 }
 
-/** The model chip that replaces the local model pickers while a paired computer is chosen. */
+/**
+ * While a paired computer is chosen, the same model/account/effort picker and Orchestra worker
+ * picker as a local chat, fed with that computer's accounts and models. Choices live in the
+ * peer draft (`peerDraftThreadId`), never in this computer's draft.
+ */
 export function ComposerPeerModelPicker({
   target,
   compact = false,
+  onSelectionCommitted,
 }: {
   target: ComposerPeerTarget;
   compact?: boolean;
+  onSelectionCommitted?: () => void;
 }) {
   const { t } = useTranslation();
-  const { selection, project, baseSelection, models, modelSelection } = target;
-  const chosen = models.list.find((model) => model.slug === modelSelection?.model) ?? null;
-  const label = !project
-    ? t("workspace:peerThread_model")
-    : !baseSelection
-      ? t("workspace:peerThread_noModel")
-      : models.failed
+  const { catalog, modelSelection, peerDraftThreadId, selection, project } = target;
+  const setModelSelection = useComposerDraftStore((store) => store.setModelSelection);
+  if (!project || !modelSelection) {
+    const label = !project
+      ? t("workspace:peerThread_model")
+      : catalog.failed
         ? t("workspace:peerThread_loadError")
-        : (chosen?.name ?? t("workspace:peerComposer_loadingModels"));
-  const icon = <ProviderIcon provider={baseSelection?.provider} className="size-3.5" />;
-  return (
-    <Menu>
-      <MenuTrigger
-        render={
-          <PickerTriggerButton
-            data-testid="composer-peer-model-picker"
-            icon={icon}
-            label={label}
-            compact={compact}
-            aria-label={`${t("workspace:peerThread_model")}: ${label}`}
-            variant="ghost"
-            disabled={models.list.length === 0}
-          />
-        }
+        : catalog.loaded
+          ? t("workspace:peerThread_noModel")
+          : t("workspace:peerComposer_loadingModels");
+    return (
+      <PickerTriggerButton
+        data-testid="composer-peer-model-picker"
+        icon={<ProviderIcon provider={target.baseSelection?.provider} className="size-3.5" />}
+        label={label}
+        compact={compact}
+        aria-label={`${t("workspace:peerThread_model")}: ${label}`}
+        variant="ghost"
+        disabled
       />
-      <ComposerPickerMenuPopup align="start" side="top" className="w-64">
-        {models.list.map((model) => (
-          <MenuItem
-            key={model.slug}
-            aria-current={model.slug === chosen?.slug ? true : undefined}
-            onClick={() => chooseComposerPeerModel(selection.draftThreadId, model.slug)}
-          >
-            <span className="min-w-0 flex-1 truncate">{model.name}</span>
-            {model.slug === chosen?.slug ? <CheckIcon className="size-3.5 shrink-0" /> : null}
-          </MenuItem>
-        ))}
-      </ComposerPickerMenuPopup>
-    </Menu>
+    );
+  }
+  const provider = modelSelection.provider;
+  const instanceId = (modelSelection.instanceId ?? provider) as ProviderInstanceId;
+  const runtimeModels =
+    catalog.runtimeModelsByProviderInstance[instanceId] ??
+    catalog.runtimeModelsByProvider[provider];
+  const commitModel = (
+    nextProvider: ProviderKind,
+    nextModel: ModelSlug,
+    options?: ComposerModelSelectionOptions,
+  ) => {
+    const nextInstanceId = options?.instanceId ?? nextProvider;
+    // A model switch within the same account keeps its effort, like a local chat.
+    const keptOptions =
+      nextProvider === provider && nextInstanceId === instanceId
+        ? modelSelection.options
+        : undefined;
+    setModelSelection(
+      peerDraftThreadId,
+      makeModelSelection(
+        nextProvider,
+        nextModel,
+        options?.modelOptions ?? keptOptions,
+        undefined,
+        nextInstanceId,
+      ),
+    );
+    // A different model means a different thread there: a pending create no longer applies.
+    chooseComposerPeerModel(selection.draftThreadId, `${nextInstanceId}:${nextModel}`);
+  };
+  return (
+    <>
+      <span data-testid="composer-peer-model-picker" className="contents">
+        <ComposerModelPicker
+          provider={provider}
+          model={modelSelection.model as ModelSlug}
+          lockedProvider={null}
+          providers={catalog.providers}
+          modelOptionsByProvider={catalog.modelOptionsByProvider}
+          modelOptionsByProviderInstance={catalog.modelOptionsByProviderInstance}
+          loadingModelProviders={catalog.loadingModelProviders}
+          discoveryErrorsByProvider={catalog.discoveryErrorsByProvider}
+          providerInstances={catalog.providerInstances}
+          selectedProviderInstanceId={instanceId}
+          threadId={peerDraftThreadId}
+          runtimeModel={resolveRuntimeModelDescriptor({
+            provider,
+            model: modelSelection.model,
+            runtimeModels,
+          })}
+          runtimeModelsByProvider={catalog.runtimeModelsByProvider}
+          runtimeModelsByProviderInstance={catalog.runtimeModelsByProviderInstance}
+          modelOptions={modelSelection.options}
+          prompt=""
+          onPromptChange={() => {}}
+          onProviderModelChange={commitModel}
+          {...(onSelectionCommitted ? { onSelectionCommitted } : {})}
+          collapseAccountName={compact}
+          hideContextWindowLabel={compact}
+        />
+      </span>
+      {catalog.orchestraMode ? (
+        <OrchestraWorkerPicker
+          threadId={peerDraftThreadId}
+          // A paired computer's threads run approval-required.
+          parentRuntimeMode="approval-required"
+          fallbackProvider={provider}
+          fallbackModel={modelSelection.model as ModelSlug}
+          providers={catalog.providers}
+          modelOptionsByProvider={catalog.modelOptionsByProvider}
+          modelOptionsByProviderInstance={catalog.modelOptionsByProviderInstance}
+          loadingModelProviders={catalog.loadingModelProviders}
+          discoveryErrorsByProvider={catalog.discoveryErrorsByProvider}
+          providerInstances={catalog.providerInstances}
+          runtimeModelsByProvider={catalog.runtimeModelsByProvider}
+          runtimeModelsByProviderInstance={catalog.runtimeModelsByProviderInstance}
+          hideModelLabel={compact}
+          hideStatusLabel={compact}
+          {...(onSelectionCommitted ? { onSelectionCommitted } : {})}
+          value={target.orchestraWorker}
+          onChange={(next) => chooseComposerPeerWorker(selection.draftThreadId, next)}
+        />
+      ) : null}
+    </>
   );
 }

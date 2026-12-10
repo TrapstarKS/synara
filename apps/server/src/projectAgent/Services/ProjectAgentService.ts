@@ -5,6 +5,7 @@ import type {
   HubSpec,
   ProjectActivity,
   ProjectAgentBackfillInput,
+  ProjectAgentClearGroupInput,
   ProjectAgentConfigureInput,
   ProjectAgentDeleteGroupInput,
   ProjectAgentDeleteGroupResult,
@@ -268,6 +269,10 @@ export interface ProjectAgentServiceShape {
   ) => Effect.Effect<ProjectAgentOverview, ProjectAgentServiceError>;
   readonly restartCoordinator: (
     input: ProjectAgentGroupControlInput,
+    principal: ProjectAgentPrincipal,
+  ) => Effect.Effect<ProjectAgentOverview, ProjectAgentServiceError>;
+  readonly clearGroup: (
+    input: ProjectAgentClearGroupInput,
     principal: ProjectAgentPrincipal,
   ) => Effect.Effect<ProjectAgentOverview, ProjectAgentServiceError>;
   readonly deleteGroup: (

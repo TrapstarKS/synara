@@ -45,7 +45,6 @@ import {
   errorText,
   PROVIDER_KINDS,
   readBooleanArg,
-  readIsoTimestampArg,
   readNumberArg,
   readStringArg,
   ToolInputError,
@@ -58,8 +57,8 @@ import {
   type ToolContext,
 } from "./toolRuntime.ts";
 import { isProviderApiErrorText } from "@synara/shared/providerApiErrorText";
+import { selectListedThreads } from "./threadListFilter.ts";
 
-const LIST_THREADS_DEFAULT_LIMIT = 50;
 export const ORCHESTRATOR_SUMMARY_MAX_CHARS = 400;
 
 /** Threads an orchestrator created through the Synara gateway, oldest first. */
@@ -80,7 +79,6 @@ export const compactSummary = (text: string | null | undefined): string | null =
     ? trimmed
     : `${trimmed.slice(0, ORCHESTRATOR_SUMMARY_MAX_CHARS)}…`;
 };
-const LIST_THREADS_MAX_LIMIT = 200;
 // Leave time for the progress response before the caller's 60-second tool deadline.
 const WAIT_PROGRESS_INTERVAL_MS = 30_000;
 const WAIT_SUMMARY_BUDGET_MS = 2_000;
@@ -393,42 +391,10 @@ export function makeThreadReadTools(input: ThreadReadToolsInput): ReadonlyArray<
     },
     handler: (args, context) =>
       Effect.gen(function* () {
-        const projectId = readStringArg(args, "projectId");
-        const parentThreadId = readStringArg(args, "parentThreadId");
-        const provider = readStringArg(args, "provider");
-        const model = readStringArg(args, "model");
-        const status = readStringArg(args, "status");
-        const titleContains = readStringArg(args, "titleContains")?.toLocaleLowerCase();
-        const creationSource = readStringArg(args, "creationSource");
-        const updatedAfter = readIsoTimestampArg(args, "updatedAfter");
-        const updatedBefore = readIsoTimestampArg(args, "updatedBefore");
-        const includeArchived = readBooleanArg(args, "includeArchived") ?? false;
-        const limit = Math.max(
-          1,
-          Math.min(
-            readNumberArg(args, "limit") ?? LIST_THREADS_DEFAULT_LIMIT,
-            LIST_THREADS_MAX_LIMIT,
-          ),
-        );
         const snapshot = yield* snapshotQuery
           .getShellSnapshot()
           .pipe(Effect.mapError((error) => new ToolInputError(errorText(error))));
-        const matching = snapshot.threads
-          .filter((thread) => (projectId ? thread.projectId === projectId : true))
-          .filter((thread) => (parentThreadId ? thread.parentThreadId === parentThreadId : true))
-          .filter((thread) => (provider ? thread.modelSelection.provider === provider : true))
-          .filter((thread) => (model ? thread.modelSelection.model === model : true))
-          .filter((thread) => (status ? deriveAgentThreadStatus(thread) === status : true))
-          .filter((thread) =>
-            titleContains ? thread.title.toLocaleLowerCase().includes(titleContains) : true,
-          )
-          .filter((thread) =>
-            creationSource ? (thread.creationSource ?? null) === creationSource : true,
-          )
-          .filter((thread) => (updatedAfter ? thread.updatedAt >= updatedAfter : true))
-          .filter((thread) => (updatedBefore ? thread.updatedAt <= updatedBefore : true))
-          .filter((thread) => (includeArchived ? true : (thread.archivedAt ?? null) === null))
-          .toSorted((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
+        const { matching, limit } = selectListedThreads(snapshot.threads, args);
         const threads = matching
           .slice(0, limit)
           .map((thread) => summarizeThreadShell(thread, context.callerThreadId));

@@ -1210,6 +1210,7 @@ export function createWsNativeApi(): NativeApi {
       unarchiveGroup: (input) => executionRequest(WS_METHODS.projectAgentUnarchiveGroup, input),
       restartCoordinator: (input) =>
         executionRequest(WS_METHODS.projectAgentRestartCoordinator, input),
+      clearGroup: (input) => executionRequest(WS_METHODS.projectAgentClearGroup, input),
       deleteGroup: (input) => executionRequest(WS_METHODS.projectAgentDeleteGroup, input),
       resolveWorker: (input) => executionRequest(WS_METHODS.projectAgentResolveWorker, input),
       startGoal: (input) => executionRequest(WS_METHODS.projectAgentStartGoal, input),

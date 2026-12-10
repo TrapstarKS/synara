@@ -10,7 +10,14 @@ import {
 } from "./baseSchemas";
 import { KeybindingCommand, KeybindingRule, ResolvedKeybindingsConfig } from "./keybindings";
 import { EditorId } from "./editor";
-import { ModelSelection, ProviderKind, ProviderStartOptions } from "./orchestration";
+import {
+  ChatFileAttachment,
+  ChatImageAttachment,
+  ModelSelection,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+  ProviderKind,
+  ProviderStartOptions,
+} from "./orchestration";
 import {
   ProviderDriverKind,
   ProviderInstanceConfigMap,
@@ -825,6 +832,31 @@ export type ServerProviderUpdateResult = typeof ServerProviderUpdateResult.Type;
 export const ServerGetSettingsResult = ServerSettingsView;
 export type ServerGetSettingsResult = typeof ServerGetSettingsResult.Type;
 
+/**
+ * One provider account as a paired computer's composer may see it: what the model, effort and
+ * worker pickers need, never account identity, credentials, paths or update output.
+ */
+export const ServerComposerCatalogProvider = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  driver: ProviderDriverKind,
+  displayName: Schema.optional(TrimmedNonEmptyString),
+  accentColor: Schema.optional(TrimmedNonEmptyString),
+  enabled: Schema.Boolean,
+  status: ServerProviderStatusState,
+  available: Schema.Boolean,
+  authStatus: ServerProviderAuthStatus,
+  autoAvailable: Schema.optional(Schema.Boolean),
+  checkedAt: IsoDateTime,
+});
+export type ServerComposerCatalogProvider = typeof ServerComposerCatalogProvider.Type;
+
+/** `server.getComposerCatalog`: this computer's provider accounts and Orchestra support. */
+export const ServerGetComposerCatalogResult = Schema.Struct({
+  providers: Schema.Array(ServerComposerCatalogProvider),
+  orchestraMode: Schema.Boolean,
+});
+export type ServerGetComposerCatalogResult = typeof ServerGetComposerCatalogResult.Type;
+
 export const ServerGetEnvironmentResult = ExecutionEnvironmentDescriptor;
 export type ServerGetEnvironmentResult = typeof ServerGetEnvironmentResult.Type;
 
@@ -850,6 +882,42 @@ export const ServerReadAttachmentResult = Schema.Struct({
   dataBase64: Schema.String,
 });
 export type ServerReadAttachmentResult = typeof ServerReadAttachmentResult.Type;
+
+/**
+ * A paired computer attaches an image or file to a message for a thread of this one
+ * (`server.uploadAttachment`). The bridge carries only WebSocket frames, never HTTP uploads, so
+ * the bytes travel base64-encoded in one request. The ceiling keeps that frame below the
+ * bridge's 16 MiB payload limit, so it is the image limit and below the 25 MiB local file limit.
+ *
+ * `upload` stages the bytes for the session that sent them, exactly as `POST /attachments`
+ * does for a local window: only that session's `thread.turn.start` can claim them, and an
+ * unclaimed one expires on its own. `cancel` is the matching `POST /attachments/cancel`.
+ */
+export const SERVER_UPLOAD_ATTACHMENT_MAX_BYTES = PROVIDER_SEND_TURN_MAX_IMAGE_BYTES;
+export const SERVER_UPLOAD_ATTACHMENT_MAX_BASE64_CHARS =
+  Math.ceil(SERVER_UPLOAD_ATTACHMENT_MAX_BYTES / 3) * 4;
+export const ServerUploadAttachmentInput = Schema.Struct({
+  action: Schema.Literals(["upload", "cancel"]),
+  /** `upload` only: all five are required for it and ignored by `cancel`. */
+  threadId: Schema.optional(ThreadId.check(Schema.isMaxLength(256))),
+  type: Schema.optional(Schema.Literals(["image", "file"])),
+  name: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(255))),
+  mimeType: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(100))),
+  dataBase64: Schema.optional(
+    Schema.String.check(Schema.isMaxLength(SERVER_UPLOAD_ATTACHMENT_MAX_BASE64_CHARS)),
+  ),
+  /** `cancel` only. */
+  attachmentId: Schema.optional(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,128}$/))),
+});
+export type ServerUploadAttachmentInput = typeof ServerUploadAttachmentInput.Type;
+export const ServerUploadAttachmentResult = Schema.Union([
+  Schema.Struct({
+    action: Schema.Literal("upload"),
+    attachment: Schema.Union([ChatImageAttachment, ChatFileAttachment]),
+  }),
+  Schema.Struct({ action: Schema.Literal("cancel"), cancelled: Schema.Boolean }),
+]);
+export type ServerUploadAttachmentResult = typeof ServerUploadAttachmentResult.Type;
 
 export const ServerUpdateSettingsInput = Schema.Struct({
   ...ServerSettingsPatch.fields,

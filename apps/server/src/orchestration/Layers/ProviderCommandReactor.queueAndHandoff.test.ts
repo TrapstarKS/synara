@@ -2618,6 +2618,70 @@ describe("ProviderCommandReactor", () => {
     });
   }
 
+  it("drops a conditional session write that loses its race instead of blocking the thread", async () => {
+    const harness = await createHarness({
+      threadModelSelection: { provider: "claudeAgent", model: "claude-fable-5-1" },
+    });
+    const threadId = ThreadId.makeUnsafe("thread-1");
+    const createdAt = new Date().toISOString();
+    const send = (id: string, options?: { autoCompactWindow: string }) =>
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.makeUnsafe(id),
+        threadId,
+        message: { messageId: asMessageId(id), role: "user", text: "continue", attachments: [] },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "approval-required",
+        createdAt,
+        modelSelection: {
+          provider: "claudeAgent" as const,
+          model: "claude-fable-5-1",
+          ...(options ? { options } : {}),
+        },
+      });
+    await Effect.runPromise(send("bootstrap-race"));
+    await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+    await harness.drain();
+    const prior = (await Effect.runPromise(harness.engine.getReadModel())).threads[0]!.session!;
+    harness.sendTurn.mockClear();
+    harness.startSession.mockImplementationOnce(() =>
+      Effect.fail(
+        new ProviderAdapterValidationError({
+          provider: "claudeAgent",
+          operation: "session/reconfigure",
+          issue: "Background work is active",
+        }),
+      ),
+    );
+    // Another session writer lands between the reactor's read of the optimistic session
+    // and its conditional write that restores the runtime state.
+    const liveSessions = await Effect.runPromise(harness.listSessions());
+    harness.listSessions.mockImplementationOnce(() =>
+      Effect.gen(function* () {
+        yield* harness.engine
+          .dispatch({
+            type: "thread.session.set",
+            commandId: CommandId.makeUnsafe("racing-runtime-event"),
+            threadId,
+            session: { ...prior, status: "ready", updatedAt: "2099-01-01T00:00:00.000Z" },
+            createdAt: "2099-01-01T00:00:00.000Z",
+          })
+          .pipe(Effect.orDie);
+        return liveSessions;
+      }),
+    );
+    await Effect.runPromise(send("rejected-race", { autoCompactWindow: "1m" }));
+    await harness.drain();
+    const thread = await readHarnessThread(harness);
+    // The newer session wins and the lost write is not a provider failure.
+    expect(thread?.session).toMatchObject({
+      status: "ready",
+      updatedAt: "2099-01-01T00:00:00.000Z",
+    });
+    expect(thread?.session?.lastError ?? "").not.toContain("session changed before");
+    expect(JSON.stringify(thread?.activities ?? [])).not.toContain("session changed before");
+  });
+
   it("retries a deferred Claude auto-compact change on the next turn", async () => {
     const harness = await createHarness({
       threadModelSelection: { provider: "claudeAgent", model: "claude-fable-5-1" },

@@ -1,6 +1,7 @@
 import { makeCanvasLibraryTools } from "../canvasLibraryTools";
 import { makeRemoteAwareTools, receiveRemoteTool } from "../remoteTools";
 import {
+  makeCompanionPeerAgentDirectory,
   makeCompanionPeerAgentPermission,
   makePeerAgentBridge,
   makePeerAwareTools,
@@ -2570,6 +2571,23 @@ export const makeAgentGateway = Effect.gen(function* () {
           makeDefaultCompanionAdmin(serverConfig.baseDir),
         ),
         bridge: makePeerAgentBridge(makeDefaultPeerBridgeTarget(serverConfig.baseDir)),
+        // Paired computers appear in synara_list_connections and answer to their environmentId.
+        directory: makeCompanionPeerAgentDirectory(makeDefaultCompanionAdmin(serverConfig.baseDir)),
+        builtInEnvironmentIds: () =>
+          environment && connections
+            ? environment.getDescriptor.pipe(
+                Effect.map(
+                  (local) =>
+                    new Set<string>([
+                      local.environmentId,
+                      ...connections
+                        .list()
+                        .flatMap((host) => (host.environmentId ? [host.environmentId] : [])),
+                    ]),
+                ),
+                Effect.orElseSucceed(() => new Set<string>()),
+              )
+            : Effect.succeed(new Set<string>()),
         assertPeerWriteAllowed: assertCrossComputerWriteAllowed,
       }),
       onCapabilityDenied: surfaceCapabilityDenial,

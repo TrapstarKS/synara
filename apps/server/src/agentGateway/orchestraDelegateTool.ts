@@ -215,6 +215,9 @@ export function makeOrchestraDelegateTool(input: {
         idempotentHint: true,
         openWorldHint: true,
       },
+      // Claude defers MCP tools behind ToolSearch; an orchestrator that never loads this one
+      // ends up doing the work itself.
+      _meta: { "anthropic/alwaysLoad": true },
     },
     handler: (args, context) =>
       Effect.gen(function* () {

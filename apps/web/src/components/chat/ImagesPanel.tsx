@@ -8,9 +8,12 @@ import { useEffect, useMemo, useState } from "react";
 import type { ChatMessage } from "~/types";
 import { ImageIcon } from "~/lib/icons";
 import { cn } from "~/lib/utils";
-import { useStore } from "~/store";
+import { isLocalImageMarkdownSrc } from "~/lib/localImageUrls";
+import { toPeerAttachmentPreviewUrl } from "~/lib/wsHttpUrl";
 import { createThreadSelector } from "~/storeSelectors";
 import { deriveWorkLogEntries } from "../../workLog";
+import { withPeerAttachmentPreviews } from "../ChatView.logic";
+import { useChatPeerEnvironmentId, useChatScopedStore } from "./chatEnvironmentScope";
 import { ExpandedImageOverlay } from "./ExpandedImageOverlay";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import {
@@ -65,12 +68,18 @@ export function ImagesPanel(props: {
   messages: ReadonlyArray<ChatMessage>;
   cwd: string | null;
   workEntries?: ReadonlyArray<ChatGalleryWorkEntry>;
+  /**
+   * The chat belongs to another computer: file paths in its messages name files on that
+   * computer, so only images this window can fetch for it (attachments) are listed.
+   */
+  remote?: boolean;
   className?: string;
 }) {
-  const images = useMemo(
-    () => collectChatGalleryImages(props.messages, props.workEntries),
-    [props.messages, props.workEntries],
-  );
+  const remote = props.remote ?? false;
+  const images = useMemo(() => {
+    const collected = collectChatGalleryImages(props.messages, props.workEntries);
+    return remote ? collected.filter((image) => !isLocalImageMarkdownSrc(image.src)) : collected;
+  }, [props.messages, props.workEntries, remote]);
   const previewImages = useMemo(
     () =>
       images.map((image) => ({
@@ -151,16 +160,36 @@ const EMPTY_MESSAGES: readonly ChatMessage[] = [];
 /** Keeps live transcript subscriptions inside the mounted pane, so a closed
  * gallery cannot make the whole chat shell rerender during streaming. */
 export function ThreadImagesPanel(props: { threadId: ThreadId; cwd: string | null }) {
-  const thread = useStore(useMemo(() => createThreadSelector(props.threadId), [props.threadId]));
+  const peerEnvironmentId = useChatPeerEnvironmentId();
+  const thread = useChatScopedStore(
+    useMemo(() => createThreadSelector(props.threadId), [props.threadId]),
+  );
+  const threadMessages = thread?.messages;
+  // A peer chat's attachments are read through this computer's server, not its own routes.
+  const messages = useMemo(
+    () =>
+      peerEnvironmentId && threadMessages
+        ? threadMessages.map((message) =>
+            withPeerAttachmentPreviews(message, (attachmentId) =>
+              toPeerAttachmentPreviewUrl(peerEnvironmentId, attachmentId),
+            ),
+          )
+        : (threadMessages ?? EMPTY_MESSAGES),
+    [peerEnvironmentId, threadMessages],
+  );
   const workEntries = useMemo(
-    () => deriveWorkLogEntries(thread?.activities ?? EMPTY_ACTIVITIES, undefined),
-    [thread?.activities],
+    () =>
+      peerEnvironmentId
+        ? []
+        : deriveWorkLogEntries(thread?.activities ?? EMPTY_ACTIVITIES, undefined),
+    [peerEnvironmentId, thread?.activities],
   );
   return (
     <ImagesPanel
-      messages={thread?.messages ?? EMPTY_MESSAGES}
+      messages={messages}
       workEntries={workEntries}
-      cwd={props.cwd}
+      cwd={peerEnvironmentId ? null : props.cwd}
+      remote={peerEnvironmentId !== null}
     />
   );
 }

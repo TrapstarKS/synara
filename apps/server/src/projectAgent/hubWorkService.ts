@@ -638,12 +638,29 @@ export function makeHubWorkService(dependencies: HubWorkDependencies): HubWorkSe
                   })
                   .pipe(Effect.mapError(serviceError), Effect.map(Option.getOrNull))
               : null;
+          const shell = shellById.get(record.workerThreadId!) ?? null;
+          // Only a finished turn needs its closing message, as the item's result summary.
+          const finalAssistantMessageId =
+            shell?.latestTurn?.state === "completed" ? shell.latestTurn.assistantMessageId : null;
+          const finalAssistantText =
+            finalAssistantMessageId && dependencies.messages
+              ? yield* dependencies.messages
+                  .getByThreadAndMessageId({
+                    threadId: record.workerThreadId!,
+                    messageId: finalAssistantMessageId,
+                  })
+                  .pipe(
+                    Effect.map((message) => (Option.isSome(message) ? message.value.text : null)),
+                    Effect.catch(() => Effect.succeed(null)),
+                  )
+              : null;
           const update = resolveHubWorkLifecycle({
             record,
-            shell: shellById.get(record.workerThreadId!) ?? null,
+            shell,
             worker: workerById.get(record.workerThreadId!) ?? null,
             hasPendingTurn: pending.has(record.workerThreadId!),
             admissionMessage,
+            finalAssistantText,
           });
           if (
             update &&
@@ -721,7 +738,8 @@ export function makeHubWorkService(dependencies: HubWorkDependencies): HubWorkSe
         yield* assertProject(record.projectId, principal);
         if (principal.kind !== "user" && principal.kind !== "coordinator")
           return yield* Effect.fail(fail("Only the user or coordinator can cancel queued work."));
-        if (record.state === "cancelled") return record;
+        // A finished task is not cancelled: stopping it later must not rewrite its outcome.
+        if (record.state === "cancelled" || record.state === "completed") return record;
         // SynMate Stop preserves a worker that finished while the stop was being processed.
         if (input.queuedOnly && record.state !== "queued")
           return yield* Effect.fail(fail("This task is no longer queued.", "conflict"));

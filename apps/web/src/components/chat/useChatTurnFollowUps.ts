@@ -16,6 +16,11 @@ import type { Dispatch, RefObject, SetStateAction } from "react";
 import { useCallback } from "react";
 import { newCommandId, newMessageId, newThreadId, randomUUID } from "~/lib/utils";
 import { readEnvironmentComposerTurnApi, type EnvironmentApi } from "~/lib/peers/environmentApi";
+import {
+  readPeerAttachmentUploader,
+  stagePeerComposerAttachments,
+} from "~/lib/peers/peerAttachmentUpload";
+import type { ComposerFileAttachment, ComposerImageAttachment } from "~/composerDraftDomain";
 import { ProviderHandoffBackgroundTasksError } from "~/lib/threadHandoff";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { formatOutgoingComposerPrompt } from "../../lib/composerSend";
@@ -122,6 +127,22 @@ interface ChatTurnFollowUpsInput {
   syncServerShellSnapshot: ReturnType<typeof useStore.getState>["syncServerShellSnapshot"];
   planSidebarOpenOnNextThreadRef: RefObject<boolean>;
   navigate: ReturnType<typeof useNavigate>;
+}
+
+/** Uploads a peer follow-up's attachments; a failure becomes the message to show. */
+async function stagePeerAttachmentsForSend(
+  input: Parameters<typeof stagePeerComposerAttachments>[0] & { readonly failureMessage: string },
+): Promise<
+  | { readonly staged: Awaited<ReturnType<typeof stagePeerComposerAttachments>> }
+  | { readonly error: string }
+> {
+  const { failureMessage, ...stageInput } = input;
+  try {
+    return { staged: await stagePeerComposerAttachments(stageInput) };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    return { error: message || failureMessage };
+  }
 }
 
 export function useChatTurnFollowUps({
@@ -798,6 +819,9 @@ export function useChatTurnFollowUps({
       readonly dispatchMode: "queue" | "steer";
       readonly failureMessage: string;
       readonly uncertainMessage: string;
+      /** Uploaded to that computer through its relay just before the message goes out. */
+      readonly images?: ReadonlyArray<ComposerImageAttachment>;
+      readonly files?: ReadonlyArray<ComposerFileAttachment>;
     }): Promise<boolean> => {
       if (environmentApi.kind !== "peer") return false;
       const turnApi = readEnvironmentComposerTurnApi(environmentApi);
@@ -828,6 +852,27 @@ export function useChatTurnFollowUps({
         setThreadError(threadIdForSend, null);
         return false;
       }
+      const images = input.images ?? [];
+      const files = input.files ?? [];
+      const uploadAttachment = readPeerAttachmentUploader(environmentApi);
+      let staged: Awaited<ReturnType<typeof stagePeerComposerAttachments>> | null = null;
+      if (images.length > 0 || files.length > 0) {
+        if (!uploadAttachment) return false;
+        sendInFlightRef.current = true;
+        const outcome = await stagePeerAttachmentsForSend({
+          upload: uploadAttachment,
+          threadId: threadIdForSend,
+          images,
+          files,
+          failureMessage: input.failureMessage,
+        });
+        sendInFlightRef.current = false;
+        if ("error" in outcome) {
+          setThreadError(threadIdForSend, outcome.error);
+          return false;
+        }
+        staged = outcome.staged;
+      }
       const command = buildRemoteFollowUpTurnStart({
         threadId: activeThread.id,
         text: input.text,
@@ -837,11 +882,20 @@ export function useChatTurnFollowUps({
         commandId: newCommandId(),
         messageId: newMessageId(),
         createdAt: new Date().toISOString(),
+        ...(staged ? { attachments: staged.attachments } : {}),
       });
-      if (!command) return false;
+      if (!command) {
+        await staged?.cleanup();
+        return false;
+      }
+      const dispatch = () => dispatchOwnedComposerTurn(turnApi, command, undefined, environmentId);
+      const stagedForDispatch = staged;
+      const runPeerDispatch = stagedForDispatch
+        ? () => stagedForDispatch.runWithDispatch(dispatch)
+        : dispatch;
       sendInFlightRef.current = true;
       try {
-        await dispatchOwnedComposerTurn(turnApi, command, undefined, environmentId);
+        await runPeerDispatch();
         sendInFlightRef.current = false;
         setThreadError(threadIdForSend, null);
         return true;

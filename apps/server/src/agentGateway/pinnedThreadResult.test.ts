@@ -852,6 +852,41 @@ queuedLayer("queued target pinning with orchestration projections", (it) => {
   );
 
   it.effect(
+    "settles a wait pinned to a message steered mid-turn when the live turn that answered it ends",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeQueuedHarness("internal-steer-wait");
+        const messageId = "second-delegation";
+        // A second delegation lands in the turn that is already running.
+        yield* h.dispatch({
+          type: "thread.turn.start",
+          message: { messageId, role: "user", text: "also check this", attachments: [] },
+          dispatchMode: "steer",
+          runtimeMode: "approval-required",
+          createdAt: later,
+        });
+        const pin = yield* h.pin({ threadId: h.threadId });
+        expect(pin).toMatchObject({ runId: null, messageId });
+        // Still running: the wait keeps waiting.
+        expect(yield* h.read(pin)).toBeNull();
+        yield* h.complete(h.firstRun, "both delegations answered");
+        // The one turn.completed settles the steered message, not only the first one.
+        expect(yield* h.read(pin)).toMatchObject({
+          runId: h.firstRun,
+          state: "completed",
+          terminal: true,
+          summary: "both delegations answered",
+        });
+        expect(
+          yield* h.read({ threadId: h.threadId, runId: null, messageId: h.firstMessage }),
+        ).toMatchObject({
+          runId: h.firstRun,
+          state: "completed",
+        });
+      }),
+  );
+
+  it.effect(
     "external message waits recognize cancelled queues and recheck revocation while pending",
     () =>
       Effect.gen(function* () {

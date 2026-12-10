@@ -12,6 +12,19 @@ export const requireWsOwnerSession = Effect.gen(function* () {
   }
 });
 
+/**
+ * For methods the peer policy already classified `allow`: the owner or a paired computer's
+ * `peer` session. A paired `client` and a connection without a registered session stay refused.
+ */
+export const requireWsOwnerOrPeerSession = Effect.gen(function* () {
+  const role = yield* CurrentWsSessionRole;
+  if (role !== "owner" && role !== "peer") {
+    return yield* Effect.fail(
+      new WsRpcError({ message: "Owner authorization is required for this operation." }),
+    );
+  }
+});
+
 /** Provider session files can include activity outside the paired Synara workspace. */
 export function requireUsageAnalyticsAccess(scope: StatsUsageAnalyticsScope | undefined) {
   return scope === "mac" ? requireWsOwnerSession : Effect.succeed(undefined);

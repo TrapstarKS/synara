@@ -64,6 +64,7 @@ const api = vi.hoisted(() => {
       unlinkProject: vi.fn(),
       pauseGroup: vi.fn(),
       resumeGroup: vi.fn(),
+      clearGroup: vi.fn(),
       deleteGroup: vi.fn(async () => ({
         deletedProjectId: "project-group-1",
         libraryLeftOnDiskPath: null,
@@ -212,6 +213,7 @@ describe("GroupSettingsDialog", () => {
     automationHarness.automations.isLoading = false;
     api.projectAgent.getOverview.mockResolvedValue(overview());
     api.projectAgent.configure.mockResolvedValue(overview());
+    api.projectAgent.clearGroup.mockResolvedValue(overview());
     api.server.listMcpConnectors.mockResolvedValue([]);
     useStore.setState({ projects: [], sidebarThreadSummaryById: {} });
   });
@@ -587,6 +589,61 @@ describe("GroupSettingsDialog", () => {
     );
     const payload = api.projectAgent.configure.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(payload.coordinatorName).toBe("beta");
+  });
+
+  it("clears the hub by archiving its threads by default", async () => {
+    const fresh = ThreadId.makeUnsafe("thread-fresh");
+    const clearedOverview = overview({
+      config: { ...overview().config!, coordinatorThreadId: fresh, revision: 5 },
+    });
+    api.projectAgent.clearGroup.mockResolvedValue(clearedOverview);
+    const onOpenChange = vi.fn();
+    await renderDialog({ onOpenChange });
+
+    await expect.element(page.getByText("Clear hub", { exact: true })).toBeInTheDocument();
+    await page.getByRole("button", { name: "Clear", exact: true }).click();
+    await expect.element(page.getByText("Clear this hub?")).toBeInTheDocument();
+    await expect
+      .element(page.getByText("The threads are archived and can be restored later."))
+      .toBeInTheDocument();
+    await page.getByRole("button", { name: "Clear hub", exact: true }).click();
+
+    await vi.waitFor(() =>
+      expect(api.projectAgent.clearGroup).toHaveBeenCalledWith(
+        expect.objectContaining({ projectId: PROJECT_ID, mode: "archive" }),
+      ),
+    );
+    await vi.waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(automationHarness.navigate).toHaveBeenCalledWith({
+      to: "/$threadId",
+      params: { threadId: fresh },
+    });
+  });
+
+  it("warns that deleting the threads is permanent before clearing", async () => {
+    api.projectAgent.clearGroup.mockResolvedValue(overview());
+    await renderDialog();
+
+    await page.getByRole("button", { name: "Clear", exact: true }).click();
+    await page.getByRole("checkbox").click();
+    await expect
+      .element(page.getByText(/Permanent: sessions, transcripts and attachments are removed/))
+      .toBeInTheDocument();
+    await page.getByRole("button", { name: "Clear and delete threads" }).click();
+
+    await vi.waitFor(() =>
+      expect(api.projectAgent.clearGroup).toHaveBeenCalledWith(
+        expect.objectContaining({ projectId: PROJECT_ID, mode: "delete" }),
+      ),
+    );
+  });
+
+  it("keeps the hub untouched when the clear confirmation is cancelled", async () => {
+    await renderDialog();
+
+    await page.getByRole("button", { name: "Clear", exact: true }).click();
+    await page.getByRole("button", { name: "Cancel" }).last().click();
+    expect(api.projectAgent.clearGroup).not.toHaveBeenCalled();
   });
 
   it("saves a rename after Pause and Resume in the same dialog", async () => {

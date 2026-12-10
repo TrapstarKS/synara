@@ -22,6 +22,9 @@ import {
 import { useEnvironmentRegistry } from "../lib/peers/environmentRegistry";
 import type { PeerConnectionState } from "../lib/peers/peerConnectionState";
 import { usePeerConnectionStates } from "../lib/peers/PeerEnvironmentSubscriptions";
+import { usePeerHubSummaries } from "../lib/peers/peerHubSummaries";
+import { usePeerSidebarActions } from "../hooks/usePeerSidebarActions";
+import { SidebarPeerHubItem } from "./SidebarPeerHubs";
 import {
   parsePeerThreadRoutePath,
   peerActivityRows,
@@ -554,6 +557,7 @@ import {
   resolveThreadStatusPill,
   type ThreadStatusPill,
   resolveThreadStatusTrailingIndicator,
+  resolveHubActivityIndicator,
   type SidebarDerivedProjectData,
   type SidebarProjectEntry,
   agentCreatedAncestorIds,
@@ -695,6 +699,7 @@ const readGitHubProvisioningCapability = () =>
   readNativeApiServerCapability(WS_GITHUB_PROJECT_PROVISIONING_CAPABILITY);
 const readGitHubProvisioningServerCapability = () => false;
 const THREAD_PREVIEW_LIMIT = 5;
+const EMPTY_HUB_ACTIVITY: ReadonlyMap<ProjectId, ThreadStatusPill> = new Map();
 // Each "Show more" click reveals this many extra rows; "Show less" hides them again page by page.
 const THREAD_PREVIEW_PAGE_SIZE = 5;
 // Mouse clicks must not focus the paging buttons, or the focus ring lingers as a solid block
@@ -5529,9 +5534,17 @@ export default function Sidebar() {
   const peerStateByEnvironmentId = useStore((store) => store.peerStateByEnvironmentId);
   // A peer that is not online shows its link state on its group and rows (#46), live as it changes.
   const peerConnectionStates = usePeerConnectionStates((state) => state.byEnvironmentId);
+  // Each peer's Hub summaries tell its Hub workers from ordinary chats, as they do locally.
+  const peerHubSummaries = usePeerHubSummaries(registeredPeers, peerConnectionStates);
   const peerActivity = useMemo(
-    () => peerActivityRows({ peers: registeredPeers, peerStateByEnvironmentId }),
-    [peerStateByEnvironmentId, registeredPeers],
+    () =>
+      peerActivityRows({
+        peers: registeredPeers,
+        peerStateByEnvironmentId,
+        summariesByEnvironmentId: peerHubSummaries,
+        hideAutomationRunThreads,
+      }),
+    [hideAutomationRunThreads, peerHubSummaries, peerStateByEnvironmentId, registeredPeers],
   );
   const activitySettledOverrideByThreadId = useMemo(
     () =>
@@ -5547,8 +5560,10 @@ export default function Sidebar() {
         ...[...workspaceActivity.remoteById]
           .filter(([, entry]) => entry.thread.isPinned)
           .map(([id]) => id),
+        // A peer's pins are its own: the thread is pinned for everyone looking at it.
+        ...peerActivity.threads.filter((thread) => thread.isPinned).map((thread) => thread.id),
       ]),
-    [pinnedThreadIdSet, workspaceActivity],
+    [pinnedThreadIdSet, peerActivity, workspaceActivity],
   );
   const activityThreads = useMemo(
     () => [
@@ -5590,6 +5605,7 @@ export default function Sidebar() {
         hostName: string;
         computerKey?: string;
         connectionState?: PeerConnectionState;
+        peer?: { environmentId: EnvironmentId; threadId: ThreadId };
         status: ThreadStatusPill | null;
         onOpen: () => void;
       }
@@ -5602,13 +5618,15 @@ export default function Sidebar() {
         onOpen: () => openWorkspacePath(entry.session!, `/${entry.thread.id}`),
       });
     }
-    for (const thread of peerActivity.threads) {
+    // The Hubs' threads too: their rows share the hover card and the status of the Activity rows.
+    for (const thread of peerActivity.threadById.values()) {
       const peer = peerActivity.peerById.get(thread.id);
       if (!peer) continue;
       const connectionState = peerConnectionStates[peer.environmentId] ?? "connecting";
       rows.set(thread.id, {
         hostName: peer.hostName,
         computerKey: `peer:${peer.environmentId}`,
+        peer: { environmentId: peer.environmentId, threadId: peer.threadId },
         // Cached threads (and their pending approvals) stay listed while the peer is away.
         connectionState,
         status: resolvePeerThreadRowStatus(resolveThreadStatusForSidebar(thread), connectionState),
@@ -5624,6 +5642,37 @@ export default function Sidebar() {
     resolveThreadStatusForSidebar,
     workspaceActivity,
   ]);
+  // A peer's rows run their actions on the computer that owns them; local rows keep their own.
+  const peerActions = usePeerSidebarActions({
+    peerActivity,
+    resolveThreadStatus: resolveThreadStatusForSidebar,
+    dismissThreadStatus,
+    clearDismissedThreadStatus,
+    copyThreadId: copyThreadIdToClipboard,
+    confirmThreadArchive: appSettings.confirmThreadArchive,
+    confirmThreadDelete: appSettings.confirmThreadDelete,
+    openRenameDialog: setRenameDialogThreadId,
+    openSnoozeDialog: setSnoozeDialogThreadId,
+    onThreadClosed: (target) => {
+      if (pathname === peerThreadRoutePath(target.environmentId, target.threadId)) {
+        void navigate({ to: "/" });
+      }
+    },
+  });
+  const handleActivityThreadContextMenu = useCallback(
+    (threadId: ThreadId, position: { x: number; y: number }) => {
+      if (peerActions.isPeerThread(threadId)) void peerActions.openContextMenu(threadId, position);
+      else void handleThreadContextMenu(threadId, position);
+    },
+    [handleThreadContextMenu, peerActions],
+  );
+  const handleActivityMarkThreadRead = useCallback(
+    (threadId: ThreadId, readAt?: string) => {
+      if (peerActions.isPeerThread(threadId)) peerActions.markThreadRead(threadId, readAt);
+      else markThreadVisited(threadId, readAt);
+    },
+    [markThreadVisited, peerActions],
+  );
   const handleWorkspaceActivityVisibleThreadIdsChange = useCallback(
     (ids: readonly ThreadId[]) => handleActivityVisibleThreadIdsChange(ids),
     [handleActivityVisibleThreadIdsChange],
@@ -5959,6 +6008,48 @@ export default function Sidebar() {
     groupProjects,
     resolveThreadStatusForSidebar,
     groupScopedStatusThreadsByProjectId,
+  ]);
+  // A Hub shows work in progress, or a result not yet seen, from its coordinator and members.
+  const hubActivityByProjectId = useMemo(() => {
+    if (!isOnGroups) return EMPTY_HUB_ACTIVITY;
+    const threadsByGroupProjectId = new Map<ProjectId, SidebarThreadSummary[]>();
+    const threadById = new Map<ThreadId, SidebarThreadSummary>();
+    for (const thread of sidebarThreads) {
+      if (thread.archivedAt != null) continue;
+      threadById.set(thread.id, thread);
+      if (!groupProjectIdSet.has(thread.projectId)) continue;
+      const bucket = threadsByGroupProjectId.get(thread.projectId);
+      if (bucket) bucket.push(thread);
+      else threadsByGroupProjectId.set(thread.projectId, [thread]);
+    }
+    const activityByProjectId = new Map<ProjectId, ThreadStatusPill>();
+    for (const project of groupProjects) {
+      const summary = summariesByProjectId.get(project.id);
+      const hubThreads = new Map<ThreadId, SidebarThreadSummary>();
+      for (const thread of threadsByGroupProjectId.get(project.id) ?? []) {
+        hubThreads.set(thread.id, thread);
+      }
+      const memberIds = [
+        ...(summary?.coordinatorThreadId ? [summary.coordinatorThreadId] : []),
+        ...(summary?.memberThreadIds ?? []),
+      ];
+      for (const id of memberIds) {
+        const thread = threadById.get(id as ThreadId);
+        if (thread) hubThreads.set(thread.id, thread);
+      }
+      const activity = resolveHubActivityIndicator(
+        [...hubThreads.values()].map((thread) => resolveThreadStatusForSidebar(thread)),
+      );
+      if (activity) activityByProjectId.set(project.id, activity);
+    }
+    return activityByProjectId;
+  }, [
+    groupProjectIdSet,
+    groupProjects,
+    isOnGroups,
+    resolveThreadStatusForSidebar,
+    sidebarThreads,
+    summariesByProjectId,
   ]);
   const surfaceProjectSidebarDataById = isOnGroups
     ? groupProjectSidebarDataById
@@ -9085,12 +9176,55 @@ export default function Sidebar() {
                   {isOnGroups ? (
                     <SidebarGroupsSurface
                       groupProjects={groupProjects}
-                      remoteProjects={remoteGroupProjects.map((entry) => (
-                        <SidebarMenuItem key={entry.key}>
-                          {renderWorkspaceProject(entry, null)}
-                        </SidebarMenuItem>
-                      ))}
+                      remoteProjects={[
+                        ...remoteGroupProjects.map((entry) => (
+                          <SidebarMenuItem key={entry.key}>
+                            {renderWorkspaceProject(entry, null)}
+                          </SidebarMenuItem>
+                        )),
+                        ...peerActivity.hubs.map((hub) => {
+                          const connectionState =
+                            peerConnectionStates[hub.environmentId] ?? "connecting";
+                          const statusOf = (thread: SidebarThreadSummary) =>
+                            resolvePeerThreadRowStatus(
+                              resolveThreadStatusForSidebar(thread),
+                              connectionState,
+                            );
+                          return (
+                            <SidebarPeerHubItem
+                              key={hub.key}
+                              hub={hub}
+                              activity={resolveHubActivityIndicator(
+                                hub.statusThreads.map(statusOf),
+                              )}
+                              needsAttention={(hub.summary?.needsYouThreadIds?.length ?? 0) > 0}
+                              previewLimit={THREAD_PREVIEW_LIMIT}
+                              pageSize={THREAD_PREVIEW_PAGE_SIZE}
+                              handlers={{
+                                statusOf,
+                                onOpenThread: (thread) => {
+                                  const peer = peerActivity.peerById.get(thread.id);
+                                  if (!peer) return;
+                                  void navigate({
+                                    href: peerThreadRoutePath(peer.environmentId, peer.threadId),
+                                  });
+                                },
+                                onRenameThread: openRenameThreadDialog,
+                                onThreadRenamePointerUp: handleThreadRenamePointerUp,
+                                onThreadContextMenu: handleActivityThreadContextMenu,
+                                renderThreadHoverCard: (thread, anchorId) =>
+                                  renderThreadHoverCardPopup(
+                                    thread,
+                                    anchorId,
+                                    activePeerActivityThreadId === thread.id,
+                                  ),
+                              }}
+                            />
+                          );
+                        }),
+                      ]}
                       projectSidebarDataById={groupProjectSidebarDataById}
+                      hubActivityByProjectId={hubActivityByProjectId}
                       threadsHydrated={threadsHydrated}
                       visualActiveThreadId={visualActiveSidebarThreadId}
                       threadSortMenuProps={threadSortMenuProps}
@@ -9123,16 +9257,30 @@ export default function Sidebar() {
                         resolveThreadStatus={resolveThreadStatusForSidebar}
                         onOpenThread={activateThreadFromSidebarIntent}
                         onOpenThreadPullRequest={openThreadPullRequest}
-                        onSetThreadSettled={setThreadSettledWithToast}
-                        onReturnSnoozedThread={(threadId) => setThreadSnoozedUntil(threadId, null)}
-                        onToggleThreadPinned={toggleThreadPinned}
-                        onArchiveThread={(threadId) => void archiveThreadWithUndo(threadId)}
-                        onMarkThreadRead={markThreadVisited}
+                        onSetThreadSettled={(threadId, settled) =>
+                          peerActions.isPeerThread(threadId)
+                            ? peerActions.setThreadSettled(threadId, settled)
+                            : setThreadSettledWithToast(threadId, settled)
+                        }
+                        onReturnSnoozedThread={(threadId) =>
+                          peerActions.isPeerThread(threadId)
+                            ? peerActions.returnSnoozedThread(threadId)
+                            : setThreadSnoozedUntil(threadId, null)
+                        }
+                        onToggleThreadPinned={(threadId) =>
+                          peerActions.isPeerThread(threadId)
+                            ? peerActions.toggleThreadPinned(threadId)
+                            : toggleThreadPinned(threadId)
+                        }
+                        onArchiveThread={(threadId) =>
+                          peerActions.isPeerThread(threadId)
+                            ? void peerActions.archiveThread(threadId)
+                            : void archiveThreadWithUndo(threadId)
+                        }
+                        onMarkThreadRead={handleActivityMarkThreadRead}
                         onRenameThread={openRenameThreadDialog}
                         onThreadRenamePointerUp={handleThreadRenamePointerUp}
-                        onThreadContextMenu={(threadId, position) => {
-                          void handleThreadContextMenu(threadId, position);
-                        }}
+                        onThreadContextMenu={handleActivityThreadContextMenu}
                         onProjectContextMenu={handleProjectContextMenu}
                         prByThreadId={prByThreadId}
                         threadJumpLabelByThreadId={activityThreadJumpLabelByThreadId}
@@ -9167,9 +9315,7 @@ export default function Sidebar() {
                         onOpenThreadPullRequest={openThreadPullRequest}
                         onRenameThread={openRenameThreadDialog}
                         onThreadRenamePointerUp={handleThreadRenamePointerUp}
-                        onThreadContextMenu={(threadId, position) => {
-                          void handleThreadContextMenu(threadId, position);
-                        }}
+                        onThreadContextMenu={handleActivityThreadContextMenu}
                         onVisibleThreadIdsChange={handleWorkspaceActivityVisibleThreadIdsChange}
                         renderThreadHoverCard={(thread, anchorId) =>
                           renderThreadHoverCardPopup(
@@ -9890,14 +10036,22 @@ export default function Sidebar() {
             open={snoozeDialogThreadId !== null}
             currentSnoozedUntil={
               snoozeDialogThreadId
-                ? (sidebarThreadSummaryById[snoozeDialogThreadId]?.snoozedUntil ?? null)
+                ? ((
+                    sidebarThreadSummaryById[snoozeDialogThreadId] ??
+                    peerActions.threadSummary(snoozeDialogThreadId)
+                  )?.snoozedUntil ?? null)
                 : null
             }
             onOpenChange={(nextOpen) => {
               if (!nextOpen) setSnoozeDialogThreadId(null);
             }}
             onSnooze={(deadline) => {
-              if (snoozeDialogThreadId !== null) snoozeThread(snoozeDialogThreadId, deadline);
+              if (snoozeDialogThreadId === null) return;
+              if (peerActions.isPeerThread(snoozeDialogThreadId)) {
+                peerActions.snoozeThread(snoozeDialogThreadId, deadline);
+              } else {
+                snoozeThread(snoozeDialogThreadId, deadline);
+              }
             }}
           />
         </Suspense>
@@ -9905,13 +10059,22 @@ export default function Sidebar() {
       <RenameThreadDialog
         open={renameDialogThreadId !== null}
         currentTitle={
-          renameDialogThreadId ? (sidebarThreadSummaryById[renameDialogThreadId]?.title ?? "") : ""
+          renameDialogThreadId
+            ? ((
+                sidebarThreadSummaryById[renameDialogThreadId] ??
+                peerActions.threadSummary(renameDialogThreadId)
+              )?.title ?? "")
+            : ""
         }
         onOpenChange={(nextOpen) => {
           if (!nextOpen) setRenameDialogThreadId(null);
         }}
         onSave={(newTitle) => {
           if (renameDialogThreadId === null) return;
+          if (peerActions.isPeerThread(renameDialogThreadId)) {
+            void peerActions.renameThread(renameDialogThreadId, newTitle);
+            return;
+          }
           const target = sidebarThreadSummaryById[renameDialogThreadId];
           if (!target) return;
           void commitRename(target.id, newTitle, target.title);

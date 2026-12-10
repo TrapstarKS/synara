@@ -627,6 +627,12 @@ test("thread-seen signal reaches onSeen, cancels a pending completion and leaves
   const savesBefore = saves.length;
   await monitor.accept({ kind: "thread-seen", threadId: "thread-a", seenAt: time });
   await monitor.accept({ kind: "thread-seen", threadId: "", seenAt: time });
+  // A replayed read older than the thread's last update changes nothing.
+  await monitor.accept({
+    kind: "thread-seen",
+    threadId: "thread-a",
+    seenAt: "2026-09-07T14:00:00.000Z",
+  });
   assert.deepEqual(seen, ["thread-a"]);
   assert.equal(saves.length, savesBefore);
   await new Promise((r) => realSetTimeout(r, 120));

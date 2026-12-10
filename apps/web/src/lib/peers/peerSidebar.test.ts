@@ -1,4 +1,4 @@
-import { EnvironmentId, ProjectId, ThreadId } from "@synara/contracts";
+import { EnvironmentId, ProjectAgentSummary, ProjectId, ThreadId } from "@synara/contracts";
 import { describe, expect, it } from "vitest";
 
 import { groupActivityThreadsByComputer } from "../../components/SidebarActivityView.logic";
@@ -147,7 +147,7 @@ describe("peerActivityRows", () => {
         ),
       },
     });
-    expect([...rows.peerById.values()].map((ref) => ref.threadId)).toEqual(["live"]);
+    expect(rows.threads.map((entry) => rows.peerById.get(entry.id)?.threadId)).toEqual(["live"]);
     expect(rows.projectById.size).toBe(1);
   });
 
@@ -176,6 +176,147 @@ describe("peerActivityRows", () => {
       peerStateByEnvironmentId: { [PEER_A]: partition([project(PROJECT)], [thread("t-1")]) },
     });
     expect(rows.threads).toEqual([]);
+  });
+});
+
+describe("peerActivityRows with Hubs", () => {
+  const HUB = ProjectId.makeUnsafe("hub-1");
+  const COORDINATOR = ThreadId.makeUnsafe("coordinator");
+
+  function hubSummary(extra: Partial<ProjectAgentSummary> = {}): ProjectAgentSummary {
+    return {
+      projectId: HUB,
+      configured: true,
+      coordinatorName: "Hub coordinator",
+      coordinatorThreadId: COORDINATOR,
+      coordinatorIcon: null,
+      coordinatorColor: null,
+      coordinatorStatus: "idle",
+      revision: 1,
+      pausedAt: null,
+      archivedAt: null,
+      linkedProjectIds: [],
+      hasGoal: false,
+      ...extra,
+    } as ProjectAgentSummary;
+  }
+
+  function hubPartition(): EnvironmentState {
+    return partition(
+      [project(PROJECT), project(HUB, "group")],
+      [
+        thread("coordinator", {}, HUB),
+        // Hub workers run in an ordinary repository project.
+        thread("worker-1", { creationSource: "synara_mcp", sourceThreadId: COORDINATOR }),
+        thread("worker-2"),
+        thread("sub-1", { parentThreadId: ThreadId.makeUnsafe("worker-1") }),
+        thread("chat-1"),
+      ],
+    );
+  }
+
+  it("keeps Hub workers, coordinators and their subagents out of the Activity rows", () => {
+    const rows = peerActivityRows({
+      peers: [peer(PEER_A, "Mac")],
+      peerStateByEnvironmentId: { [PEER_A]: hubPartition() },
+      summariesByEnvironmentId: new Map([
+        [PEER_A, [hubSummary({ memberThreadIds: [ThreadId.makeUnsafe("worker-2")] })]],
+      ]),
+    });
+    expect(rows.threads.map((entry) => rows.peerById.get(entry.id)?.threadId)).toEqual(["chat-1"]);
+  });
+
+  it("hides provenance workers before the summaries load, and no ordinary chat", () => {
+    const rows = peerActivityRows({
+      peers: [peer(PEER_A, "Mac")],
+      peerStateByEnvironmentId: { [PEER_A]: hubPartition() },
+    });
+    expect(rows.threads.map((entry) => rows.peerById.get(entry.id)?.threadId).toSorted()).toEqual([
+      "chat-1",
+      "worker-2",
+    ]);
+  });
+
+  it("lists each Hub with its coordinator and members under the owner's scoped ids", () => {
+    const rows = peerActivityRows({
+      peers: [peer(PEER_A, "Mac")],
+      peerStateByEnvironmentId: { [PEER_A]: hubPartition() },
+      summariesByEnvironmentId: new Map([
+        [PEER_A, [hubSummary({ memberThreadIds: [ThreadId.makeUnsafe("worker-2")] })]],
+      ]),
+    });
+    expect(rows.hubs).toHaveLength(1);
+    const [hub] = rows.hubs;
+    expect(hub?.hostName).toBe("Mac");
+    expect(hub?.coordinatorThread?.id).toBe(peerScopedThreadId(PEER_A, "coordinator"));
+    // Subagents are listed through their parent, not as Hub rows.
+    expect(
+      hub?.memberThreads.map((entry) => rows.peerById.get(entry.id)?.threadId).toSorted(),
+    ).toEqual(["worker-1", "worker-2"]);
+    expect(
+      hub?.statusThreads.map((entry) => rows.peerById.get(entry.id)?.threadId).toSorted(),
+    ).toEqual(["coordinator", "sub-1", "worker-1", "worker-2"]);
+    expect(rows.hubThreadIds.has(peerScopedThreadId(PEER_A, "worker-1"))).toBe(true);
+    expect(rows.hubThreadIds.has(peerScopedThreadId(PEER_A, "chat-1"))).toBe(false);
+  });
+
+  it("skips archived Hubs and Hubs that were never set up", () => {
+    const archived = peerActivityRows({
+      peers: [peer(PEER_A, "Mac")],
+      peerStateByEnvironmentId: { [PEER_A]: hubPartition() },
+      summariesByEnvironmentId: new Map([
+        [PEER_A, [hubSummary({ archivedAt: "2026-12-02T00:00:00.000Z" })]],
+      ]),
+    });
+    expect(archived.hubs).toEqual([]);
+    const empty = peerActivityRows({
+      peers: [peer(PEER_A, "Mac")],
+      peerStateByEnvironmentId: {
+        [PEER_A]: partition([project(PROJECT), project(HUB, "group")], [thread("chat-1")]),
+      },
+      summariesByEnvironmentId: new Map([
+        [PEER_A, [hubSummary({ configured: false, coordinatorThreadId: null })]],
+      ]),
+    });
+    expect(empty.hubs).toEqual([]);
+  });
+
+  it("rolls working subagents up to their parent like the local list", () => {
+    const rows = peerActivityRows({
+      peers: [peer(PEER_A, "Mac")],
+      peerStateByEnvironmentId: {
+        [PEER_A]: partition(
+          [project(PROJECT)],
+          [
+            thread("parent", {
+              session: { provider: "codex", status: "running", orchestrationStatus: "running" },
+              latestTurn: {
+                turnId: "turn-1",
+                state: "running",
+                requestedAt: "2026-12-01T09:00:00.000Z",
+                startedAt: "2026-12-01T09:00:01.000Z",
+                completedAt: null,
+                assistantMessageId: null,
+              },
+            } as unknown as Partial<SidebarThreadSummary>),
+            thread("sub", {
+              parentThreadId: ThreadId.makeUnsafe("parent"),
+              session: { provider: "codex", status: "running", orchestrationStatus: "running" },
+              latestTurn: {
+                turnId: "turn-2",
+                state: "running",
+                requestedAt: "2026-12-01T09:00:00.000Z",
+                startedAt: "2026-12-01T09:00:01.000Z",
+                completedAt: null,
+                assistantMessageId: null,
+              },
+            } as unknown as Partial<SidebarThreadSummary>),
+          ],
+        ),
+      },
+    });
+    const parent = rows.threads.find((entry) => rows.peerById.get(entry.id)?.threadId === "parent");
+    expect(parent?.hasWorkingSubagents).toBe(true);
   });
 });
 

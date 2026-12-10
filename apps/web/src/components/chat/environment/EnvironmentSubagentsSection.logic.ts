@@ -7,11 +7,13 @@
 //          task.* activities carry, joined by the Task tool_use_id.
 // Layer: Environment panel logic
 // Exports: deriveEnvironmentSubagentRoster, environmentSubagentElapsedMs,
-//          formatEnvironmentSubagentMeta, and the roster types
+//          formatEnvironmentSubagentMeta, describeEnvironmentSubagentRoster, and the roster types
 
 import type { OrchestrationThreadActivity, ThreadId } from "@synara/contracts";
 import { pluralize } from "@synara/shared/text";
 
+import { t } from "~/i18n";
+import { pluralize as pluralizeLabel } from "~/i18n/pluralize";
 import { formatContextWindowTokens } from "~/lib/contextWindow";
 import { humanizeMcpToolIdentifier } from "~/lib/toolCallLabel";
 
@@ -180,4 +182,30 @@ export function formatEnvironmentSubagentMeta(
       : null,
   ].filter((part): part is string => part !== null);
   return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+// The one-line summary the Environment panel shows for a roster: "2 running, 1 queued" while
+// agents are live (or "N subagents" when none is), plus "Done · N" next to a live list.
+export function describeEnvironmentSubagentRoster(
+  roster: EnvironmentSubagentRoster,
+  translate: typeof t = t,
+): { label: string; doneLabel: string | null } {
+  const { active, previous } = roster;
+  const total = active.length + previous.length;
+  const runningCount = active.filter((item) => item.statusKind === "running").length;
+  const queuedCount = active.length - runningCount;
+  const label =
+    active.length > 0
+      ? [
+          runningCount > 0 ? `${runningCount} running` : null,
+          queuedCount > 0 ? `${queuedCount} queued` : null,
+        ]
+          .filter(Boolean)
+          .join(", ")
+      : translate("chat:symbol7", { value0: total, value1: pluralizeLabel(total, "subagent") });
+  const doneLabel =
+    active.length > 0 && previous.length > 0
+      ? translate("chat:done2", { value0: previous.length })
+      : null;
+  return { label, doneLabel };
 }

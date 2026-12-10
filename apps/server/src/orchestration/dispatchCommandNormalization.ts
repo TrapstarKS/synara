@@ -31,6 +31,30 @@ export function withoutRemoteResumeComputerGrant(
   return withoutGrant;
 }
 
+/** The thread.meta.update fields a peer may set (see stripPeerDispatchCommandPrivileges). */
+const PEER_META_UPDATE_FIELDS: ReadonlySet<string> = new Set([
+  "type",
+  "commandId",
+  "threadId",
+  "title",
+  "expectedTitleSequence",
+  "modelSelection",
+  "expectedModelSelection",
+  "isPinned",
+  "isSettled",
+  "isAutoArchiveDisabled",
+  "trapFastMode",
+  "orchestraWorker",
+  "snoozedUntil",
+  "expectedSnoozedUntil",
+  "pinnedMessages",
+  "notes",
+  "goal",
+  "goalStartBehavior",
+  "goalPaused",
+  "goalAchieved",
+]);
+
 const PEER_STRIPPED_COMMAND_FIELDS = [
   "providerOptions",
   "enableComputerControl",
@@ -62,6 +86,13 @@ export function stripPeerDispatchCommandPrivileges(
   }
   if (command.type === "thread.create" || command.type === "thread.turn.start") {
     sanitized.runtimeMode = "approval-required";
+  }
+  if (command.type === "thread.meta.update") {
+    // Presentation, organisation and Orchestra fields only. Paths, branches, worktrees,
+    // parent/subagent links, handoffs and pull-request records stay with the owner.
+    for (const field of Object.keys(sanitized)) {
+      if (!PEER_META_UPDATE_FIELDS.has(field)) delete sanitized[field];
+    }
   }
   if (command.type === "thread.turn.start") {
     // Server-only field (absent from the client schema): it survives normalization.

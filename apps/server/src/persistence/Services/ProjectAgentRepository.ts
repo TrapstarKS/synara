@@ -182,6 +182,15 @@ export interface ProjectAgentRepositoryShape {
   readonly deleteProjectData: (
     projectId: ProjectId,
   ) => Effect.Effect<void, ProjectAgentRepositoryError>;
+  /** Drop one run's state for a project while keeping its configuration:
+   *  goals, tasks, attempts, evidence, managed workers, activity, the wake
+   *  inbox and cursor, work items, and the thread-index rows of `threadIds`.
+   *  Config, documents, linked projects, the digest and receipts survive.
+   *  Used by the hub "Clear" lifecycle action. */
+  readonly clearRunState: (input: {
+    readonly projectId: ProjectId;
+    readonly threadIds: ReadonlyArray<ThreadId>;
+  }) => Effect.Effect<void, ProjectAgentRepositoryError>;
   readonly readDocumentRevisions: (input: {
     readonly projectId: ProjectId;
     readonly logicalPaths: ReadonlyArray<string>;

@@ -1072,7 +1072,7 @@ export function revokeBlobPreviewUrl(previewUrl: string | undefined): void {
 /**
  * A peer thread's images point at this computer's bridge read (`/peers/<id>/attachments/<id>`)
  * instead of the local `/attachments` route, which would look them up on this computer.
- * Returns the same message when nothing changes, so unchanged rows keep their identity.
+ * The local thumbnail URL is removed for the same reason. Returns the same message when nothing changes, so unchanged rows keep their identity.
  */
 export function withPeerAttachmentPreviews(
   message: ChatMessage,
@@ -1090,9 +1090,13 @@ export function withPeerAttachmentPreviews(
     } catch {
       previewUrl = undefined;
     }
-    if (attachment.previewUrl === previewUrl) return attachment;
+    // The thumbnail URL names this computer's `/attachments` route too, and transcript tiles
+    // prefer it, so it is dropped: the bridge read serves the original image only.
+    if (attachment.previewUrl === previewUrl && attachment.thumbnailUrl === undefined) {
+      return attachment;
+    }
     changed = true;
-    const { previewUrl: _localPreviewUrl, ...rest } = attachment;
+    const { previewUrl: _localPreviewUrl, thumbnailUrl: _localThumbnailUrl, ...rest } = attachment;
     return previewUrl === undefined ? rest : { ...rest, previewUrl };
   });
   return changed ? { ...message, attachments } : message;
@@ -2844,9 +2848,10 @@ export function resolveChatThreadControls(
 // ── Remote follow-up (DEV-50) ────────────────────────────────────────
 
 /**
- * The `thread.turn.start` a peer chat's composer sends. Text only: no attachments, skills,
- * mentions or model choice. The peer keeps the thread's own model, runtime and interaction
- * modes, and its server sanitizes the command (DEV-26/27). The command id is fresh per send.
+ * The `thread.turn.start` a peer chat's composer sends. Text and the attachments already
+ * uploaded to that computer (`server.uploadAttachment`): no skills, mentions or model choice. The
+ * peer keeps the thread's own model, runtime and interaction modes, and its server sanitizes the
+ * command (DEV-26/27). The command id is fresh per send.
  */
 export function buildRemoteFollowUpTurnStart(input: {
   readonly threadId: ThreadIdType;
@@ -2857,14 +2862,19 @@ export function buildRemoteFollowUpTurnStart(input: {
   readonly commandId: CommandId;
   readonly messageId: MessageId;
   readonly createdAt: string;
+  readonly attachments?: Extract<
+    ClientOrchestrationCommand,
+    { type: "thread.turn.start" }
+  >["message"]["attachments"];
 }): Extract<ClientOrchestrationCommand, { type: "thread.turn.start" }> | null {
   const text = input.text.trim();
-  if (text.length === 0) return null;
+  const attachments = input.attachments ?? [];
+  if (text.length === 0 && attachments.length === 0) return null;
   return {
     type: "thread.turn.start",
     commandId: input.commandId,
     threadId: input.threadId,
-    message: { messageId: input.messageId, role: "user", text, attachments: [] },
+    message: { messageId: input.messageId, role: "user", text, attachments },
     dispatchMode: input.dispatchMode,
     runtimeMode: input.runtimeMode,
     interactionMode: input.interactionMode,

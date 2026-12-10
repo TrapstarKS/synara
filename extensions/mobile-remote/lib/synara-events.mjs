@@ -268,9 +268,13 @@ export function createShellMonitor({
         if (item.kind === "thread-seen") {
           if (!text(item.threadId) || !date(item.seenAt)) return;
           const current = state.threads.find((thread) => thread.id === item.threadId);
-          if (current && Date.parse(item.seenAt) >= Date.parse(current.updatedAt))
+          // A read older than the thread's last update (a replay after reconnecting) must
+          // neither cancel a newer completion nor close its alert.
+          const covers = !current || Date.parse(item.seenAt) >= Date.parse(current.updatedAt);
+          if (covers) {
             cancelCompletion(item.threadId);
-          onSeen(item.threadId);
+            onSeen(item.threadId);
+          }
           return;
         }
         const snapshot = item.kind === "snapshot";

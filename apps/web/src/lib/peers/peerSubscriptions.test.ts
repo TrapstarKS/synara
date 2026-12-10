@@ -172,6 +172,32 @@ describe("PeerSubscriptionManager", () => {
     vi.restoreAllMocks();
   });
 
+  it("asks for the peer's read signals and marks its threads read in that partition only", () => {
+    manager.syncOnlinePeers([PEER_A]);
+    expect(latest(PEER_A).requests[0]).toEqual({
+      method: ORCHESTRATION_WS_METHODS.subscribeShell,
+      params: { includeThreadSeen: true },
+    });
+    latest(PEER_A).push(ORCHESTRATION_WS_CHANNELS.shellEvent, {
+      kind: "snapshot",
+      snapshot: makeShellSnapshot(makeReadModelThread({ id: THREAD, title: "On A" })),
+    } satisfies OrchestrationShellStreamItem);
+    const seenAt = "2026-12-10T12:00:00.000Z";
+    latest(PEER_A).push(ORCHESTRATION_WS_CHANNELS.shellEvent, {
+      kind: "thread-seen",
+      threadId: THREAD,
+      seenAt,
+    } satisfies OrchestrationShellStreamItem);
+    const state = useStore.getState();
+    expect(
+      createThreadRefSelector({ environmentId: PEER_A, threadId: THREAD })(state)?.lastVisitedAt,
+    ).toBe(seenAt);
+    // The local thread with the same id is untouched.
+    expect(
+      createThreadRefSelector({ environmentId: LOCAL, threadId: THREAD })(state)?.lastVisitedAt,
+    ).not.toBe(seenAt);
+  });
+
   it("opens one shell stream per online peer and routes it to that peer's partition", () => {
     manager.syncOnlinePeers([PEER_A, PEER_B]);
     manager.syncOnlinePeers([PEER_A, PEER_B]);
@@ -280,7 +306,7 @@ describe("PeerSubscriptionManager", () => {
     const second = latest(PEER_A);
     expect(second).not.toBe(first);
     expect(second.requests).toEqual([
-      { method: ORCHESTRATION_WS_METHODS.subscribeShell, params: {} },
+      { method: ORCHESTRATION_WS_METHODS.subscribeShell, params: { includeThreadSeen: true } },
       {
         method: ORCHESTRATION_WS_METHODS.subscribeThread,
         params: { threadId: THREAD, afterSequence: 4, batchReplay: true },

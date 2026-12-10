@@ -1252,6 +1252,37 @@ const makeProjectAgentRepository = Effect.gen(function* () {
           ),
         )
         .pipe(Effect.mapError(toPersistenceSqlError("ProjectAgentRepository.deleteProjectData"))),
+    clearRunState: (input) =>
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            // Same referencing-tables-first order as deleteProjectData; config,
+            // documents, linked projects, digests and receipts are kept.
+            for (const table of [
+              "project_agent_task_dependencies",
+              "project_agent_task_attempts",
+              "project_agent_evidence",
+              "project_agent_managed_workers",
+              "project_agent_tasks",
+              "project_agent_goals",
+              "project_agent_activity",
+              "project_agent_event_inbox",
+              "project_agent_cursors",
+              "project_agent_work_items",
+              "project_agent_work_requests",
+            ] as const) {
+              yield* sql.unsafe(`DELETE FROM ${table} WHERE project_id = ?`, [input.projectId]);
+            }
+            if (input.threadIds.length > 0) {
+              yield* sql`
+                DELETE FROM project_agent_thread_index
+                WHERE project_id = ${input.projectId}
+                  AND thread_id IN ${sql.in(input.threadIds)}
+              `;
+            }
+          }),
+        )
+        .pipe(Effect.mapError(toPersistenceSqlError("ProjectAgentRepository.clearRunState"))),
     readDocumentRevisions: (input) =>
       (input.logicalPaths.length === 0
         ? Effect.succeed<ReadonlyArray<Record<string, unknown>>>([])

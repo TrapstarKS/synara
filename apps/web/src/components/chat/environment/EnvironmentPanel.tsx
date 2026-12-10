@@ -77,6 +77,14 @@ import { EnvironmentBackgroundTasksSection } from "./EnvironmentBackgroundTasksS
 import { EnvironmentDelegatedThreadsSection } from "./EnvironmentDelegatedThreadsSection";
 import { EnvironmentSubagentsSection } from "./EnvironmentSubagentsSection";
 import { useThreadBackgroundTasks } from "../useThreadBackgroundTasks";
+import { useChatPeerEnvironmentId } from "../chatEnvironmentScope";
+import { resolveChatThreadControls } from "../../ChatView.logic";
+import {
+  EnvironmentPeerBackgroundTasksSection,
+  EnvironmentPeerImagesSection,
+  EnvironmentPeerSubagentsSection,
+  useOpenPeerThread,
+} from "./EnvironmentPeerListSections";
 import type { EnvironmentSubagentRoster } from "./EnvironmentSubagentsSection.logic";
 import { EnvironmentPinnedSection } from "./EnvironmentPinnedSection";
 import { EnvironmentProjectInstructionsSection } from "./EnvironmentProjectInstructionsSection";
@@ -317,6 +325,12 @@ export function EnvironmentPanel({
   const queryClient = useQueryClient();
   const removeWorktreeMutation = useMutation(gitRemoveWorktreeMutationOptions({ queryClient }));
   const { settings } = useAppSettings();
+  // A thread of another paired computer reads that computer's data, has no right dock, and
+  // cannot use anything that acts on this computer's disk or accounts (see `remote*` below).
+  const peerEnvironmentId = useChatPeerEnvironmentId();
+  const remote = peerEnvironmentId !== null;
+  const remoteControls = resolveChatThreadControls(peerEnvironmentId);
+  const openPeerThread = useOpenPeerThread(peerEnvironmentId);
   const openRightDockPane = useRightDockStore((store) => store.openPane);
   // Derived only while the panel is open; a closed panel needs no task list.
   const backgroundTasks = useThreadBackgroundTasks(open ? activeThreadId : null);
@@ -418,7 +432,7 @@ export function EnvironmentPanel({
         />
       ) : null}
 
-      {settings.showEnvironmentActions && projectActions ? (
+      {settings.showEnvironmentActions && projectActions && remoteControls.terminal ? (
         <EnvironmentActionsSection
           scripts={projectActions.scripts}
           keybindings={keybindings}
@@ -429,9 +443,12 @@ export function EnvironmentPanel({
         />
       ) : null}
 
-      <EnvironmentLocalServersSection enabled={open} />
+      {/* The servers listed run on this computer, not on the one that owns the thread. */}
+      {remote ? null : <EnvironmentLocalServersSection enabled={open} />}
 
-      {activeThreadId ? (
+      {/* The right dock these rows open does not exist for another computer's thread; its
+          lists render inline further down instead. */}
+      {activeThreadId && !remote ? (
         <>
           <EnvironmentRow
             icon={<ImageIcon className={ENVIRONMENT_ROW_ICON_CLASS_NAME} aria-hidden />}
@@ -452,7 +469,8 @@ export function EnvironmentPanel({
         </>
       ) : null}
 
-      {sidechats && activeThreadId ? (
+      {/* Side chats are created and stored on this computer. */}
+      {sidechats && activeThreadId && !remote ? (
         <EnvironmentSidechatsSection
           sidechats={sidechats}
           onCreate={() => {
@@ -535,13 +553,17 @@ export function EnvironmentPanel({
         <EnvironmentDelegatedThreadsSection
           creatorThreadId={activeThreadId}
           onOpenThread={(threadId) => {
-            onOpenThread(threadId);
+            // A thread another computer created opens in that computer's chat route.
+            if (remote) openPeerThread(threadId);
+            else onOpenThread(threadId);
             onClose();
           }}
         />
       ) : null}
 
-      {activeThreadId ? (
+      {activeThreadId && remote ? (
+        <EnvironmentPeerBackgroundTasksSection threadId={activeThreadId} />
+      ) : activeThreadId ? (
         <EnvironmentBackgroundTasksSection
           tasks={backgroundTasks}
           onOpenList={() => {
@@ -551,7 +573,20 @@ export function EnvironmentPanel({
         />
       ) : null}
 
-      {settings.showEnvironmentSubagents && subagentRoster && activeThreadId ? (
+      {remote && activeThreadId ? (
+        <>
+          {settings.showEnvironmentSubagents ? (
+            <EnvironmentPeerSubagentsSection
+              threadId={activeThreadId}
+              onOpenThread={(subagentThreadId) => {
+                openPeerThread(subagentThreadId);
+                onClose();
+              }}
+            />
+          ) : null}
+          <EnvironmentPeerImagesSection threadId={activeThreadId} />
+        </>
+      ) : settings.showEnvironmentSubagents && subagentRoster && activeThreadId ? (
         <EnvironmentSubagentsSection
           roster={subagentRoster}
           onOpenList={() => {
@@ -571,6 +606,7 @@ export function EnvironmentPanel({
           provider={activeProvider}
           activeInstanceId={activeProviderInstanceId}
           rateLimitStatus={rateLimitStatus}
+          remote={remote}
         />
       ) : null}
 
@@ -588,7 +624,10 @@ export function EnvironmentPanel({
         </EnvironmentLabeledSection>
       ) : null}
 
-      {settings.showEnvironmentPullRequest && isGitRepo && onOpenGithubRepository ? (
+      {settings.showEnvironmentPullRequest &&
+      isGitRepo &&
+      onOpenGithubRepository &&
+      remoteControls.pullRequest ? (
         <EnvironmentPullRequestSection
           gitCwd={gitCwd}
           enabled={open}
@@ -601,11 +640,11 @@ export function EnvironmentPanel({
         />
       ) : null}
 
-      {isGroupChat && activeThreadId ? (
+      {isGroupChat && activeThreadId && !remote ? (
         <EnvironmentStudioOutputsSection threadId={activeThreadId} enabled={open} />
       ) : null}
 
-      {settings.showEnvironmentEditor ? (
+      {settings.showEnvironmentEditor && remoteControls.editor ? (
         <EnvironmentEditorSection
           keybindings={keybindings}
           availableEditors={availableEditors}
@@ -642,7 +681,7 @@ export function EnvironmentPanel({
         </>
       ) : null}
 
-      {settings.showEnvironmentInstructions && activeProjectId ? (
+      {settings.showEnvironmentInstructions && activeProjectId && !remote ? (
         <>
           <EnvironmentSectionDivider />
           <EnvironmentProjectInstructionsSection
@@ -657,7 +696,7 @@ export function EnvironmentPanel({
         </>
       ) : null}
 
-      {settings.showEnvironmentNotepad && activeThreadId ? (
+      {settings.showEnvironmentNotepad && activeThreadId && !remote ? (
         <>
           <EnvironmentSectionDivider />
           <EnvironmentNotesSection

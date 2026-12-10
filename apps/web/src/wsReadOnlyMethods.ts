@@ -60,6 +60,7 @@ const reloadSafeMethods = new Set<string>([
   WS_METHODS.terminalResize,
   WS_METHODS.serverGetConfig,
   WS_METHODS.serverGetEnvironment,
+  WS_METHODS.serverGetComposerCatalog,
   WS_METHODS.serverGetSettings,
   WS_METHODS.serverListExternalMcpIntegrations,
   WS_METHODS.serverListExternalMcpPushDestinations,

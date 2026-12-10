@@ -15,7 +15,11 @@ export interface HubWorkLifecycleInput {
   readonly worker: ProjectManagedWorker | null;
   readonly hasPendingTurn: boolean;
   readonly admissionMessage: Pick<ProjectionThreadMessage, "startsNewTurn" | "turnId"> | null;
+  /** Text of the latest turn's final assistant message, when the caller could read it. */
+  readonly finalAssistantText?: string | null;
 }
+
+const RESULT_SUMMARY_LIMIT = 4_000;
 
 function hasLiveWork(shell: OrchestrationThreadShell): boolean {
   return (
@@ -41,6 +45,36 @@ function admissionHasSettled(input: HubWorkLifecycleInput): boolean {
   return Boolean(terminalSession || steeredTurn);
 }
 
+/**
+ * A turn that ended cleanly counts as the worker's finished work when it belongs to the
+ * work being tracked: an admitted follow-up only owns turns that began or ended after the
+ * admission, so an older completed turn never finishes a follow-up that has not run yet.
+ */
+function latestTurnFinishedWork(input: HubWorkLifecycleInput): boolean {
+  const { record, shell } = input;
+  const turn = shell?.latestTurn;
+  if (!turn || turn.state !== "completed") return false;
+  if (record.admittedAt === null) return true;
+  return (
+    turn.requestedAt >= record.admittedAt ||
+    (turn.completedAt !== null && turn.completedAt >= record.admittedAt)
+  );
+}
+
+function completedUpdate(input: HubWorkLifecycleInput): Partial<HubWorkRecord> {
+  const { record, shell, worker } = input;
+  const reported =
+    worker?.resultAt && shell?.latestTurn && worker.resultAt >= shell.latestTurn.requestedAt
+      ? worker.resultSummary
+      : null;
+  const resultSummary =
+    reported?.slice(0, RESULT_SUMMARY_LIMIT) ??
+    input.finalAssistantText?.trim().slice(0, RESULT_SUMMARY_LIMIT) ??
+    record.resultSummary ??
+    null;
+  return { state: "completed", resultSummary: resultSummary || null };
+}
+
 export function resolveHubWorkLifecycle(
   input: HubWorkLifecycleInput,
 ): Partial<HubWorkRecord> | null {
@@ -53,8 +87,18 @@ export function resolveHubWorkLifecycle(
     shell && shell.archivedAt === null && (hasPendingTurn || waiting || hasLiveWork(shell));
   // Cancelling the delegated task does not prevent a person from reopening its thread.
   if (record.state === "cancelled") return { state: "cancelled", slotHeld: Boolean(busy) };
-  if (!shell) return { state: "failed", slotHeld: false };
-  if (shell.archivedAt !== null) return { state: "cancelled", slotHeld: false };
+  // Cleanup (a deleted or archived worker thread) ends unfinished work, never finished work.
+  if (!shell)
+    return record.state === "completed"
+      ? { state: "completed", slotHeld: false }
+      : { state: "failed", slotHeld: false };
+  if (shell.archivedAt !== null) {
+    if (record.state === "completed" || record.state === "failed")
+      return { state: record.state, slotHeld: false };
+    if (latestTurnFinishedWork(input) && !worker?.needsYou)
+      return { ...completedUpdate(input), slotHeld: false };
+    return { state: "cancelled", slotHeld: false };
+  }
   if (hasPendingTurn) return { state: "working", slotHeld: true };
   if (waiting) return { state: "waiting", slotHeld: true };
   if (hasLiveWork(shell))
@@ -77,15 +121,9 @@ export function resolveHubWorkLifecycle(
   if (worker?.needsYou) return { ...update, state: "waiting" };
   if (shell.session?.status === "error" || shell.latestTurn?.state === "error")
     return { ...update, state: "failed" };
-  if (
-    shell.latestTurn?.state === "completed" &&
-    worker?.resultAt &&
-    worker.resultAt >= shell.latestTurn.requestedAt
-  )
-    return {
-      ...update,
-      state: "completed",
-      resultSummary: worker.resultSummary?.slice(0, 4_000) ?? null,
-    };
+  // The turn ended without error and nothing is waiting on a person: the work is done,
+  // whether or not the worker also filed a structured report. A completed item stays
+  // open for follow-ups (admission accepts it) but is no longer reported as idle.
+  if (latestTurnFinishedWork(input)) return { ...update, ...completedUpdate(input) };
   return { ...update, state: "idle" };
 }

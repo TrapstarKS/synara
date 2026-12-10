@@ -197,7 +197,7 @@ const HUMAN_TURN_STARTS: Readonly<Record<string, { count: number; why: string }>
     count: 1,
     why: "Retry on a worker alert, which refuses any principal but the signed-in user",
   },
-  "agentGateway/peerAgentTools.ts": {
+  "agentGateway/peerAgentRunners.ts": {
     count: 2,
     why:
       "sent to a paired computer as a client command; the client schema strips dispatchOrigin, " +

@@ -173,7 +173,7 @@ const text = (value: unknown, max: number) =>
   typeof value === "string" && value.trim() ? value.trim().slice(0, max) : null;
 
 /** Companion output is untrusted: keep only well-formed display fields. */
-function toPeerSummary(raw: unknown): PeerSummary | null {
+export function toPeerSummary(raw: unknown): PeerSummary | null {
   if (!raw || typeof raw !== "object") return null;
   const peer = raw as Record<string, unknown>;
   const candidate = {

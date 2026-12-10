@@ -1255,6 +1255,42 @@ export function resolveProjectStatusIndicator(
   return highestPriorityStatus;
 }
 
+/** Statuses in which a Hub is doing work: any member or coordinator thread running. */
+const HUB_WORKING_STATUS_LABELS: ReadonlySet<ThreadStatusPill["label"]> = new Set([
+  "Working",
+  "Connecting",
+  "Reconnecting",
+  "Preparing worktree",
+]);
+
+/**
+ * What a Hub row shows beside its name: its work in progress, or else a finished result the
+ * user has not seen. Takes the status of the coordinator and of every member thread and keeps
+ * only those two kinds, so a question or approval is left to the Hub's own "needs you" dot and
+ * a quiet Hub shows nothing. Working outranks an unseen result; the pill is a thread's own, so
+ * the row draws it with the same glyphs as a thread row.
+ */
+export function resolveHubActivityIndicator(
+  statuses: ReadonlyArray<ThreadStatusPill | null>,
+): ThreadStatusPill | null {
+  let unseen: ThreadStatusPill | null = null;
+  for (const status of statuses) {
+    if (status === null) continue;
+    if (HUB_WORKING_STATUS_LABELS.has(status.label) && status.peerState === undefined) {
+      return resolveProjectStatusIndicator(
+        statuses.filter(
+          (candidate) =>
+            candidate !== null &&
+            HUB_WORKING_STATUS_LABELS.has(candidate.label) &&
+            candidate.peerState === undefined,
+        ),
+      );
+    }
+    if (status.label === "Completed") unseen ??= status;
+  }
+  return unseen;
+}
+
 export function findWorkspaceRootMatch<T>(
   items: readonly T[],
   targetWorkspaceRoot: string,

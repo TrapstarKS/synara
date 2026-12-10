@@ -78,15 +78,16 @@ function ActiveSubagentRow({
   item: EnvironmentSubagentRosterItem;
   nowMs: number;
   onOpen: (threadId: ThreadId) => void;
-  onBackground: (item: EnvironmentSubagentRosterItem) => void;
-  onStop: (item: EnvironmentSubagentRosterItem) => void;
+  onBackground: ((item: EnvironmentSubagentRosterItem) => void) | null;
+  onStop: ((item: EnvironmentSubagentRosterItem) => void) | null;
 }) {
   const { t } = useTranslation();
 
   const elapsedMs = environmentSubagentElapsedMs(item, nowMs);
   const meta = formatEnvironmentSubagentMeta(item);
-  const showBackground = item.isActive && !item.isBackground;
-  const showStop = item.isActive;
+  // A computer this window only watches offers neither control (no handler is passed).
+  const showBackground = item.isActive && !item.isBackground && onBackground !== null;
+  const showStop = item.isActive && onStop !== null;
   const actionCount = Number(showBackground) + Number(showStop);
 
   // The actions overlay the first line instead of nesting inside the row (a button cannot
@@ -150,7 +151,7 @@ function ActiveSubagentRow({
             <IconButton
               label={t("chat:runInBackground", { value0: item.primaryLabel })}
               tooltip={t("chat:runInBackgroundCtrlB")}
-              onClick={() => onBackground(item)}
+              onClick={() => onBackground?.(item)}
             >
               <BackgroundTrayIcon className="size-3.5" />
             </IconButton>
@@ -159,7 +160,7 @@ function ActiveSubagentRow({
             <IconButton
               label={t("chat:stopSubagent2", { value0: item.primaryLabel })}
               tooltip={t("chat:stopSubagent")}
-              onClick={() => onStop(item)}
+              onClick={() => onStop?.(item)}
             >
               <StopIcon className="size-3.5" />
             </IconButton>
@@ -236,20 +237,25 @@ export function SubagentsList({
   onOpen,
   onBackground,
   onStop,
+  className = DOCK_LIST_CLASS_NAME,
 }: {
   roster: EnvironmentSubagentRoster;
   parent: SubagentParentRow | null;
   nowMs: number;
   onOpen: (threadId: ThreadId) => void;
-  onBackground: (item: EnvironmentSubagentRosterItem) => void;
-  onStop: (item: EnvironmentSubagentRosterItem) => void;
+  /** Null hides "run in background", for a thread whose computer this window cannot command. */
+  onBackground: ((item: EnvironmentSubagentRosterItem) => void) | null;
+  /** Null hides Stop, like {@link onBackground}. */
+  onStop: ((item: EnvironmentSubagentRosterItem) => void) | null;
+  /** Container classes; the dock pane scrolls itself, an embedded list does not. */
+  className?: string;
 }) {
   const { t } = useTranslation();
 
   const { active, previous } = roster;
 
   return (
-    <div className={DOCK_LIST_CLASS_NAME} data-testid="subagents-dock-pane">
+    <div className={className} data-testid="subagents-dock-pane">
       {parent ? (
         <EnvironmentRow
           icon={<BackToParentIcon className={ENVIRONMENT_ROW_ICON_CLASS_NAME} aria-hidden />}

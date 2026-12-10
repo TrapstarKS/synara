@@ -5,7 +5,14 @@
 // Layer: Web component
 // Exports: SidebarGroupsSurface
 
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useState,
+  type ComponentType,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import type { ProjectId, ThreadId } from "@synara/contracts";
 
 import { createGroupProject, findLegacyStudioContainerForAdoption } from "../lib/groupProjects";
@@ -18,10 +25,16 @@ import type { SidebarThreadSummary } from "../types";
 import { cn } from "../lib/utils";
 import { useWorkspacePathsStore } from "../workspacePathsStore";
 
-import { resolveSidebarProjectRowLabel, type SidebarDerivedProjectData } from "./Sidebar.logic";
+import {
+  resolveSidebarProjectRowLabel,
+  THREAD_STATUS_LABEL_KEYS,
+  type SidebarDerivedProjectData,
+  type ThreadStatusPill,
+} from "./Sidebar.logic";
 import { ChatSortMenu, type ThreadSortMenuProps } from "./Sidebar";
 import { SidebarIconButton } from "./SidebarIconButton";
-import { SidebarLeadingIcon } from "./SidebarLeadingIcon";
+import { SidebarProjectRowContent } from "./SidebarProjectRowContent";
+import { SidebarStatusTrailingGlyph } from "./SidebarStatusTrailingGlyph";
 import { SidebarCollapsibleSection } from "./SidebarListSection";
 import { SidebarPrimaryAction } from "./SidebarPrimaryAction";
 import { SidebarSectionToolbar } from "./SidebarSectionToolbar";
@@ -60,7 +73,6 @@ import {
   SIDEBAR_HEADER_ROW_CLASS_NAME,
   SIDEBAR_NESTED_LIST_GAP_CLASS_NAME,
   SIDEBAR_NESTED_LIST_OFFSET_CLASS_NAME,
-  SIDEBAR_PROJECT_NAME_CLASS_NAME,
   SIDEBAR_ROW_LABEL_TEXT_CLASS_NAME,
   SIDEBAR_EMPTY_STATE_CLASS_NAME,
 } from "../sidebarRowStyles";
@@ -96,10 +108,172 @@ async function unarchiveGroup(projectId: ProjectId) {
   }
 }
 
+/**
+ * One Hub's row and its thread list: the coordinator is the row, laid out like a project row.
+ * Clicking opens its chat, and on hover the leading glyph gives its slot to the thread
+ * disclosure while the toolbar replaces the trailing status. This computer's Hubs and a paired
+ * computer's Hubs draw the same row; they differ only in the data and actions they pass.
+ */
+export function SidebarHubRow({
+  Glyph,
+  glyphClassName,
+  label,
+  ariaLabel,
+  hostName,
+  showSetUp,
+  isActive,
+  hasThreads,
+  expanded,
+  toggleAriaLabel,
+  activity,
+  needsAttention,
+  needsAttentionLabel,
+  toolbar,
+  onActivate,
+  onToggle,
+  onContextMenu,
+  children,
+}: {
+  readonly Glyph: ComponentType<{ className?: string }>;
+  readonly glyphClassName?: string | undefined;
+  readonly label: string;
+  readonly ariaLabel: string;
+  /** The paired computer that owns the Hub, shown muted beside its name. */
+  readonly hostName?: string | undefined;
+  readonly showSetUp: boolean;
+  readonly isActive: boolean;
+  readonly hasThreads: boolean;
+  readonly expanded: boolean;
+  readonly toggleAriaLabel: string;
+  /** Working or unseen result of the coordinator and members, as a thread status pill. */
+  readonly activity: ThreadStatusPill | null;
+  readonly needsAttention: boolean;
+  readonly needsAttentionLabel: string;
+  readonly toolbar?: ReactNode;
+  readonly onActivate: () => void;
+  readonly onToggle: () => void;
+  readonly onContextMenu?: ((event: MouseEvent<HTMLElement>) => void) | undefined;
+  readonly children: ReactNode;
+}) {
+  const { t } = useTranslation();
+  const activityLabel = activity ? t(THREAD_STATUS_LABEL_KEYS[activity.label]) : null;
+  return (
+    <div className="group/collapsible">
+      <div className="group/project-header relative">
+        <SidebarMenuButton
+          size="sm"
+          isActive={isActive}
+          data-thread-selection-safe
+          className={cn(
+            SIDEBAR_HEADER_ROW_CLASS_NAME,
+            "cursor-pointer hover:bg-[var(--sidebar-accent)] group-hover/project-header:bg-[var(--sidebar-accent)] group-hover/project-header:text-[var(--sidebar-accent-foreground)]",
+            isActive ? "bg-[var(--sidebar-accent)]" : null,
+          )}
+          aria-label={ariaLabel}
+          onClick={onActivate}
+          onContextMenu={onContextMenu}
+        >
+          <SidebarProjectRowContent
+            icon={<Glyph className={cn("size-4", glyphClassName)} />}
+            {...(hasThreads
+              ? {
+                  iconClassName: cn(
+                    "invisible md:visible",
+                    sidebarHoverRevealHideClassName("project-header"),
+                  ),
+                }
+              : {})}
+            label={label}
+            {...(hostName ? { hostName } : {})}
+            {...(toolbar ? { reserveClassName: HUB_ROW_TOOLBAR_RESERVE_CLASS_NAME } : {})}
+            trailing={
+              <>
+                {showSetUp ? (
+                  <span className="shrink-0 text-ui-xs text-[var(--color-text-foreground-tertiary)]">
+                    {t("computer:setUp")}
+                  </span>
+                ) : null}
+                {activity || needsAttention ? (
+                  <span
+                    className={cn(
+                      "ml-auto flex shrink-0 items-center gap-1.5",
+                      sidebarHoverRevealHideClassName("project-header"),
+                    )}
+                  >
+                    {activity ? (
+                      <span
+                        data-slot="hub-activity"
+                        data-status={activity.label}
+                        title={activityLabel ?? undefined}
+                        className="flex shrink-0 items-center"
+                      >
+                        <SidebarStatusTrailingGlyph status={activity} />
+                      </span>
+                    ) : null}
+                    {needsAttention ? (
+                      <span className="flex shrink-0 items-center">
+                        <span
+                          className="mr-1 size-1.5 shrink-0 rounded-full bg-amber-500 dark:bg-amber-300/90"
+                          aria-hidden
+                          title={needsAttentionLabel}
+                        />
+                        <span className="sr-only">{needsAttentionLabel}</span>
+                      </span>
+                    ) : null}
+                  </span>
+                ) : null}
+              </>
+            }
+          />
+        </SidebarMenuButton>
+        <button
+          type="button"
+          className={cn(
+            SIDEBAR_HEADER_LEADING_ACTION_CLASS_NAME,
+            SIDEBAR_ROW_LABEL_TEXT_CLASS_NAME,
+            hasThreads
+              ? cn(
+                  SIDEBAR_HEADER_LEADING_ACTION_REVEAL_CLASS_NAME,
+                  "pointer-events-auto opacity-100 md:pointer-events-none md:opacity-0",
+                )
+              : "invisible",
+          )}
+          aria-label={toggleAriaLabel}
+          aria-expanded={expanded}
+          tabIndex={hasThreads ? 0 : -1}
+          onMouseDown={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+          }}
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            onToggle();
+          }}
+        >
+          <DisclosureChevron open={expanded} className="size-3.5 shrink-0" />
+        </button>
+        {toolbar}
+      </div>
+      <DisclosureRegion open={expanded} className={SIDEBAR_NESTED_LIST_OFFSET_CLASS_NAME}>
+        <SidebarMenuSub
+          className={cn(
+            "mx-0 my-0 w-full translate-x-0 border-l-0 px-0 py-0",
+            SIDEBAR_NESTED_LIST_GAP_CLASS_NAME,
+          )}
+        >
+          {children}
+        </SidebarMenuSub>
+      </DisclosureRegion>
+    </div>
+  );
+}
+
 export function SidebarGroupsSurface({
   groupProjects,
   remoteProjects,
   projectSidebarDataById,
+  hubActivityByProjectId,
   threadsHydrated,
   visualActiveThreadId,
   threadSortMenuProps,
@@ -113,6 +287,8 @@ export function SidebarGroupsSurface({
   readonly groupProjects: readonly Project[];
   readonly remoteProjects?: readonly ReactNode[];
   readonly projectSidebarDataById: ReadonlyMap<ProjectId, SidebarDerivedProjectData>;
+  /** Each Hub's work in progress or unseen result, from its coordinator and member threads. */
+  readonly hubActivityByProjectId?: ReadonlyMap<ProjectId, ThreadStatusPill> | undefined;
   readonly threadsHydrated: boolean;
   readonly visualActiveThreadId: ThreadId | null;
   readonly threadSortMenuProps: ThreadSortMenuProps;
@@ -332,112 +508,28 @@ export function SidebarGroupsSurface({
                 : t("workspace:showThreads");
               return (
                 <SidebarMenuItem key={project.id} className="rounded-md">
-                  <div className="group/collapsible">
-                    {/* The coordinator IS the hub's row, laid out like a project row: clicking
-                        opens its chat, and on hover the leading glyph gives its slot to the
-                        thread disclosure while the toolbar replaces the trailing status. */}
-                    <div className="group/project-header relative">
-                      <SidebarMenuButton
-                        size="sm"
-                        isActive={coordinatorThreadActive}
-                        data-thread-selection-safe
-                        className={cn(
-                          SIDEBAR_HEADER_ROW_CLASS_NAME,
-                          "cursor-pointer hover:bg-[var(--sidebar-accent)] group-hover/project-header:bg-[var(--sidebar-accent)] group-hover/project-header:text-[var(--sidebar-accent-foreground)]",
-                          coordinatorThreadActive ? "bg-[var(--sidebar-accent)]" : null,
-                        )}
-                        aria-label={
-                          coordinatorConfigured
-                            ? t("workspace:open", { value0: coordinatorRowLabel })
-                            : t("workspace:setUpCoordinatorFor", { value0: groupLabel })
-                        }
-                        onClick={activateCoordinatorRow}
-                        onContextMenu={(event) => {
-                          event.preventDefault();
-                          onProjectContextMenu(project.id, {
-                            x: event.clientX,
-                            y: event.clientY,
-                          });
-                        }}
-                      >
-                        <SidebarLeadingIcon
-                          size="sm"
-                          tone={SIDEBAR_ROW_LABEL_TEXT_CLASS_NAME}
-                          className={
-                            hasGroupThreads
-                              ? cn(
-                                  "invisible md:visible",
-                                  sidebarHoverRevealHideClassName("project-header"),
-                                )
-                              : undefined
-                          }
-                        >
-                          <CoordinatorGlyph
-                            className={cn("size-4", coordinatorAppearance.iconClassName)}
-                          />
-                        </SidebarLeadingIcon>
-                        <div
-                          className={cn(
-                            "flex min-w-0 flex-1 items-center gap-2 overflow-hidden transition-[padding] duration-150 ease-out",
-                            coordinatorConfigured ? HUB_ROW_TOOLBAR_RESERVE_CLASS_NAME : null,
-                          )}
-                        >
-                          <span className={SIDEBAR_PROJECT_NAME_CLASS_NAME}>
-                            {coordinatorConfigured ? coordinatorRowLabel : groupLabel}
-                          </span>
-                        </div>
-                        {coordinatorConfigured ? null : (
-                          <span className="shrink-0 text-ui-xs text-[var(--color-text-foreground-tertiary)]">
-                            {t("computer:setUp")}
-                          </span>
-                        )}
-                        {groupNeedsAttention.has(project.id) ? (
-                          <span
-                            className={cn(
-                              "ml-auto flex shrink-0 items-center",
-                              sidebarHoverRevealHideClassName("project-header"),
-                            )}
-                          >
-                            <span
-                              className="mr-1 size-1.5 shrink-0 rounded-full bg-amber-500 dark:bg-amber-300/90"
-                              aria-hidden
-                              title={t("workspace:aThreadNeedsYou")}
-                            />
-                            <span className="sr-only">{t("workspace:aThreadNeedsYou")}</span>
-                          </span>
-                        ) : null}
-                      </SidebarMenuButton>
-                      <button
-                        type="button"
-                        className={cn(
-                          SIDEBAR_HEADER_LEADING_ACTION_CLASS_NAME,
-                          SIDEBAR_ROW_LABEL_TEXT_CLASS_NAME,
-                          hasGroupThreads
-                            ? cn(
-                                SIDEBAR_HEADER_LEADING_ACTION_REVEAL_CLASS_NAME,
-                                "pointer-events-auto opacity-100 md:pointer-events-none md:opacity-0",
-                              )
-                            : "invisible",
-                        )}
-                        aria-label={t("workspace:in2", {
-                          value0: toggleLabel,
-                          value1: groupLabel,
-                        })}
-                        aria-expanded={project.expanded}
-                        tabIndex={hasGroupThreads ? 0 : -1}
-                        onMouseDown={(event) => {
-                          event.preventDefault();
-                          event.stopPropagation();
-                        }}
-                        onClick={(event) => {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          toggleProject(project.id);
-                        }}
-                      >
-                        <DisclosureChevron open={project.expanded} className="size-3.5 shrink-0" />
-                      </button>
-                      {coordinatorConfigured ? (
+                  <SidebarHubRow
+                    Glyph={CoordinatorGlyph}
+                    glyphClassName={coordinatorAppearance.iconClassName}
+                    label={coordinatorConfigured ? coordinatorRowLabel : groupLabel}
+                    ariaLabel={
+                      coordinatorConfigured
+                        ? t("workspace:open", { value0: coordinatorRowLabel })
+                        : t("workspace:setUpCoordinatorFor", { value0: groupLabel })
+                    }
+                    showSetUp={!coordinatorConfigured}
+                    isActive={coordinatorThreadActive}
+                    hasThreads={hasGroupThreads}
+                    expanded={project.expanded}
+                    toggleAriaLabel={t("workspace:in2", {
+                      value0: toggleLabel,
+                      value1: groupLabel,
+                    })}
+                    activity={hubActivityByProjectId?.get(project.id) ?? null}
+                    needsAttention={groupNeedsAttention.has(project.id)}
+                    needsAttentionLabel={t("workspace:aThreadNeedsYou")}
+                    toolbar={
+                      coordinatorConfigured ? (
                         <SidebarSectionToolbar placement="overlay" revealOnHover>
                           <ThreadPinToggleButton
                             pinned={coordinatorPinned}
@@ -462,31 +554,29 @@ export function SidebarGroupsSurface({
                             }}
                           />
                         </SidebarSectionToolbar>
-                      ) : null}
-                    </div>
-                    <DisclosureRegion
-                      open={project.expanded}
-                      className={SIDEBAR_NESTED_LIST_OFFSET_CLASS_NAME}
-                    >
-                      <SidebarMenuSub
-                        className={cn(
-                          "mx-0 my-0 w-full translate-x-0 border-l-0 px-0 py-0",
-                          SIDEBAR_NESTED_LIST_GAP_CLASS_NAME,
-                        )}
-                      >
-                        {groupThreadEntries.map((entry) =>
-                          renderThreadRow(
-                            entry.thread,
-                            projectSidebarData?.orderedProjectThreadIds ?? [],
-                            false,
-                            entry.thread.projectId !== project.id
-                              ? (projectLabelById.get(entry.thread.projectId) ?? undefined)
-                              : undefined,
-                          ),
-                        )}
-                      </SidebarMenuSub>
-                    </DisclosureRegion>
-                  </div>
+                      ) : null
+                    }
+                    onActivate={activateCoordinatorRow}
+                    onToggle={() => toggleProject(project.id)}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      onProjectContextMenu(project.id, {
+                        x: event.clientX,
+                        y: event.clientY,
+                      });
+                    }}
+                  >
+                    {groupThreadEntries.map((entry) =>
+                      renderThreadRow(
+                        entry.thread,
+                        projectSidebarData?.orderedProjectThreadIds ?? [],
+                        false,
+                        entry.thread.projectId !== project.id
+                          ? (projectLabelById.get(entry.thread.projectId) ?? undefined)
+                          : undefined,
+                      ),
+                    )}
+                  </SidebarHubRow>
                 </SidebarMenuItem>
               );
             })

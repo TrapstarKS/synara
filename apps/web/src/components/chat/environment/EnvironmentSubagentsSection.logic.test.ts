@@ -9,8 +9,10 @@ import { EventId, TurnId, type OrchestrationThreadActivity } from "@synara/contr
 import { describe, expect, it } from "vitest";
 
 import type { WorkLogEntry, WorkLogSubagent } from "../../../session-logic";
+import { subagentRosterItem, runningSubagentRosterItem } from "./subagentRosterFixtures";
 import {
   deriveEnvironmentSubagentRoster,
+  describeEnvironmentSubagentRoster,
   environmentSubagentElapsedMs,
   formatEnvironmentSubagentMeta,
 } from "./EnvironmentSubagentsSection.logic";
@@ -236,5 +238,29 @@ describe("environment subagent row presentation", () => {
         nowMs,
       ),
     ).toBeNull();
+  });
+});
+
+describe("describeEnvironmentSubagentRoster", () => {
+  it("counts live rows and the finished ones next to them", () => {
+    expect(
+      describeEnvironmentSubagentRoster({
+        active: [
+          runningSubagentRosterItem("a"),
+          runningSubagentRosterItem("b"),
+          runningSubagentRosterItem("c", { statusKind: "queued" }),
+        ],
+        previous: [subagentRosterItem("d")],
+      }),
+    ).toEqual({ label: "2 running, 1 queued", doneLabel: expect.stringContaining("1") });
+  });
+
+  it("falls back to the plain total when nothing is live", () => {
+    const { label, doneLabel } = describeEnvironmentSubagentRoster({
+      active: [],
+      previous: [subagentRosterItem("a"), subagentRosterItem("b")],
+    });
+    expect(label).toContain("2");
+    expect(doneLabel).toBeNull();
   });
 });

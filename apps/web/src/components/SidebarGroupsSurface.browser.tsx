@@ -52,7 +52,7 @@ import {
   resetStudioAdoptionDispatchedIdsForTests,
   SidebarGroupsSurface,
 } from "./SidebarGroupsSurface";
-import type { SidebarDerivedProjectData } from "./Sidebar.logic";
+import type { SidebarDerivedProjectData, ThreadStatusPill } from "./Sidebar.logic";
 
 const GROUPS_ROOT = "/Users/tester/Groups";
 const GROUP_A_ID = ProjectId.makeUnsafe("group-a");
@@ -134,7 +134,11 @@ const PATHS = {
   groupsWorkspaceRoot: GROUPS_ROOT,
 };
 
-function Harness(props: { threadsHydrated: boolean; callbacks: Callbacks }) {
+function Harness(props: {
+  threadsHydrated: boolean;
+  callbacks: Callbacks;
+  hubActivity?: ReadonlyMap<ProjectId, ThreadStatusPill>;
+}) {
   const projects = useStore((state) => state.projects);
   const groupProjects = projects.filter((project) => isGroupContainerProject(project, PATHS));
   return (
@@ -142,6 +146,7 @@ function Harness(props: { threadsHydrated: boolean; callbacks: Callbacks }) {
       <SidebarGroupsSurface
         groupProjects={groupProjects}
         projectSidebarDataById={props.callbacks.dataById}
+        hubActivityByProjectId={props.hubActivity}
         threadsHydrated={props.threadsHydrated}
         visualActiveThreadId={null}
         threadSortMenuProps={{
@@ -202,6 +207,7 @@ async function mount(props: {
   projects: Project[];
   threadsHydrated: boolean;
   dataById?: ReadonlyMap<ProjectId, SidebarDerivedProjectData>;
+  hubActivity?: ReadonlyMap<ProjectId, ThreadStatusPill>;
 }) {
   const callbacks = makeCallbacks(
     props.dataById ??
@@ -220,7 +226,11 @@ async function mount(props: {
     mountedRoot = null;
   }
   mountedRoot = await render(
-    <Harness threadsHydrated={props.threadsHydrated} callbacks={callbacks} />,
+    <Harness
+      threadsHydrated={props.threadsHydrated}
+      callbacks={callbacks}
+      {...(props.hubActivity ? { hubActivity: props.hubActivity } : {})}
+    />,
   );
   return { mounted: mountedRoot, callbacks };
 }
@@ -402,6 +412,42 @@ describe("SidebarGroupsSurface", () => {
       document.querySelector<HTMLButtonElement>('button[aria-label*="New hub chat"]'),
     ).toBeNull();
   });
+
+  it.each(["Working", "Completed"] as const)(
+    "shows a %s Hub's activity on its row and nothing for a quiet Hub",
+    async (label) => {
+      const group = makeGroupProject({
+        id: GROUP_A_ID,
+        kind: "group",
+        name: "Team Alpha",
+        cwd: `${GROUPS_ROOT}/team-alpha`,
+      });
+      const quiet = makeGroupProject({
+        id: GROUP_B_ID,
+        kind: "group",
+        name: "Team Beta",
+        cwd: `${GROUPS_ROOT}/team-beta`,
+      });
+      const pill: ThreadStatusPill = {
+        label,
+        colorClass: "text-sky-600",
+        dotClass: "bg-sky-500",
+        pulse: label === "Working",
+        dismissible: label === "Completed",
+      };
+      await mount({
+        projects: [group, quiet],
+        threadsHydrated: true,
+        hubActivity: new Map([[GROUP_A_ID, pill]]),
+      });
+      await vi.waitFor(() => {
+        const indicators = document.querySelectorAll('[data-slot="hub-activity"]');
+        expect(indicators).toHaveLength(1);
+        expect(indicators[0]?.getAttribute("data-status")).toBe(label);
+        expect(indicators[0]?.closest("button")?.textContent).toContain("Team Alpha");
+      });
+    },
+  );
 
   it("announces the needs-you dot through the row's accessible name", async () => {
     const group = makeGroupProject({

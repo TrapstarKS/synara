@@ -319,6 +319,9 @@ import { ProfileStatsQuery } from "./profileStats";
 import { RecapStatsQuery } from "./recapStats";
 import { UsageAnalyticsQuery } from "./usageAnalyticsStats";
 import { ThreadSearchQuery } from "./threadSearch";
+import { buildComposerCatalog } from "./composerCatalog";
+import { uploadPeerAttachment } from "./peerAttachmentUpload";
+import { keepPeerTurnRuntimeMode, makePeerThreadRuntimeModeLookup } from "./peerTurnRuntimeMode";
 import { redactSensitiveProcessArgs } from "./processArgumentRedaction";
 import { SecretRequestError, secretRequestGate } from "./secrets/SecretRequestGate.ts";
 import { ServerEnvironment } from "./environment/Services/ServerEnvironment";
@@ -363,7 +366,11 @@ import { ThreadDiagnosticsQuery } from "./diagnostics/Services/ThreadDiagnostics
 import { makeOwnerThreadDiagnosticReader } from "./diagnostics/ownerThreadDiagnostics";
 import { OrchestrationEventStore } from "./persistence/Services/OrchestrationEventStore";
 import { ProviderRuntimeEventRepository } from "./persistence/Services/ProviderRuntimeEvents";
-import { requireUsageAnalyticsAccess, requireWsOwnerSession } from "./wsOwnerAuthorization";
+import {
+  requireUsageAnalyticsAccess,
+  requireWsOwnerOrPeerSession,
+  requireWsOwnerSession,
+} from "./wsOwnerAuthorization";
 import {
   WsRequestAdmissionMiddleware,
   PeerMaintenanceGrants,
@@ -1129,6 +1136,9 @@ const makeWsRpcHandlersLayer = () =>
       const projectionReadModelQuery = yield* ProjectionSnapshotQuery;
       const peerMateCardKindLookup = makePeerMateCardKindLookup(
         projectionReadModelQuery.getThreadDetailById,
+      );
+      const peerThreadRuntimeMode = makePeerThreadRuntimeModeLookup((threadId) =>
+        projectionReadModelQuery.getThreadShellById(threadId),
       );
       const lifecycleEvents = yield* ServerLifecycleEvents;
       const runtimeStartup = yield* ServerRuntimeStartup;
@@ -2457,7 +2467,10 @@ const makeWsRpcHandlersLayer = () =>
               // A peer settles the command its dispatch produced (DEV-51); reconcileProviderDelivery
               // stays denied to it.
               const { command: normalizedCommand } = yield* normalizeDispatchCommand({
-                command: yield* limitPeerSettleCommand(command),
+                command: yield* keepPeerTurnRuntimeMode(
+                  yield* limitPeerSettleCommand(command),
+                  peerThreadRuntimeMode,
+                ),
               });
               const attachmentPrincipal = yield* CurrentManagedAttachmentPrincipal;
               return yield* runtimeStartup
@@ -2516,7 +2529,10 @@ const makeWsRpcHandlersLayer = () =>
                 yield* normalizeDispatchCommand({
                   command:
                     (yield* CurrentWsSessionRole) === "peer"
-                      ? stripPeerDispatchCommandPrivileges(command)
+                      ? yield* keepPeerTurnRuntimeMode(
+                          stripPeerDispatchCommandPrivileges(command),
+                          peerThreadRuntimeMode,
+                        )
                       : withoutRemoteResumeComputerGrant(command, principal.ownerId),
                 });
               // A paused/archived group's coordinator must not run turns —
@@ -2754,7 +2770,21 @@ const makeWsRpcHandlersLayer = () =>
               ),
               (shell) =>
                 input.includeThreadSeen === true
-                  ? Stream.merge(shell, threadSeenHub.subscribe(clientId))
+                  ? Stream.merge(
+                      // Reads made while this client was away follow each snapshot, once
+                      // its threads exist on the client.
+                      shell.pipe(
+                        Stream.flatMap((item) =>
+                          item.kind === "snapshot"
+                            ? Stream.fromIterable<OrchestrationShellStreamItem>([
+                                item,
+                                ...threadSeenHub.replay(),
+                              ])
+                            : Stream.succeed(item),
+                        ),
+                      ),
+                      threadSeenHub.subscribe(clientId),
+                    )
                   : shell,
             ),
           ),
@@ -3655,6 +3685,20 @@ const makeWsRpcHandlersLayer = () =>
           rpcEffect(loadServerConfig, "Failed to load server config"),
         [WS_METHODS.serverGetEnvironment]: () =>
           rpcEffect(serverEnvironment.getDescriptor, "Failed to load server environment"),
+        // The composer pickers of a paired computer (and this one): accounts, no identity.
+        [WS_METHODS.serverGetComposerCatalog]: () =>
+          rpcEffect(
+            Effect.gen(function* () {
+              const providers = yield* readProviderStatuses;
+              const settings = yield* serverSettings.getSettings;
+              return buildComposerCatalog({
+                providers,
+                providerInstances: settings.providerInstances,
+                orchestraMode: true,
+              });
+            }),
+            "Failed to load the composer catalog",
+          ),
         // A paired computer's only way to show this computer's images (DEV-54).
         [WS_METHODS.serverReadAttachment]: (input) =>
           readAttachmentImage(input).pipe(
@@ -3677,6 +3721,16 @@ const makeWsRpcHandlersLayer = () =>
                   ),
             ),
           ),
+        // A paired computer attaches an image or file to a message for a thread here: bounded,
+        // raster-only for images, staged for this session's principal like `POST /attachments`.
+        [WS_METHODS.serverUploadAttachment]: (input) =>
+          Effect.gen(function* () {
+            return yield* uploadPeerAttachment(input, {
+              attachmentsDir: config.attachmentsDir,
+              repository: managedAttachments,
+              principal: yield* CurrentManagedAttachmentPrincipal,
+            });
+          }),
         [WS_METHODS.serverDesktopUpdateStatus]: () => desktopUpdates.status,
         [WS_METHODS.serverDesktopUpdate]: (input) => desktopUpdates.action(input),
         [WS_METHODS.serverGetMaintenanceInventory]: () => desktopUpdates.inventory,
@@ -3851,7 +3905,7 @@ const makeWsRpcHandlersLayer = () =>
             ),
           ),
         [WS_METHODS.serverReadThreadDiagnostics]: (input) =>
-          requireWsOwnerSession.pipe(
+          requireWsOwnerOrPeerSession.pipe(
             Effect.andThen(
               rpcEffect(readOwnerThreadDiagnostics(input), "Failed to read thread diagnostics"),
             ),
@@ -4171,7 +4225,22 @@ const makeWsRpcHandlersLayer = () =>
         [WS_METHODS.providerReadPlugin]: (input) =>
           rpcEffect(providerDiscoveryService.readPlugin(input), "Failed to read plugin"),
         [WS_METHODS.providerListModels]: (input) =>
-          rpcEffect(providerDiscoveryService.listModels(input), "Failed to list models"),
+          Effect.gen(function* () {
+            // A paired computer names an account; it never supplies a binary, home, endpoint or
+            // environment for this computer to run discovery with.
+            const scoped =
+              (yield* CurrentWsSessionRole) === "peer"
+                ? {
+                    provider: input.provider,
+                    ...(input.instanceId !== undefined ? { instanceId: input.instanceId } : {}),
+                    ...(input.refresh !== undefined ? { refresh: input.refresh } : {}),
+                  }
+                : input;
+            return yield* rpcEffect(
+              providerDiscoveryService.listModels(scoped),
+              "Failed to list models",
+            );
+          }),
         [WS_METHODS.providerListAgents]: (input) =>
           rpcEffect(providerDiscoveryService.listAgents(input), "Failed to list agents"),
         [WS_METHODS.providerListMcpServers]: (input) =>
@@ -4308,6 +4377,15 @@ const makeWsRpcHandlersLayer = () =>
               rpcEffect(
                 projectAgentService.restartCoordinator(input, { kind: "user" }),
                 "Failed to restart coordinator",
+              ),
+            ),
+          ),
+        [WS_METHODS.projectAgentClearGroup]: (input) =>
+          requireWsOwnerSession.pipe(
+            Effect.andThen(
+              rpcEffect(
+                projectAgentService.clearGroup(input, { kind: "user" }),
+                "Failed to clear hub",
               ),
             ),
           ),

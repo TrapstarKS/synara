@@ -156,6 +156,35 @@ describe("peer attachment previews (DEV-54)", () => {
     expect(withPeerAttachmentPreviews(rewritten, toPeer)).toBe(rewritten);
   });
 
+  it("drops a peer image's local thumbnail so the tile reads the bridge copy", () => {
+    const message = {
+      id: MessageId.makeUnsafe("m-thumb"),
+      role: "user",
+      text: "",
+      createdAt: "2026-12-09T00:00:00.000Z",
+      streaming: false,
+      attachments: [
+        {
+          type: "image",
+          id: "att_v2_0123456789abcdef0123456789abcdef",
+          name: "a.png",
+          mimeType: "image/png",
+          sizeBytes: 3,
+          previewUrl: toPeer("att_v2_0123456789abcdef0123456789abcdef"),
+          thumbnailUrl:
+            "http://127.0.0.1:4111/attachments/att_v2_0123456789abcdef0123456789abcdef?variant=thumbnail",
+        },
+      ],
+    } as ChatMessage;
+    const rewritten = withPeerAttachmentPreviews(message, toPeer);
+    const image = rewritten.attachments?.[0];
+    expect(image?.type === "image" ? image.thumbnailUrl : "not-image").toBeUndefined();
+    expect(image?.type === "image" ? image.previewUrl : null).toBe(
+      toPeer("att_v2_0123456789abcdef0123456789abcdef"),
+    );
+    expect(withPeerAttachmentPreviews(rewritten, toPeer)).toBe(rewritten);
+  });
+
   it("drops the local preview when the bridge URL cannot be built", () => {
     const message = {
       id: MessageId.makeUnsafe("m-img"),

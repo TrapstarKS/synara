@@ -7,11 +7,11 @@ import {
   deriveWorkLogEntries,
   isSessionRuntimeRetired,
 } from "../../session-logic";
-import { useStore } from "../../store";
 import type { Thread } from "../../types";
 import { useWorkflowRunUiThreadState } from "../../workflowRunUiStore";
 import { enrichSubagentWorkEntries } from "../ChatView.logic";
 import { createRelevantWorkLogThreadsSelector } from "../ChatView.selectors";
+import { useChatScopedStore } from "./chatEnvironmentScope";
 import { deriveComposerSubagentStripItems } from "./ComposerSubagentStrip.logic";
 import { findLatestSubagentThreadRun, foldSubagentRunWorkEntries } from "./SubagentRunCard.logic";
 import { useSubagentRoster, useSubagentStripSource } from "./useSubagentStripSource";
@@ -91,7 +91,8 @@ export function useChatWorkLog({
     () => rawWorkLogEntries.some((entry) => (entry.subagents?.length ?? 0) > 0),
     [rawWorkLogEntries],
   );
-  const relevantWorkLogThreads = useStore(
+  // Child threads (status, model, effort) live in the peer's partition for a peer thread.
+  const relevantWorkLogThreads = useChatScopedStore(
     useMemo(
       () =>
         createRelevantWorkLogThreadsSelector({
