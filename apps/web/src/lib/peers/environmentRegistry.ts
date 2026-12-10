@@ -25,17 +25,26 @@ export interface PeerEnvironment {
   readonly route: PeerRoute;
   readonly state: PeerState;
   readonly lastSeenAt: string | null;
+  /** `false` when the computer must be paired again before its chats can show; absent if unknown. */
+  readonly bridgeReady?: boolean;
 }
 
 export interface EnvironmentRegistryState {
   readonly local: ComputerRef | null;
   readonly peers: readonly PeerEnvironment[];
+  /**
+   * Companion ids of online peers that have not reported their environment yet. They are
+   * not addressable here until this computer's server first relays to them, which records
+   * their environmentId (see `peerFirstContact.ts`).
+   */
+  readonly unboundPeerIds: readonly string[];
   readonly unavailableReason: PeersListResult["unavailableReason"] | null;
 }
 
 const INITIAL_STATE: EnvironmentRegistryState = {
   local: null,
   peers: [],
+  unboundPeerIds: [],
   unavailableReason: null,
 };
 
@@ -87,6 +96,7 @@ function toPeerEnvironment(peer: PeerSummary): PeerEnvironment | null {
     route: peer.route,
     state: peer.state,
     lastSeenAt: peer.lastSeenAt,
+    ...(peer.bridgeReady === undefined ? {} : { bridgeReady: peer.bridgeReady }),
   });
 }
 
@@ -96,15 +106,26 @@ export function applyPeersList(result: PeersListResult): void {
     const localId = state.local?.environmentId;
     const seen = new Set<string>();
     const peers: PeerEnvironment[] = [];
+    const unboundPeerIds: string[] = [];
     for (const summary of result.peers) {
       const peer = toPeerEnvironment(summary);
-      if (!peer) continue;
+      if (!peer) {
+        // A computer that must be paired again has no bridge to contact it through.
+        if (
+          summary.state === "online" &&
+          summary.bridgeReady !== false &&
+          !unboundPeerIds.includes(summary.id)
+        ) {
+          unboundPeerIds.push(summary.id);
+        }
+        continue;
+      }
       const id = peer.ref.environmentId;
       if (id === localId || seen.has(id)) continue;
       seen.add(id);
       peers.push(peer);
     }
-    return { peers, unavailableReason: result.unavailableReason ?? null };
+    return { peers, unboundPeerIds, unavailableReason: result.unavailableReason ?? null };
   });
 }
 
