@@ -619,7 +619,8 @@ describe("resolveAppModelSelection", () => {
         },
         "sonnet",
       ),
-    ).toBe("claude-sonnet-5");
+      // Upstream 31a25104d: Claude Code's `sonnet` alias runs Sonnet 5.5.
+    ).toBe("claude-sonnet-5-5");
   });
 
   it("resolves transient selected custom models included in app model options", () => {

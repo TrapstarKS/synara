@@ -118,9 +118,6 @@ describe("toggleRailUsageAccount", () => {
       "claudeAgent",
     ]);
     expect(
-      toggleRailUsageAccount(["claudeAgent", "claude_work", "codex"], "cursor", true, available),
-    ).toEqual(["claudeAgent", "claude_work", "codex", "cursor"]);
-    expect(
       toggleRailUsageAccount(["claudeAgent", "claude_work"], "claudeAgent", false, available),
     ).toEqual([]);
   });

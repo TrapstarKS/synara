@@ -222,7 +222,13 @@ export function makeExternalDecisionTools(
         .pipe(Effect.mapError(storeUnavailable));
       const forwarded = resolver !== null && resolver.enabled && forwardsToAgentesChat(resolver);
       if (forwarded) {
-        yield* assertBotWriteGrant({ caller: context.caller }, "decisions", request.projectId);
+        // Same clock as the decision itself, so grant expiry and deadlines agree.
+        yield* assertBotWriteGrant(
+          { caller: context.caller },
+          "decisions",
+          request.projectId,
+          new Date(now()),
+        );
         return { input, request, forwarded: true as const };
       }
       const asked = request.callerKind === "bot" && request.callerAgentId === botAgentId(context);

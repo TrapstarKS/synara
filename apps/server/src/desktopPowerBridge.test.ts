@@ -93,6 +93,7 @@ describe("reconcileOnDesktopWake", () => {
         Effect.provideService(ProjectionSnapshotQuery, {
           getThreadDetailById: (threadId: ThreadId) =>
             Effect.sync(() => Option.fromNullishOr(threads.find((t) => t.id === threadId))),
+          listTaskLifecycleActivitiesByThreads: () => Effect.succeed([]),
         } as never),
         Effect.provideService(ProjectionPendingInteractionRepository, {
           listUnsettled: () => Effect.succeed([]),

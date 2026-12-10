@@ -74,7 +74,8 @@ describe("project bot playbook", () => {
   });
 
   it("keeps queue for ordinary follow-ups and names the steer interrupt", () => {
-    expect(PROJECT_BOT_PLAYBOOK).toContain("is the default and never interrupts");
+    // Upstream bdfa7ba49 made "auto" the synara_send_message default; hubs pass queue.
+    expect(PROJECT_BOT_PLAYBOOK).toContain("Pass `queue` explicitly; it never interrupts");
     expect(PROJECT_BOT_PLAYBOOK).toContain("Reserve `steer` for a correction");
     expect(PROJECT_BOT_PLAYBOOK).toContain("stopping the running turn so the follow-up runs next");
   });

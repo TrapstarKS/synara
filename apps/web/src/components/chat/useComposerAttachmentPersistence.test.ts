@@ -119,8 +119,11 @@ describe("useComposerAttachmentPersistence image references", () => {
     });
 
     await vi.waitFor(() => expect(mocks.syncPersistedAttachments).toHaveBeenCalledOnce());
+    // Upstream persists every draft image as an IndexedDB blob (efbfa7418), so
+    // the synced entry may carry a blob key instead of the old bytes; the
+    // newly assigned label must survive either way.
     expect(mocks.syncPersistedAttachments).toHaveBeenCalledWith(threadId, [
-      { ...attachment, referenceLabel: "Image3" },
+      expect.objectContaining({ id: attachment.id, referenceLabel: "Image3" }),
     ]);
   });
 });
