@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [1.0.59] — 2026-12-10
+
+- **Orchestra delegates for real**: the orchestrator now hands implementation, investigation, refactors and tests to the chosen worker by default and keeps only planning, briefs, integration, validation and trivial edits. `synara_delegate` is always loaded, and Claude's prompt no longer tells it to do the work itself in Orchestra mode.
+- **Another computer's composer matches its own**: choosing a paired computer for a new chat shows all of that computer's providers and accounts as tabs, with its models, effort and the Orchestra worker picker. Choices are kept apart from this computer's draft.
+- **Send to a running thread on another computer**: messages from a paired computer now queue or steer into a working thread instead of failing; the turn keeps the thread's own runtime mode. Images and files can be attached to another computer's chats (up to 10 MiB each, uploaded through the bridge).
+- **Images from another computer's threads show**: transcript thumbnails now load from the paired computer instead of this one.
+- **Read state syncs across computers**: reading a thread, clearing a notification or "Mark all as read" on one computer clears it on the others.
+- **Full context menu on another computer's threads**: rename, pin, never auto-archive, snooze, archive (with Undo), delete, mark read/unread and copy ID, plus hover quick actions. Each action runs on the computer that owns the thread. Path, handoff, fork and Hub moves stay local-only.
+- **Hubs across computers**: the Hubs list shows each paired computer's Hubs and members. Their workers and coordinators no longer flood the Recent and Settled lists on the other computer. Every Hub row shows a working or new-result indicator.
+- **Environment panel for another computer's threads**: subagents (active/done, model, effort, tool, tokens, time), background tasks, images and created threads now come from the owning computer. Usage no longer shows this computer's accounts, and local-only sections are hidden.
+- **Agents reach other computers**: `synara_list_connections` lists paired computers, and the thread tools (list, read, activity, events, diagnose, wait, create, send, interrupt) accept a paired computer's `environmentId`. Results always name the computer, so equal ids on different computers can't be confused.
+- **Clear hub**: Hub settings › Lifecycle › Clear hub stops running work, archives (or permanently deletes, freeing storage) the coordinator chat and every thread the Hub created, and starts a fresh coordinator with the same name, instructions, settings, documents and linked repositories.
+- **Hub waits resolve**: a wait on a delegation sent while the worker was already running now settles when that turn ends. A worker turn that finishes cleanly marks its task completed with its answer as the result, archiving a finished worker no longer cancels it, and the deadline notice no longer calls a finished thread "not final".
+- **No more "session changed before the conditional update" blocks**: a session write that loses a race is dropped instead of failing the delivery and blocking the thread.
+- **Paired computers may manage threads**: every paired computer may rename, pin, archive, delete, stop and mark threads seen, and read Hubs; paths, branches and settings stay owner-only.
+
 ## [1.0.58] — 2026-12-10
 
 - **All devices view in the sidebar**: a laptop button next to the Activity bell swaps the project list for one list of threads from this computer and every paired computer, t3code-style: Needs you, Working (with elapsed time), Recent and Settled, each row with its project, status, title, computer and provider. Away computers keep their last state, dimmed. Turning it on turns Activity off; the choice survives a reload.
