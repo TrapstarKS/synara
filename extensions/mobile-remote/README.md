@@ -135,6 +135,17 @@ The bridge always dials the computer's tailnet origin first. It falls back to a 
 
 If a login service installed from an older checkout still holds port 58091, run `service.mjs uninstall` in that checkout so the app's bundled companion takes over. Loopback requests count as desktop only when they carry no `Tailscale-*` or `X-Forwarded-*` headers, so Serve traffic cannot use the loopback Origin.
 
+### Mates host on a server
+
+> **Not available yet (BOTN-D19 skeleton).** A paired server, such as your VPS,
+> can be planned as the one computer where all your
+> [Mates](../../docs/mates.md#mates-on-another-computer) live, so they keep
+> working while your Mac sleeps. Your Mac, phone and agentes.chat then see and
+> talk to the Mates there over the bridge above. The setup (service user,
+> systemd, provider sign-in, Git per host, Hub fallback, removal) is in
+> [Mates host](VPS.md#mates-host). Adding a server over SSH (BOTN-D04) and moving
+> Mates between computers (BOTN-D16) are pending.
+
 ### Flavors
 
 Each installed app owns its companion, devices and port, and the bridge refuses a computer on another flavor:

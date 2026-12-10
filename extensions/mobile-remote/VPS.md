@@ -324,3 +324,119 @@ Update the hub and independently installed companions together with the desktop
 app. An older companion without the owner-confirmation route cannot automatically
 pair the desktop app. Phone pairing remains available through the normal
 private QR link.
+
+## Mates host
+
+> **Not available yet.** This section is a skeleton for running your
+> [Mates](../../docs/mates.md#mates-on-another-computer) on this server around
+> the clock. Parts marked **Pending** depend on the SSH server setup
+> (BOTN-D04) and on moving Mates between computers (BOTN-D16). Commands named in
+> a Pending note do not exist yet; do not run them.
+
+Today this VPS is only a hub: it relays traffic, and agents, repositories and
+provider sign-ins stay on your computers. A **Mates host** is different. It runs
+a headless Synara server and its own companion on the same VPS, pairs with your
+Mac like any other computer, and keeps your Mates working while the Mac sleeps.
+The hub keeps doing only its relay job.
+
+### Service user and layout
+
+> **Pending (BOTN-D01, D02, D03).** The headless host mode, the Linux service
+> install and the Linux bundle are not released yet. Paths below are the plan.
+
+- Run the host as its own service user, `synara-host`. Do not reuse the hub's
+  `synara-hub` user or its `/opt/synara-hub` and `/var/lib/synara-hub` folders.
+- Each flavor gets its own folder and port, as in
+  [Installation isolation and binaries](#installation-isolation-and-binaries).
+  Stable pairs only with Stable, and Beta only with Beta.
+- The server listens only on loopback and has no public URL.
+- Nothing runs as root.
+
+### systemd units
+
+> **Pending (BOTN-D02).** `service.mjs` installs a background service on macOS
+> and Windows only today; Linux support comes with this card.
+
+Two units are planned, one for the headless server and one for the companion.
+Both use these protections:
+
+| Setting           | Value                        |
+| ----------------- | ---------------------------- |
+| `User`            | `synara-host`                |
+| `NoNewPrivileges` | `yes`                        |
+| `ProtectSystem`   | `strict`                     |
+| `ReadWritePaths`  | only the service user's home |
+| `PrivateTmp`      | `yes`                        |
+
+An update never restarts a unit that is already running, because a restart would
+stop running agents.
+
+### Add the server from your Mac
+
+> **Pending (BOTN-D04, D05).** Planned as **Devices → Add server (SSH)**, with a
+> CLI equivalent. There is no command for it yet.
+
+Before you start, run plain `ssh` to the server once (for example
+`ssh vps.example.com`) so its host key is in your `known_hosts`. Synara uses your
+own OpenSSH with that host key, without agent forwarding or X11, and stops when
+the key is unknown. It creates no SSH keys.
+
+Planned steps: copy the checked bundle, start the units, then pair. Pairing uses
+the same one-use link as [Enroll an execution computer](#enroll-an-execution-computer)
+(`cli.mjs pair`), run on the server and redeemed on your Mac.
+
+### Provider sign-in
+
+Sign in to Claude, Codex or another provider on the server yourself, over SSH,
+as the `synara-host` user. Synara never copies a sign-in from your Mac. Which
+account you use there is your choice.
+
+> **Pending (BOTN-D05).** The exact command to copy will be shown in the setup
+> window.
+
+### Git on the server
+
+Give the server its own deploy key or fine-grained token, limited to the
+repositories your Mates need, and store it in the service user's home with
+private permissions (`0600`). Synara does not copy your Mac's GitHub sign-in.
+Repositories are cloned on the server when Mates move there or when a mate adds
+a project.
+
+### Route between your Mac and the host
+
+- If the VPS is on your tailnet, the bridge uses the tailnet.
+- If not, turn on **Hub fallback** for the host's row in **Devices**. The hub on
+  the same VPS then forwards to the host's companion. See
+  [Desktop bridge through the hub](#desktop-bridge-through-the-hub-opt-in).
+
+No new tunnel is needed.
+
+### Let Mates use your Mac
+
+> **Pending (BOTN-D04, D13).** Off by default.
+
+A planned **Allow Mates to use this Mac** option pairs the host back to your
+Mac and turns on **Agents may work here** for the Mac on the host. Each task on
+the Mac still asks you first.
+
+### Move Mates and handle two hosts
+
+> **Pending (BOTN-D16, D17).**
+
+Moving Mates between your Mac and this server, and what happens when both claim
+to host them, are described in
+[Move Mates to another computer](../../docs/mates.md#move-mates-to-another-computer)
+and [Two Mates hosts](../../docs/mates.md#two-mates-hosts).
+
+### Remove the host
+
+- Remove the host on your Mac in **Devices**, or with
+  `node extensions/mobile-remote/cli.mjs peer-remove <peer-id>` (see
+  [Revoke and maintain](#revoke-and-maintain)). The host then cannot pair again
+  on its own.
+- Sign out of the provider on the server, and delete the server's Git key or
+  token.
+- Stop the host's units and remove its service user when you no longer need it.
+
+> **Pending (BOTN-D05).** A **Forget server** button that does the Mac side in
+> one step.

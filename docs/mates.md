@@ -131,3 +131,134 @@ To change the look, edit
 `bun run mates-mascots:generate` in `apps/web`. To sync the images into an iOS checkout, run
 `python3 scripts/export-mates-mascots.py /path/to/SynaraIOS/Synara/SynaraIOS/Assets.xcassets`
 from this repository (macOS, it uses `sips`).
+
+## Mates on another computer
+
+> **Not available yet.** This section is a skeleton. It describes the planned design, and parts
+> marked **Pending** depend on work that has not landed: the SSH server setup (BOTN-D04) and the
+> move between computers (BOTN-D16). Commands and buttons named in a Pending note do not exist yet.
+
+Your Mates can live on any of your paired computers: your Mac, or an always-on server such as a
+VPS. Your other computers, your phone and agentes.chat can see the Mates, talk to them and answer
+them.
+
+### One Mates host
+
+All your Mates live together on one computer, the **Mates host**. SynMate, every mate, their
+handed-off work, approvals, rules and automations stay there. Only the Mates host wakes mates,
+runs their automations and sends their notifications.
+
+| You want                        | Pick as Mates host                                                                         |
+| ------------------------------- | ------------------------------------------------------------------------------------------ |
+| Mates only while you work       | Your Mac (the default)                                                                     |
+| Mates that keep working all day | A server you run, set up as in [Mates host](../extensions/mobile-remote/VPS.md#mates-host) |
+
+The other computers have no Mates of their own while a Mates host is paired. Their Mates page
+shows the host's Mates.
+
+A task that needs your Mac (an iOS build, computer use, a local browser) can still run on the Mac.
+The mate starts it there only when you allow it (see [What a mate may do on your Mac](#what-a-mate-may-do-on-your-mac)).
+
+### What each place can do
+
+| Action                                   | Your Mac or PC window | An agent on another computer | Your phone (PWA) |
+| ---------------------------------------- | --------------------- | ---------------------------- | ---------------- |
+| See Mates, chats, cards and "Needs you"  | Yes                   | Read chats only              | Yes              |
+| Talk to a mate                           | Yes                   | Yes, as data only            | Yes              |
+| Approve, answer, Start, Stop, Stop all   | Yes                   | No                           | Yes              |
+| Create, edit or remove a mate; Settings  | Yes                   | Never                        | Yes              |
+| Merge                                    | Yes                   | Never                        | Yes              |
+| Terminal, files and settings of the host | No                    | No                           | Owner only       |
+
+A message that comes from another computer shows where it came from, for example "from MacBook".
+Text from an agent never counts as your own request.
+
+> **Pending (BOTN-D08, D09, D10, D11).** The Mates page on another computer, the computer picker in
+> **New mate** and the "from \<computer\>" label.
+
+### Make a server the Mates host
+
+> **Pending (BOTN-D04, D05).** Planned flow: **Devices → Add server (SSH)** in the desktop app,
+> with a matching CLI command. The steps below are the plan, not a working guide.
+
+1. Make sure plain `ssh` to the server works from your Mac first, so its host key is already
+   trusted. Synara stops when the host key is unknown.
+2. Pick the server's alias from your `~/.ssh/config`.
+3. Synara installs the server runtime under a separate service user, starts it, and pairs it with
+   your Mac. Setup details are in [Mates host](../extensions/mobile-remote/VPS.md#mates-host).
+4. Sign in to your AI provider on the server yourself. Synara shows the command to copy; it never
+   copies your sign-in from the Mac.
+5. Create SynMate on the server, or move your current Mates there (next section).
+
+### Move Mates to another computer
+
+> **Pending (BOTN-D15, D16).** Planned as **Move Mates host** in Settings → Mates and in Devices.
+
+The whole team moves at once. The planned steps:
+
+1. **Freeze** the old host. Mate chats become read-only and new work is refused. Running tasks
+   either finish (you wait, up to a time limit) or are cancelled; you choose.
+2. **Copy** mates, rules, memory, Library and a short summary of each chat to the new host.
+3. **Turn on** the new host.
+4. **Close** the old host. Its Mates page then says where the Mates are now.
+
+What does not move:
+
+- provider sessions and full transcripts (only a summary moves);
+- worktrees with uncommitted changes (tasks must be finished or cancelled first);
+- passwords, keys and provider sign-ins;
+- agentes.chat links and push destinations (you set them up again on the new host).
+
+Cancelling a move before step 3 unfreezes the old host.
+
+### Two Mates hosts
+
+> **Pending (BOTN-D06, D07, D17).**
+
+Two computers can both think they host your Mates, for example after a move was interrupted or
+a Mac was restored from a backup. Synara checks when computers connect:
+
+- If one copy is newer (it came from a later move), the older one becomes read-only on its own.
+  No data is deleted.
+- If both are equally new and both are active, both stop new work and show a **Two Mates hosts**
+  card. You pick the one to keep. Synara never picks for you.
+- If a computer is offline, nothing changes until it is back.
+
+Two separate teams on two computers are allowed, with a warning. Mates in one team cannot hand work
+to the other.
+
+### When a computer sleeps
+
+> **Pending (BOTN-D14, D18).**
+
+- **Mates on a server, Mac asleep:** the Mates keep working. When the Mac wakes, its window
+  reconnects and catches up. Nothing is sent twice. While the host is offline, the Mac's composer
+  is disabled.
+- **A task that needs the sleeping Mac:** the mate notes that it is waiting and wakes once when the
+  Mac is back. It does not resend the task on its own.
+- **Mates on the Mac:** after sleep, the Mac closes work that finished in the meantime and reports
+  it once.
+
+### What a mate may do on your Mac
+
+> **Pending (BOTN-D13).**
+
+A mate on a server can start a task on your Mac only when all three are true:
+
+- the mate has a time-limited **computers** permission;
+- the Mac's **Agents may work here** switch is on (off by default);
+- the Mac asks you before each action.
+
+Turning any of them off stops the next call. Hub coordinators that are not mates still cannot
+write to another computer.
+
+### Secrets and safety
+
+- Provider sign-in on a server is done by you, over SSH. Nothing leaves your Mac.
+- Git on a server uses its own deploy key or fine-grained token, only for the repositories your
+  Mates need. Synara does not copy your Mac's GitHub sign-in.
+- Synara uses your own OpenSSH, with a trusted host key and no agent forwarding. It creates no SSH
+  keys.
+- Stable pairs only with Stable, and Beta only with Beta.
+- To stop using a server, remove it in **Devices** (see
+  [Revoke and maintain](../extensions/mobile-remote/VPS.md#revoke-and-maintain)).
