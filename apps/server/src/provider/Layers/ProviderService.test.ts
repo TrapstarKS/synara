@@ -4144,7 +4144,7 @@ routing.layer("ProviderServiceLive routing", (it) => {
   );
 
   it.effect(
-    "imports into the native Codex home without minting an overlay generation and repeats on retry",
+    "establishes the Codex continuation generation on first import and reuses it on retry",
     () =>
       Effect.gen(function* () {
         const provider = yield* ProviderService;
@@ -4203,7 +4203,7 @@ routing.layer("ProviderServiceLive routing", (it) => {
         assert.match(generation ?? "", /^[0-9a-f-]{36}$/);
         assert.equal(
           routing.codex.forkThread.mock.calls.at(-1)?.[0].expectedCodexContinuationGeneration,
-          undefined,
+          generation,
         );
         const binding = Option.getOrThrow(yield* directory.getBinding(threadId));
         assert.match(
@@ -4211,14 +4211,14 @@ routing.layer("ProviderServiceLive routing", (it) => {
           new RegExp(`^codex:import-v1:${generation}:`),
         );
 
-        // Retrying after the first binding is discarded forks again from the
-        // same native home.
+        // Retrying after the first binding is discarded prepares the same
+        // already-established generation instead of minting a new one.
         yield* provider.stopRuntimeSession!({ threadId });
         yield* directory.remove(threadId);
         yield* provider.importExternalThread!(input);
         assert.equal(
           routing.codex.forkThread.mock.calls.at(-1)?.[0].expectedCodexContinuationGeneration,
-          undefined,
+          generation,
         );
         assert.deepEqual(Option.getOrThrow(yield* directory.getBinding(threadId)).resumeCursor, {
           threadId: "independent-copy-second",

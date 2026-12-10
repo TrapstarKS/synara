@@ -3291,8 +3291,10 @@ export function makeOpenCodeAdapterLive(options?: OpenCodeAdapterLiveOptions) {
           context,
           turnId,
           new Set(context.messageRoleById.keys()),
-          // Same rule as a fresh turn: no baseline, no completion recovery.
-          context.messageRoleById.size > 0,
+          // A native child owns its whole session: its known messages are the
+          // baseline even when there are none, so a child resumed after Stop can
+          // still settle from a snapshot (upstream c3d656901).
+          true,
         );
       });
 
@@ -3426,8 +3428,11 @@ export function makeOpenCodeAdapterLive(options?: OpenCodeAdapterLiveOptions) {
               context,
               continuationId,
               new Set(context.messageRoleById.keys()),
-              // Same rule as a fresh turn: no baseline, no completion recovery.
-              context.messageRoleById.size > 0,
+              // Root: same rule as a fresh turn (no baseline, no completion recovery).
+              // A native child (upstream c3d656901) owns its whole session, so its
+              // known messages are the baseline even when there are none yet; without
+              // recovery a child resumed after Stop would never settle.
+              context.subagentRefs !== undefined || context.messageRoleById.size > 0,
             );
             break;
           }

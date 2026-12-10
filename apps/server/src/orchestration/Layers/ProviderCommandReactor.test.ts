@@ -25339,6 +25339,8 @@ describe("ProviderCommandReactor", () => {
         new ProviderAdapterValidationError({
           provider: "claudeAgent",
           operation: "session/reconfigure",
+          // Upstream #2352: ClaudeAdapter marks a busy session with this reason.
+          reason: "session-busy",
           issue: "Background work is active",
         }),
       ),

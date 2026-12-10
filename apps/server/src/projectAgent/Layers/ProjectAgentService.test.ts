@@ -1574,7 +1574,9 @@ it.effect("accepted coordinator model proposal rebinds with transcript carry", (
     assert.deepEqual(harness.automationUpdates, [
       { id: "automation-1", modelSelection: nextModel },
     ]);
-    assert.deepEqual(harness.runNowCalls, ["automation-1"]);
+    // Upstream 6a9162028: with no worker threads to watch, the rebind waits for the
+    // next turn instead of an empty check-in.
+    assert.deepEqual(harness.runNowCalls, []);
   }).pipe(Effect.provide(harness.layer));
 });
 
@@ -2500,7 +2502,9 @@ it.effect("changing only the coordinator window rebinds the session", () => {
       false,
     );
     assert.deepEqual(harness.automationUpdates, [{ id: "automation-1", modelSelection: windowed }]);
-    assert.deepEqual(harness.runNowCalls, ["automation-1"]);
+    // Upstream 6a9162028: with no worker threads to watch, the rebind waits for the
+    // next turn instead of an empty check-in.
+    assert.deepEqual(harness.runNowCalls, []);
   }).pipe(Effect.provide(harness.layer));
 });
 
@@ -6304,7 +6308,9 @@ it.effect("roll-up does not wait for a worker blocked on approval past the deadl
       scopeKey: "partial-scope",
       fingerprint: "partial-plan",
       records: [
-        makeWork("hub-partial-done", 0, doneThread),
+        // Upstream df35b39f8: a held slot holds the roll-up, so the finished worker's
+        // slot is released as it would be after its turn; the blocked one keeps it.
+        { ...makeWork("hub-partial-done", 0, doneThread), state: "idle", slotHeld: false },
         makeWork("hub-partial-blocked", 1, blockedThread),
       ],
     });
@@ -6358,6 +6364,11 @@ it.effect("roll-up does not wait for a worker blocked on approval past the deadl
     assert.equal(rollups().length, 1);
 
     // Once the blocked worker really finishes, the final roll-up still posts.
+    const blockedWork = yield* workRepository.get("hub-partial-blocked");
+    yield* workRepository.save({
+      record: { ...blockedWork!, state: "idle", slotHeld: false, revision: 1 },
+      expectedRevision: 0,
+    });
     yield* service.ingestSettledThreadEvent({
       threadId: blockedThread,
       sourceEventId: "hub-partial-blocked-done",

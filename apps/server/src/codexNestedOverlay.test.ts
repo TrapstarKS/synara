@@ -64,6 +64,9 @@ async function fixture(withAuth = true) {
 describe("a nested default Codex source", () => {
   it("uses its own account when launched inside a private Codex import overlay", async () => {
     const f = await fixture();
+    // The fork launches the parent natively (no overlay), so nothing created its
+    // Synara home; the real Synara state directory always exists.
+    fs.mkdirSync(f.parentRuntime, { recursive: true });
     const parentImportHome = path.join(f.parentRuntime, "codex-imports");
     const privateEnv = await buildCodexProcessEnv({
       env: { CODEX_HOME: f.sourceHome, SYNARA_HOME: f.parentRuntime },

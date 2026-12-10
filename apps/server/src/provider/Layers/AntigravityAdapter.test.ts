@@ -382,7 +382,11 @@ describe("Antigravity ACP adapter", () => {
             const threadId = ThreadId.makeUnsafe("thread-agy-idle-setting");
             yield* adapter.startSession(startInput(threadId));
             const first = yield* adapter.sendTurn({ threadId, input: "One", attachments: [] });
-            expect(watchdog).not.toHaveBeenCalled();
+            // Fork: the per-turn print-timeout deadline keeps a watchdog running, but
+            // with the idle timer off it never fails the turn for inactivity.
+            for (const [params] of watchdog.mock.calls) {
+              expect(params.idleTimeoutMs).toBe(Infinity);
+            }
             yield* adapter.interruptTurn(threadId, first.turnId);
             choice = "30";
             const next = yield* adapter.sendTurn({ threadId, input: "Two", attachments: [] });

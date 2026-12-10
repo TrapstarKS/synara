@@ -284,6 +284,38 @@ export function tryDecodeProjectionThreadShellRowFast(
     row.usageLimitRecoverySource,
     decodeUsageLimitRecoverySourceJson,
   );
+  // Fork-only columns (goal block guard, async questions, auto-archive opt-out,
+  // Orchestra, TrapFast). Anything unusual falls back to the full Schema, which
+  // also owns the Orchestra worker JSON codec and its malformed-value logging.
+  const hasPendingAsyncUserInput = asNonNegativeInt(row.hasPendingAsyncUserInput);
+  const goalBlockCount =
+    row.goalBlockCount === undefined ? undefined : asNonNegativeInt(row.goalBlockCount);
+  const goalBlockLastTurnId = asNullableTrimmedNonEmpty(row.goalBlockLastTurnId);
+  const autoArchiveDisabledAt = asNullableIsoDateTime(row.autoArchiveDisabledAt);
+  const orchestraWorker =
+    row.orchestraWorker === null || row.orchestraWorker === undefined ? null : FAST_DECODE_FALLBACK;
+  const rawOrchestraRole = row.orchestraRole;
+  const orchestraRole =
+    rawOrchestraRole === null || rawOrchestraRole === undefined
+      ? null
+      : typeof rawOrchestraRole === "string"
+        ? rawOrchestraRole === "worker"
+          ? ("worker" as const)
+          : null
+        : FAST_DECODE_FALLBACK;
+  const trapFastMode = asFiniteNumber(row.trapFastMode);
+  if (
+    hasPendingAsyncUserInput === FAST_DECODE_FALLBACK ||
+    goalBlockCount === FAST_DECODE_FALLBACK ||
+    goalBlockLastTurnId === FAST_DECODE_FALLBACK ||
+    autoArchiveDisabledAt === FAST_DECODE_FALLBACK ||
+    orchestraWorker === FAST_DECODE_FALLBACK ||
+    orchestraRole === FAST_DECODE_FALLBACK ||
+    trapFastMode === FAST_DECODE_FALLBACK
+  ) {
+    return FAST_DECODE_FALLBACK;
+  }
+
   if (
     sidechatContext === FAST_DECODE_FALLBACK ||
     lastKnownPr === FAST_DECODE_FALLBACK ||
@@ -353,6 +385,13 @@ export function tryDecodeProjectionThreadShellRowFast(
     snoozedUntil,
     snoozeReminderAt,
     deletedAt,
+    hasPendingAsyncUserInput,
+    ...(goalBlockCount === undefined ? {} : { goalBlockCount }),
+    goalBlockLastTurnId: goalBlockLastTurnId as TurnId | null,
+    autoArchiveDisabledAt,
+    orchestraWorker,
+    orchestraRole,
+    trapFastMode,
   };
 }
 

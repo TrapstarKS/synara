@@ -6153,7 +6153,8 @@ describe("ClaudeAdapterLive", () => {
     {
       name: "no effort the child model lacks",
       agent: "general-purpose",
-      model: "haiku",
+      // Upstream 31a25104d points the `haiku` alias at Haiku 5.5, which has effort.
+      model: "claude-haiku-4-5",
       requested: "high",
       expected: undefined,
     },

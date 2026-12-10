@@ -5607,7 +5607,7 @@ describe("OpenCodeAdapter runtime lifecycle", () => {
     const result = await Effect.runPromise(
       Effect.gen(function* () {
         const adapter = yield* OpenCodeAdapter;
-        const eventsFiber = yield* Stream.runCollect(Stream.take(adapter.streamEvents, 8)).pipe(
+        const eventsFiber = yield* Stream.runCollect(Stream.take(adapter.streamEvents, 10)).pipe(
           Effect.forkChild,
         );
 
@@ -5726,7 +5726,12 @@ describe("OpenCodeAdapter runtime lifecycle", () => {
     );
 
     expect(result.sessionWhileToolRuns?.status).toBe("running");
-    expect(result.events.map((event) => event.type)).toEqual([
+    // Upstream c3d656901 routes the task's child session into its own thread
+    // (a child turn and its brief); this test is about the parent turn only.
+    const parentEvents = result.events.filter(
+      (event) => event.providerRefs?.providerParentThreadId === undefined,
+    );
+    expect(parentEvents.map((event) => event.type)).toEqual([
       "session.started",
       "thread.started",
       "turn.started",

@@ -3271,7 +3271,8 @@ describe("agent gateway computer tools", () => {
     expect(macLaunchAppDescription).toContain("the way macOS does");
     // Launch posture is a request, not proof that the resulting window is usable.
     expect(macLaunchAppDescription).toContain("requests no foreground activation");
-    expect(macLaunchAppDescription).toContain("may create no usable window");
+    // Upstream 6eca20b35 compressed the wording ("may create" -> "may prevent").
+    expect(macLaunchAppDescription).toContain("may prevent a usable window");
     const macLaunchApp = schemaPropertyDescription(mac.byName, "computer_launch_app", "app");
     expect(macLaunchApp).toContain("com.apple.Safari");
     expect(macLaunchApp).not.toContain("/Applications/Safari.app");

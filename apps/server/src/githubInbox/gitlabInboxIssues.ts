@@ -20,7 +20,7 @@ import { coalescePullRequestListEntries } from "@synara/shared/githubRepository"
 import {
   gitlabRepositoryReference,
   isLikelyGitLabHost,
-  parseGitLabRemoteUrl,
+  parseGitLabProjectRemoteUrl,
   parseGitLabRepositoryReference,
   type GitLabProjectRef,
 } from "@synara/shared/gitlabRepository";
@@ -54,7 +54,8 @@ export function resolveGitLabProject(input: {
 }): Effect.Effect<GitLabProjectRef | null> {
   return Effect.gen(function* () {
     for (const url of input.remoteUrls) {
-      const project = parseGitLabRemoteUrl(url);
+      // Any non-GitHub host; a custom domain counts once glab is signed in to it.
+      const project = parseGitLabProjectRemoteUrl(url);
       if (!project) continue;
       if (isLikelyGitLabHost(project.host) || (yield* input.isAuthenticatedHost(project.host))) {
         return project;

@@ -611,6 +611,8 @@ it("keeps the authenticated gateway in the thread MCP table under its process na
     synara_session1: {
       url: "http://127.0.0.1:3773/mcp",
       http_headers: { Authorization: "Bearer session-token" },
+      // Upstream 9ed10d36a: Codex waits up to an hour for Synara tools (secret requests).
+      tool_timeout_sec: 3_700,
     },
   });
 });

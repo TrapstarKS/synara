@@ -944,12 +944,14 @@ export const makeProjectAgentService = Effect.gen(function* () {
         const peerById = new Map(peers.map((peer) => [peer.threadId, peer]));
         if (
           workItems.some((record) => {
+            const peer = record.workerThreadId ? peerById.get(record.workerThreadId) : undefined;
             // Follow-up admission reserves the slot before the provider starts
             // its turn. The previous worker settlement is still visible here.
-            if (record.slotHeld) return true;
+            // A worker blocked past the deadline still holds its slot in the
+            // turn it waits in; it goes out as "needs the user" (fork D4/D14).
+            if (record.slotHeld && !(peer && needsUser(peer))) return true;
             if (!record.workerThreadId)
               return record.state !== "failed" && record.state !== "cancelled";
-            const peer = peerById.get(record.workerThreadId);
             return !peer || !isRollupReady(peer);
           })
         )

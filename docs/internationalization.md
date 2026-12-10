@@ -1,6 +1,6 @@
 # Interface languages
 
-Synara supports English and Spanish in Stable; Simplified Chinese (`zh-CN`) is a Beta-only feature. Choose **Settings → General → Language**. **System** follows the browser's preferred languages on the web and Electron's preferred operating-system languages on desktop. An explicit available choice overrides the system preference.
+Synara supports English and Spanish in Stable; Simplified Chinese (`zh-CN`) is a pre-release feature: it ships in Remote, Canary, Cua and development builds, not in Stable. Choose **Settings → General → Language**. **System** follows the browser's preferred languages on the web and Electron's preferred operating-system languages on desktop. An explicit available choice overrides the system preference.
 
 The shared `chinese-ui` feature policy hides Chinese in Stable and excludes it from explicit,
 restored and automatic language resolution. A saved Chinese preference remains intact but
@@ -20,7 +20,7 @@ The resolver tries candidates in preference order. Simplified Chinese includes `
 - `packages/shared/src/uiLocale.ts` resolves preferences for both processes. Shared resources are exported through `uiLocalizationResources` and `nativeLocalizationResources`; the native import includes only the desktop namespace.
 - `packages/shared/src/locales/<locale>/<namespace>.json` contains the catalogs. English is authoritative. Namespaces cover common controls, settings, chat, workspace, computer use, Git, automation, onboarding, and desktop.
 - `apps/web/src/i18n` owns the React subscription, document `lang`/`dir`, formatting locale, storage synchronization, and rich React messages. Bootstrap error screens use text nodes for translated strings.
-- `apps/desktop/src/i18n.ts` localizes native menus and startup dialogs before any renderer opens. `desktopPreferences.ts` atomically mirrors the preference beside the renderer's actual Electron `userData` profile, including isolated profile overrides. Stable and Beta remain isolated. Only the main window's main frame may change that mirror.
+- `apps/desktop/src/i18n.ts` localizes native menus and startup dialogs before any renderer opens. `desktopPreferences.ts` atomically mirrors the preference beside the renderer's actual Electron `userData` profile, including isolated profile overrides. Each flavor keeps its own profile. Only the main window's main frame may change that mirror.
 
 Settings retain their existing local storage ownership. A language change updates the mounted interface and native menu without replacing drafts or user content. Use the resolved interface locale for `Intl.DateTimeFormat`, `Intl.NumberFormat`, `Intl.RelativeTimeFormat`, and `Intl.ListFormat`.
 

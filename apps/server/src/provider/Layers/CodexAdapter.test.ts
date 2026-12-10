@@ -791,8 +791,6 @@ it.each(["native children start", "an older send response arrives"])(
       await Effect.runPromise(
         Effect.gen(function* () {
           const adapter = yield* CodexAdapter;
-          const tick = intervals.mock.calls.find(([, interval]) => interval === 15_000)?.[0];
-          assert.equal(typeof tick, "function");
           const emitStart = (child: boolean) => {
             manager.emit("event", {
               id: asEventId(child ? "child-watchdog-start" : "root-watchdog-start"),
@@ -822,6 +820,9 @@ it.each(["native children start", "an older send response arrives"])(
               attachments: [],
             });
           }
+          // Upstream 06f13b7f4 starts the watchdog ticker lazily, on the first armed turn.
+          const tick = intervals.mock.calls.find(([, interval]) => interval === 15_000)?.[0];
+          assert.equal(typeof tick, "function");
           isTurnActive.mockClear();
           if (typeof tick === "function") tick();
           assert.deepEqual(isTurnActive.mock.calls, [

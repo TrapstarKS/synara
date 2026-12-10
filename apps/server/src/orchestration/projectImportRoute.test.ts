@@ -527,30 +527,39 @@ describe("project import routes", () => {
       expected: { codex: { binaryPath: "/custom/bin/codex", homePath: "/custom/codex-home" } },
     },
     // A Claude copy carries the options its first turn launches with (app-wide
-    // settings, then the account's), or that turn refuses to resume it.
+    // settings, then the account's), or that turn refuses to resume it. The fork's
+    // Claude settings also carry enableChrome.
     {
       name: "empty Claude executable",
       provider: "claudeAgent" as const,
       paths: { claudeBinaryPath: "" },
-      expected: { claudeAgent: { enableArtifacts: false } },
+      expected: { claudeAgent: { enableArtifacts: false, enableChrome: false } },
     },
     {
       name: "whitespace Claude executable",
       provider: "claudeAgent" as const,
       paths: { claudeBinaryPath: " \t " },
-      expected: { claudeAgent: { enableArtifacts: false } },
+      expected: { claudeAgent: { enableArtifacts: false, enableChrome: false } },
     },
     {
       name: "default Claude executable",
       provider: "claudeAgent" as const,
       paths: { claudeBinaryPath: "claude" },
-      expected: { claudeAgent: { binaryPath: "claude", enableArtifacts: false } },
+      expected: {
+        claudeAgent: { binaryPath: "claude", enableArtifacts: false, enableChrome: false },
+      },
     },
     {
       name: "trimmed Claude executable",
       provider: "claudeAgent" as const,
       paths: { claudeBinaryPath: " /custom/bin/claude " },
-      expected: { claudeAgent: { binaryPath: "/custom/bin/claude", enableArtifacts: false } },
+      expected: {
+        claudeAgent: {
+          binaryPath: "/custom/bin/claude",
+          enableArtifacts: false,
+          enableChrome: false,
+        },
+      },
     },
   ])("passes $name through native copy and history", async ({ provider, paths, expected }) => {
     const { root } = await workspace();
@@ -1743,7 +1752,7 @@ describe("continuing an imported conversation with another account", () => {
     // Bound with the options the destination's first turn launches with (app-wide
     // Claude settings, then the account's), or that turn refuses to resume the copy.
     expect(copy.providerOptions).toEqual({
-      claudeAgent: { binaryPath: "claude", enableArtifacts: false },
+      claudeAgent: { binaryPath: "claude", enableArtifacts: false, enableChrome: false },
     });
     const relocation = test.relocateClaudeCopy.mock.calls[0]![0];
     expect(relocation).toMatchObject({
