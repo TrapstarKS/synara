@@ -13,7 +13,7 @@ import migration from "./151_InboxChatRecaps.ts";
 it.effect("adds the chat-recap table without touching existing data", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    yield* runMigrations({ toMigrationInclusive: 188 });
+    yield* runMigrations({ toMigrationInclusive: 190 });
     yield* sql`
       INSERT INTO mate_approval_rules (project_id, request_kind, command, created_at)
       VALUES ('mate-1', 'command', 'bun run test', '2026-12-01T00:00:00.000Z')
@@ -21,8 +21,8 @@ it.effect("adds the chat-recap table without touching existing data", () =>
     const readRules = sql`SELECT * FROM mate_approval_rules`;
     const rulesBefore = yield* readRules;
 
-    assert.deepEqual(yield* runMigrations({ toMigrationInclusive: 189 }), [
-      [189, "InboxChatRecaps"],
+    assert.deepEqual(yield* runMigrations({ toMigrationInclusive: 191 }), [
+      [191, "InboxChatRecaps"],
     ]);
     assert.deepEqual(yield* readRules, rulesBefore);
 

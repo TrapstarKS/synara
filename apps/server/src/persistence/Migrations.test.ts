@@ -25,6 +25,11 @@ import ProjectAgentDeliveryAttemptsMigration from "./Migrations/150_ProjectAgent
 import ProjectionThreadsOrchestraMigration from "./Migrations/158_ProjectionThreadsOrchestra.ts";
 import DecisionResolversMigration from "./Migrations/160_DecisionResolvers.ts";
 import ThreadRestartContinuationsMigration from "./Migrations/164_ThreadRestartContinuations.ts";
+import ManagedAttachmentThumbnailQuotaMigration from "./Migrations/147_ManagedAttachmentThumbnailQuota.ts";
+import SynMateMigration from "./Migrations/148_SynMate.ts";
+import SynMateMessageStateMigration from "./Migrations/149_SynMateMessageState.ts";
+import SynMateApprovalRulesMigration from "./Migrations/150_SynMateApprovalRules.ts";
+import InboxChatRecapsMigration from "./Migrations/151_InboxChatRecaps.ts";
 import { SqlitePersistenceMemory } from "./Layers/Sqlite.ts";
 
 const layer = it.layer(Layer.mergeAll(NodeSqliteClient.layerMemory()));
@@ -882,11 +887,11 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
         [182, "ExternalMcpPushOutbox"],
         [183, "ThreadRestartContinuations"],
         [184, "DecisionRequestOutcome"],
-        [185, "ManagedAttachmentThumbnailQuota"],
-        [186, "SynMate"],
-        [187, "SynMateMessageState"],
-        [188, "SynMateApprovalRules"],
-        [189, "InboxChatRecaps"],
+        [187, "ManagedAttachmentThumbnailQuota"],
+        [188, "SynMate"],
+        [189, "SynMateMessageState"],
+        [190, "SynMateApprovalRules"],
+        [191, "InboxChatRecaps"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1019,11 +1024,11 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
           { migration_id: 182, name: "ExternalMcpPushOutbox" },
           { migration_id: 183, name: "ThreadRestartContinuations" },
           { migration_id: 184, name: "DecisionRequestOutcome" },
-          { migration_id: 185, name: "ManagedAttachmentThumbnailQuota" },
-          { migration_id: 186, name: "SynMate" },
-          { migration_id: 187, name: "SynMateMessageState" },
-          { migration_id: 188, name: "SynMateApprovalRules" },
-          { migration_id: 189, name: "InboxChatRecaps" },
+          { migration_id: 187, name: "ManagedAttachmentThumbnailQuota" },
+          { migration_id: 188, name: "SynMate" },
+          { migration_id: 189, name: "SynMateMessageState" },
+          { migration_id: 190, name: "SynMateApprovalRules" },
+          { migration_id: 191, name: "InboxChatRecaps" },
         ],
       );
       const groupConfigColumns = yield* sql<{ readonly name: string }>`
@@ -1240,11 +1245,11 @@ agentGatewayRetentionLegacyLayer(
           [182, "ExternalMcpPushOutbox"],
           [183, "ThreadRestartContinuations"],
           [184, "DecisionRequestOutcome"],
-          [185, "ManagedAttachmentThumbnailQuota"],
-          [186, "SynMate"],
-          [187, "SynMateMessageState"],
-          [188, "SynMateApprovalRules"],
-          [189, "InboxChatRecaps"],
+          [187, "ManagedAttachmentThumbnailQuota"],
+          [188, "SynMate"],
+          [189, "SynMateMessageState"],
+          [190, "SynMateApprovalRules"],
+          [191, "InboxChatRecaps"],
         ]);
 
         const columns = yield* sql<{ readonly name: string }>`
@@ -1420,11 +1425,11 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [182, "ExternalMcpPushOutbox"],
         [183, "ThreadRestartContinuations"],
         [184, "DecisionRequestOutcome"],
-        [185, "ManagedAttachmentThumbnailQuota"],
-        [186, "SynMate"],
-        [187, "SynMateMessageState"],
-        [188, "SynMateApprovalRules"],
-        [189, "InboxChatRecaps"],
+        [187, "ManagedAttachmentThumbnailQuota"],
+        [188, "SynMate"],
+        [189, "SynMateMessageState"],
+        [190, "SynMateApprovalRules"],
+        [191, "InboxChatRecaps"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1541,11 +1546,11 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [182, "ExternalMcpPushOutbox"],
           [183, "ThreadRestartContinuations"],
           [184, "DecisionRequestOutcome"],
-          [185, "ManagedAttachmentThumbnailQuota"],
-          [186, "SynMate"],
-          [187, "SynMateMessageState"],
-          [188, "SynMateApprovalRules"],
-          [189, "InboxChatRecaps"],
+          [187, "ManagedAttachmentThumbnailQuota"],
+          [188, "SynMate"],
+          [189, "SynMateMessageState"],
+          [190, "SynMateApprovalRules"],
+          [191, "InboxChatRecaps"],
         ],
       );
 
@@ -1716,11 +1721,11 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [182, "ExternalMcpPushOutbox"],
         [183, "ThreadRestartContinuations"],
         [184, "DecisionRequestOutcome"],
-        [185, "ManagedAttachmentThumbnailQuota"],
-        [186, "SynMate"],
-        [187, "SynMateMessageState"],
-        [188, "SynMateApprovalRules"],
-        [189, "InboxChatRecaps"],
+        [187, "ManagedAttachmentThumbnailQuota"],
+        [188, "SynMate"],
+        [189, "SynMateMessageState"],
+        [190, "SynMateApprovalRules"],
+        [191, "InboxChatRecaps"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1833,11 +1838,11 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [182, "ExternalMcpPushOutbox"],
           [183, "ThreadRestartContinuations"],
           [184, "DecisionRequestOutcome"],
-          [185, "ManagedAttachmentThumbnailQuota"],
-          [186, "SynMate"],
-          [187, "SynMateMessageState"],
-          [188, "SynMateApprovalRules"],
-          [189, "InboxChatRecaps"],
+          [187, "ManagedAttachmentThumbnailQuota"],
+          [188, "SynMate"],
+          [189, "SynMateMessageState"],
+          [190, "SynMateApprovalRules"],
+          [191, "InboxChatRecaps"],
         ],
       );
       const preservedSpaces = yield* sql<{ readonly spaceId: string }>`
@@ -2948,3 +2953,158 @@ it.effect("restores a pre-restart-continuation backup and replays across an ID g
     );
   }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
 );
+
+// BOTN-01: the five upstream v1.8.x migrations live at 187-191 (185 and 186 stay reserved).
+const upstreamMateMigrations = [
+  [187, "ManagedAttachmentThumbnailQuota"],
+  [188, "SynMate"],
+  [189, "SynMateMessageState"],
+  [190, "SynMateApprovalRules"],
+  [191, "InboxChatRecaps"],
+] as const;
+
+const insertClaimedAttachment = (sql: SqlClient.SqlClient) =>
+  sql`INSERT INTO managed_attachment_blobs (
+      attachment_id, owner_thread_id, owner_kind, owner_id, kind, original_name, mime_type,
+      reserved_bytes, size_bytes, sha256, relative_path, state, claim_command_id,
+      claim_message_id, claimed_at, created_at, updated_at
+    ) VALUES (
+      'att-1', 'thread-1', 'message', 'owner-1', 'image', 'shot.png', 'image/png', 10, 10,
+      ${"a".repeat(64)}, 'att/att-1.png', 'claimed', 'cmd-1', 'msg-1',
+      '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z'
+    )`;
+
+const insertMateRows = (sql: SqlClient.SqlClient) =>
+  Effect.gen(function* () {
+    yield* sql`UPDATE managed_attachment_blobs SET thumbnail_bytes = 4 WHERE attachment_id = 'att-1'`;
+    yield* sql`INSERT INTO mate_profiles (
+        project_id, kind, role, mascot_shape, mascot_color, scope_json, autonomy,
+        pinned_skills_json, pinned, revision, created_at, updated_at
+      ) VALUES ('mate-1', 'main', 'Lead', 'blob', 'blue', '{}', 'ask', '[]', 1, 3,
+        '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')`;
+    yield* sql`INSERT INTO mate_settings (id, settings_json, updated_at)
+      VALUES (1, '{"recapMode":"task"}', '2026-12-01T00:00:00.000Z')`;
+    yield* sql`INSERT INTO mate_message_reactions (thread_id, message_id, emoji, created_at)
+      VALUES ('thread-1', 'msg-1', '👍', '2026-12-01T00:00:00.000Z')`;
+    yield* sql`INSERT INTO mate_read_marks (project_id, read_at, marked_unread)
+      VALUES ('mate-1', '2026-12-01T00:00:00.000Z', 1)`;
+    yield* sql`INSERT INTO mate_approval_rules (project_id, request_kind, command, created_at)
+      VALUES ('mate-1', 'command', 'bun run test', '2026-12-01T00:00:00.000Z')`;
+    yield* sql`INSERT INTO inbox_chat_recaps (
+        recap_id, thread_id, project_id, turn_id, outcome, recap, needs_you, created_at
+      ) VALUES ('recap-1', 'thread-1', 'project-1', 'turn-1', 'completed', 'Done', 1,
+        '2026-12-01T00:00:00.000Z')`;
+  });
+
+const readMateRows = (sql: SqlClient.SqlClient) =>
+  Effect.all({
+    attachments: sql`SELECT attachment_id, thumbnail_bytes FROM managed_attachment_blobs`,
+    profiles: sql`SELECT * FROM mate_profiles`,
+    settings: sql`SELECT * FROM mate_settings`,
+    reactions: sql`SELECT * FROM mate_message_reactions`,
+    marks: sql`SELECT * FROM mate_read_marks`,
+    rules: sql`SELECT * FROM mate_approval_rules`,
+    recaps: sql`SELECT * FROM inbox_chat_recaps`,
+  });
+
+describe("upstream Mates migrations 187-191", () => {
+  it("registers the five upstream migrations at 187-191 and leaves 185 and 186 free", () => {
+    assert.deepStrictEqual(
+      migrationEntries
+        .filter(([id]) => id > 184 && id <= 191)
+        .map(([id, name]) => [id, name] as const),
+      [...upstreamMateMigrations],
+    );
+  });
+
+  it.effect("upgrades a v1.0.54 database by applying only the five, without re-running", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      // v1.0.54 shipped the lineage through 184 (DecisionRequestOutcome).
+      yield* runMigrations({ toMigrationInclusive: 184 });
+      yield* insertClaimedAttachment(sql);
+      yield* sql`INSERT INTO projection_threads (thread_id, project_id, title, created_at, updated_at)
+        VALUES ('keep', 'project', 'Keep this', '2026-12-01', '2026-12-01')`;
+      const readExisting = Effect.all({
+        threads: sql`SELECT thread_id, title FROM projection_threads`,
+        attachments: sql`SELECT attachment_id, state, size_bytes FROM managed_attachment_blobs`,
+      });
+      const existingBefore = yield* readExisting;
+      const trackerBefore = yield* trackerRows(sql);
+
+      const executed = yield* runMigrations();
+      assert.deepStrictEqual(executed, upstreamMateMigrations);
+      assert.deepStrictEqual(yield* readExisting, existingBefore);
+      assert.deepStrictEqual(
+        yield* sql`SELECT thumbnail_bytes FROM managed_attachment_blobs WHERE attachment_id = 'att-1'`,
+        [{ thumbnail_bytes: 0 }],
+      );
+      assert.deepStrictEqual(yield* trackerRows(sql), [
+        ...trackerBefore,
+        ...upstreamMateMigrations.map(([migration_id, name]) => ({ migration_id, name })),
+      ]);
+
+      // Nothing re-runs, and the Mates tables accept rows.
+      assert.deepStrictEqual(yield* runMigrations(), []);
+      yield* insertMateRows(sql);
+      assert.lengthOf((yield* readMateRows(sql)).recaps, 1);
+    }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+  );
+
+  it.effect("replays 187-191 over live Mates data when a lower reserved ID lands later", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 184 });
+      yield* insertClaimedAttachment(sql);
+      yield* runMigrations();
+      yield* insertMateRows(sql);
+      const before = yield* readMateRows(sql);
+
+      // 185/186 merged after 187-191 leave a tracker gap below the high-water mark;
+      // reconcileMigrationLineage then re-runs every migration from the gap.
+      yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = 184`;
+      const executed = yield* runMigrations();
+      assert.deepStrictEqual(executed, [
+        [184, "DecisionRequestOutcome"],
+        ...upstreamMateMigrations,
+      ]);
+      assert.deepStrictEqual(yield* readMateRows(sql), before);
+      assert.deepStrictEqual(
+        (yield* trackerRows(sql)).map((row) => [row.migration_id, row.name]),
+        migrationEntries.map(([id, name]) => [id, name]),
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+  );
+
+  it.effect("repairs a pre-release merge database that recorded the five at 185-189", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      // The unreleased merge build (16e7da69f) applied the same five at 185-189.
+      yield* runMigrations({ toMigrationInclusive: 184 });
+      yield* insertClaimedAttachment(sql);
+      yield* ManagedAttachmentThumbnailQuotaMigration;
+      yield* SynMateMigration;
+      yield* SynMateMessageStateMigration;
+      yield* SynMateApprovalRulesMigration;
+      yield* InboxChatRecapsMigration;
+      for (const [index, [, name]] of upstreamMateMigrations.entries()) {
+        yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (${185 + index}, ${name})`;
+      }
+      yield* insertMateRows(sql);
+      const before = yield* readMateRows(sql);
+
+      // 187 now names a different migration, so the tracker is replayed from 187;
+      // all five are idempotent, so the replay keeps every row.
+      assert.deepStrictEqual(yield* runMigrations(), upstreamMateMigrations);
+      assert.deepStrictEqual(yield* readMateRows(sql), before);
+      const tracker = (yield* trackerRows(sql)).map((row) => [row.migration_id, row.name]);
+      // 185/186 keep their stale names until hub messaging claims those IDs; that divergence
+      // replays from 185 again, which these idempotent migrations tolerate.
+      assert.deepStrictEqual(
+        tracker.filter(([id]) => (id as number) >= 185),
+        [[185, "ManagedAttachmentThumbnailQuota"], [186, "SynMate"], ...upstreamMateMigrations],
+      );
+      assert.deepStrictEqual(yield* runMigrations(), []);
+    }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+  );
+});

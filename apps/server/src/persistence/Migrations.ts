@@ -420,11 +420,16 @@ export const migrationEntries = [
   [184, "DecisionRequestOutcome", Migration0227],
   // Upstream v1.8.x migrations (through upstream 0682a6cbb), appended after the fork lineage
   // (files keep upstream numbering 147..151, which the fork already used for other migrations).
-  [185, "ManagedAttachmentThumbnailQuota", ManagedAttachmentThumbnailQuotaMigration],
-  [186, "SynMate", SynMateMigration],
-  [187, "SynMateMessageState", SynMateMessageStateMigration],
-  [188, "SynMateApprovalRules", SynMateApprovalRulesMigration],
-  [189, "InboxChatRecaps", InboxChatRecapsMigration],
+  // 185 and 186 are reserved for hub messaging. When they land, the tracker gap makes
+  // reconcileMigrationLineage replay 185.. on databases that already ran 187-191, so these
+  // five must stay idempotent (CREATE ... IF NOT EXISTS, guarded ADD COLUMN).
+  // An upstream-lineage database needs no alias here: it already diverges at 104 and takes
+  // the replay path, which re-runs these five at their fork IDs.
+  [187, "ManagedAttachmentThumbnailQuota", ManagedAttachmentThumbnailQuotaMigration],
+  [188, "SynMate", SynMateMigration],
+  [189, "SynMateMessageState", SynMateMessageStateMigration],
+  [190, "SynMateApprovalRules", SynMateApprovalRulesMigration],
+  [191, "InboxChatRecaps", InboxChatRecapsMigration],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>

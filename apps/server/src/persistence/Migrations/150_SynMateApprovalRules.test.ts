@@ -13,7 +13,7 @@ import migration from "./150_SynMateApprovalRules.ts";
 it.effect("adds the approval-rules table without touching existing SynMate data", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    yield* runMigrations({ toMigrationInclusive: 187 });
+    yield* runMigrations({ toMigrationInclusive: 189 });
     yield* sql`
       INSERT INTO mate_settings (id, settings_json, updated_at)
       VALUES (1, '{"recapMode":"task"}', '2026-12-01T00:00:00.000Z')
@@ -27,8 +27,8 @@ it.effect("adds the approval-rules table without touching existing SynMate data"
     const settingsBefore = yield* readSettings;
     const marksBefore = yield* readMarks;
 
-    assert.deepEqual(yield* runMigrations({ toMigrationInclusive: 188 }), [
-      [188, "SynMateApprovalRules"],
+    assert.deepEqual(yield* runMigrations({ toMigrationInclusive: 190 }), [
+      [190, "SynMateApprovalRules"],
     ]);
     assert.deepEqual(yield* readSettings, settingsBefore);
     assert.deepEqual(yield* readMarks, marksBefore);

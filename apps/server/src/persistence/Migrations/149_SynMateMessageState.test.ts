@@ -13,7 +13,7 @@ import migration from "./149_SynMateMessageState.ts";
 it.effect("adds reaction and read-mark tables without touching existing SynMate data", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    yield* runMigrations({ toMigrationInclusive: 186 });
+    yield* runMigrations({ toMigrationInclusive: 188 });
     yield* sql`
       INSERT INTO mate_settings (id, settings_json, updated_at)
       VALUES (1, '{"recapMode":"task"}', '2026-12-01T00:00:00.000Z')
@@ -21,8 +21,8 @@ it.effect("adds reaction and read-mark tables without touching existing SynMate 
     const readSettings = sql`SELECT id, settings_json, updated_at FROM mate_settings`;
     const before = yield* readSettings;
 
-    assert.deepEqual(yield* runMigrations({ toMigrationInclusive: 187 }), [
-      [187, "SynMateMessageState"],
+    assert.deepEqual(yield* runMigrations({ toMigrationInclusive: 189 }), [
+      [189, "SynMateMessageState"],
     ]);
     assert.deepEqual(yield* readSettings, before);
 
