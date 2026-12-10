@@ -1807,14 +1807,14 @@ Apagados pelo upstream, intactos no fork (podem sair): `electronUpdaterSecurity.
 
 ## Resultado contra o merge (2026-12-09)
 
-Rodado num worktree temporário com bun 1.4.5. Testes unitários do manifesto: 558 arquivos e 13.017 testes em 5e485320d (merge 316d481b6 + este gate). Os arquivos que falharam foram re-rodados no fork 841b877fa e no topo 518924b50. Os testes de browser (121) não foram rodados.
+Rodado num worktree temporário com bun 1.4.5. Testes unitários do manifesto: 557 arquivos e 12.968 testes em 5e485320d (merge 316d481b6 + este gate). Os arquivos que falharam foram re-rodados no fork 841b877fa e no topo 518924b50. Os testes de browser (121) não foram rodados.
 
 | Checagem                                      | 316d481b6/5e485320d                                                                                                  | 518924b50 (topo)                      |
 | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
 | LOST_FILE / LOST_EXPORT / MISSING             | 0 / 0 / 0                                                                                                            | 0 / 0 / 0                             |
 | LOST_TEST                                     | 2: Beta host em `desktopUpdateRpc` (Beta aposentado); `verify-packaged-desktop-startup` renomeado para "…for Remote" | 1: o de Beta                          |
 | DROPPED_FORK_TEST                             | 3: `ProviderService` (import nativo), `ChatView.browser` (Loading até o ack), `betaFeatures` (Beta)                  | 2: `ProviderService` e `betaFeatures` |
-| Arquivos de teste falhando que passam no fork | 22 (50 testes)                                                                                                       | 22 (42 testes + restaurados)          |
+| Arquivos de teste falhando que passam no fork | 22 (42 testes)                                                                                                       | 22 (42 testes)                        |
 | Falha que já existia no fork                  | `decisions/forwardAgentesChat.test.ts` (4 testes)                                                                    | igual                                 |
 
 Regressões (passam no fork e falham no merge):
