@@ -38,27 +38,42 @@ const runtimeOriginForConfig = (
   return `http://${hostname}:${port}`;
 };
 
+/**
+ * The local credential is published for the desktop app and for a headless
+ * server started in host companion mode (BOTN-D01), and only on a private
+ * loopback listener without a public origin.
+ */
+const publishedLocalCredential = (
+  config: Pick<ServerConfigShape, "host"> &
+    Partial<Pick<ServerConfigShape, "mode" | "authToken" | "publicUrl" | "hostCompanion">>,
+): string | undefined =>
+  (config.mode === "desktop" || (config.mode === "web" && config.hostCompanion === true)) &&
+  isLoopbackHost(config.host) &&
+  !config.publicUrl &&
+  config.authToken
+    ? config.authToken
+    : undefined;
+
 export const makePersistedServerRuntimeState = (input: {
   readonly config: Pick<ServerConfigShape, "host"> &
-    Partial<Pick<ServerConfigShape, "mode" | "authToken" | "publicUrl">>;
+    Partial<Pick<ServerConfigShape, "mode" | "authToken" | "publicUrl" | "hostCompanion">>;
   readonly port: number;
-}): PersistedServerRuntimeState => ({
-  version: 1,
-  pid: process.pid,
-  ...(input.config.host ? { host: input.config.host } : {}),
-  port: input.port,
-  origin: runtimeOriginForConfig(input.config, input.port),
-  startedAt: new Date().toISOString(),
-  externalMcpRuntimeSecret,
-  // The private runtime file lets local companions follow desktop restarts without
-  // reading the backend's environment (macOS) or process list (Windows).
-  ...(input.config.mode === "desktop" &&
-  isLoopbackHost(input.config.host) &&
-  !input.config.publicUrl &&
-  input.config.authToken
-    ? { desktopAuthToken: input.config.authToken }
-    : {}),
-});
+}): PersistedServerRuntimeState => {
+  const localCredential = publishedLocalCredential(input.config);
+  return {
+    version: 1,
+    pid: process.pid,
+    ...(input.config.host ? { host: input.config.host } : {}),
+    port: input.port,
+    origin: runtimeOriginForConfig(input.config, input.port),
+    startedAt: new Date().toISOString(),
+    externalMcpRuntimeSecret,
+    // The private runtime file lets local companions follow desktop (or headless
+    // host) restarts without reading the backend's environment (macOS) or process
+    // list (Windows). The field keeps its name so existing companions read it.
+    ...(localCredential ? { desktopAuthToken: localCredential } : {}),
+  };
+};
 
 export const persistServerRuntimeState = (input: {
   readonly path: string;

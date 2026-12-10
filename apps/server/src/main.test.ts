@@ -714,6 +714,93 @@ it.layer(testLayer)("server CLI command", (it) => {
     }),
   );
 
+  it.effect("host companion mode mints a private loopback credential for the companion", () =>
+    Effect.gen(function* () {
+      yield* runCli(["--host-companion"], {
+        SYNARA_NO_BROWSER: undefined,
+      } as unknown as Record<string, string>);
+
+      assert.equal(start.mock.calls.length, 1);
+      assert.equal(resolvedConfig?.mode, "web");
+      assert.equal(resolvedConfig?.host, "127.0.0.1");
+      assert.equal(resolvedConfig?.hostCompanion, true);
+      assert.equal(resolvedConfig?.publicUrl, undefined);
+      // A headless host has no browser to open.
+      assert.equal(resolvedConfig?.noBrowser, true);
+      assert.equal(openBrowser.mock.calls.length, 0);
+      // Same shape the companion accepts from the desktop (24 random bytes, hex).
+      const firstToken = resolvedConfig?.authToken ?? "";
+      assert.match(firstToken, /^[a-f0-9]{48}$/);
+      // Never logged with the startup configuration.
+      const logData = makeServerStartupLogData(resolvedConfig!);
+      assert.equal(logData.authToken, undefined);
+      assert.ok(!JSON.stringify(logData).includes(firstToken));
+
+      // Every start mints a fresh credential, also when enabled from the environment.
+      yield* runCli([], { SYNARA_HOST_COMPANION: "true" });
+      assert.equal(resolvedConfig?.hostCompanion, true);
+      assert.match(resolvedConfig?.authToken ?? "", /^[a-f0-9]{48}$/);
+      assert.notEqual(resolvedConfig?.authToken, firstToken);
+    }),
+  );
+
+  it.effect("the desktop backend ignores an inherited host companion environment", () =>
+    Effect.gen(function* () {
+      yield* runCli([], { SYNARA_MODE: "desktop", SYNARA_HOST_COMPANION: "true" });
+
+      assert.equal(start.mock.calls.length, 1);
+      assert.equal(resolvedConfig?.mode, "desktop");
+      assert.equal(resolvedConfig?.hostCompanion, undefined);
+      assert.equal(resolvedConfig?.authToken, undefined);
+    }),
+  );
+
+  it.effect("ordinary web mode does not enter host companion mode", () =>
+    Effect.gen(function* () {
+      yield* runCli(["--no-host-companion"], { SYNARA_HOST_COMPANION: "true" });
+
+      assert.equal(start.mock.calls.length, 1);
+      assert.equal(resolvedConfig?.hostCompanion, undefined);
+      assert.equal(resolvedConfig?.authToken, undefined);
+    }),
+  );
+
+  it.effect("refuses host companion mode outside a private headless loopback server", () =>
+    Effect.gen(function* () {
+      const cases: ReadonlyArray<{
+        readonly args: ReadonlyArray<string>;
+        readonly env?: Record<string, string>;
+        readonly message: RegExp;
+      }> = [
+        { args: ["--host-companion", "--mode", "desktop"], message: /only for the headless/ },
+        {
+          args: ["--host-companion", "--host", "0.0.0.0", "--allow-insecure-remote"],
+          message: /requires a loopback host/,
+        },
+        {
+          args: ["--host-companion", "--public-url", "https://synara.example.test"],
+          message: /requires a loopback host/,
+        },
+        {
+          args: ["--host-companion", "--auth-token", "operator-secret"],
+          message: /generates its own local credential/,
+        },
+        {
+          args: [],
+          env: { SYNARA_HOST_COMPANION: "true", SYNARA_AUTH_TOKEN: "inherited-secret" },
+          message: /generates its own local credential/,
+        },
+      ];
+      for (const { args, env, message } of cases) {
+        const error = yield* Effect.flip(runCli(args, env));
+        assert.match(String(error), message);
+        assert.ok(!String(error).includes("operator-secret"));
+        assert.ok(!String(error).includes("inherited-secret"));
+      }
+      assert.equal(start.mock.calls.length, 0);
+    }),
+  );
+
   it.effect("uses the HTTPS public origin for remote startup pairing", () =>
     Effect.gen(function* () {
       yield* runCli(

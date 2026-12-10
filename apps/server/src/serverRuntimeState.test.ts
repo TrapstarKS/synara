@@ -45,6 +45,62 @@ describe("serverRuntimeState", () => {
     expect(make({ publicUrl: "https://synara.example" }).desktopAuthToken).toBeUndefined();
   });
 
+  it("publishes the local companion credential for a headless host companion", () => {
+    const config = {
+      host: "127.0.0.1",
+      mode: "web" as const,
+      hostCompanion: true,
+      authToken: "host-secret",
+    };
+    const make = (overrides = {}) =>
+      makePersistedServerRuntimeState({
+        config: { ...config, ...overrides },
+        port: 4123,
+      });
+    expect(make().desktopAuthToken).toBe("host-secret");
+    expect(make({ host: "::1" }).desktopAuthToken).toBe("host-secret");
+    expect(make({ hostCompanion: false }).desktopAuthToken).toBeUndefined();
+    expect(make({ hostCompanion: undefined }).desktopAuthToken).toBeUndefined();
+    expect(make({ host: "0.0.0.0" }).desktopAuthToken).toBeUndefined();
+    expect(make({ host: "100.64.0.7" }).desktopAuthToken).toBeUndefined();
+    expect(make({ publicUrl: new URL("https://synara.example") }).desktopAuthToken).toBeUndefined();
+    expect(make({ authToken: undefined }).desktopAuthToken).toBeUndefined();
+  });
+
+  it("writes the host companion credential to a private runtime file", async () => {
+    const result = await run(
+      Effect.gen(function* () {
+        const config = yield* ServerConfig;
+        const state = makePersistedServerRuntimeState({
+          config: {
+            host: "127.0.0.1",
+            mode: "web",
+            hostCompanion: true,
+            authToken: "f".repeat(48),
+          },
+          port: 4124,
+        });
+        const persistence = yield* persistServerRuntimeState({
+          path: config.serverRuntimeStatePath,
+          state,
+        });
+        const mode = fs.statSync(config.serverRuntimeStatePath).mode & 0o777;
+        const persisted = fs.readFileSync(config.serverRuntimeStatePath, "utf8");
+        yield* clearPersistedServerRuntimeState(config.serverRuntimeStatePath);
+        return { persistence, persisted, mode };
+      }),
+    );
+    const persisted = Schema.decodeUnknownSync(Schema.fromJsonString(PersistedServerRuntimeState))(
+      result.persisted,
+    );
+    expect(persisted.desktopAuthToken).toBe("f".repeat(48));
+    expect(persisted.origin).toBe("http://127.0.0.1:4124");
+    if (process.platform !== "win32") {
+      expect(result.persistence.desktopCredentialPublished).toBe(true);
+      expect(result.mode).toBe(0o600);
+    }
+  });
+
   it("persists and clears runtime state", async () => {
     const result = await run(
       Effect.gen(function* () {

@@ -27,6 +27,7 @@ import {
  *
  * @module CliConfig
  */
+import { randomBytes } from "node:crypto";
 import OS from "node:os";
 import { randomUUID } from "node:crypto";
 import {
@@ -50,6 +51,7 @@ import {
   MIGRATION_RUNTIME_SOURCE_DIGEST_ENV,
 } from "@synara/shared/migrationRecovery";
 import {
+  getBooleanFlagValue,
   optionalBooleanEnvironmentConfig,
   optionalBooleanFlag,
   resolveBooleanConfig,
@@ -58,6 +60,7 @@ import {
 import {
   DEFAULT_PORT,
   deriveServerPaths,
+  hostCompanionPolicyError,
   normalizeHttpsPublicOrigin,
   preparePrivateServerPaths,
   remoteAccessPolicyError,
@@ -175,6 +178,7 @@ interface CliInput {
   readonly allowInsecureRemote: BooleanFlagInput;
   readonly noBrowser: BooleanFlagInput;
   readonly authToken: Option.Option<string>;
+  readonly hostCompanion: BooleanFlagInput;
   readonly autoBootstrapProjectFromCwd: BooleanFlagInput;
   readonly logProviderEvents: BooleanFlagInput;
   readonly logWebSocketEvents: BooleanFlagInput;
@@ -244,6 +248,7 @@ const CliEnvConfig = Config.all({
   ),
   allowInsecureRemote: optionalBooleanEnvironmentConfig("SYNARA_ALLOW_INSECURE_REMOTE"),
   noBrowser: optionalBooleanEnvironmentConfig("SYNARA_NO_BROWSER"),
+  hostCompanion: optionalBooleanEnvironmentConfig("SYNARA_HOST_COMPANION"),
   remoteBillingPolicyRequired: optionalBooleanEnvironmentConfig(
     "SYNARA_REMOTE_BILLING_POLICY_REQUIRED",
   ),
@@ -355,8 +360,20 @@ const ServerConfigLive = (input: CliInput) =>
         catch: (cause) =>
           new StartupError({ message: "Failed to secure Synara's local state directory", cause }),
       });
-      const noBrowser = resolveBooleanConfig(input.noBrowser, env.noBrowser, mode === "desktop");
-      const authToken = Option.getOrUndefined(input.authToken) ?? env.authToken;
+      // The desktop backend already publishes its credential; a stray inherited
+      // SYNARA_HOST_COMPANION must not stop it from starting. Only an explicit
+      // --host-companion with desktop mode is refused below.
+      const hostCompanionFlag = getBooleanFlagValue(input.hostCompanion) === true;
+      const hostCompanion =
+        (mode === "web" || hostCompanionFlag) &&
+        resolveBooleanConfig(input.hostCompanion, env.hostCompanion, false);
+      // A headless host has no local browser to open.
+      const noBrowser = resolveBooleanConfig(
+        input.noBrowser,
+        env.noBrowser,
+        mode === "desktop" || hostCompanion,
+      );
+      const configuredAuthToken = Option.getOrUndefined(input.authToken) ?? env.authToken;
       const sshForwardPort = Option.getOrUndefined(input.sshForwardPort) ?? env.sshForwardPort;
       const desktopShutdownToken = env.desktopShutdownToken ?? liveProcessDesktopShutdownToken;
       const migrationDivergenceConsent =
@@ -385,6 +402,20 @@ const ServerConfigLive = (input: CliInput) =>
       // the server beyond the local machine on common platforms. Keep every
       // mode loopback-only unless remote access is explicit and authenticated.
       const host = Option.getOrUndefined(input.host) ?? env.host ?? "127.0.0.1";
+      if (hostCompanion) {
+        const hostCompanionError = hostCompanionPolicyError({
+          mode,
+          host,
+          publicUrl,
+          authToken: configuredAuthToken,
+        });
+        if (hostCompanionError) {
+          return yield* new StartupError({ message: hostCompanionError });
+        }
+      }
+      // Host companion mode mints its local credential in-process (same shape as the
+      // desktop's) so it is never passed through the environment, argv, or `ps`.
+      const authToken = hostCompanion ? randomBytes(24).toString("hex") : configuredAuthToken;
       const remotePolicyError = remoteAccessPolicyError({
         host,
         authToken,
@@ -420,6 +451,7 @@ const ServerConfigLive = (input: CliInput) =>
         noBrowser,
         remoteBillingPolicyRequired: env.remoteBillingPolicyRequired ?? false,
         authToken,
+        ...(hostCompanion ? { hostCompanion } : {}),
         desktopShutdownToken,
         migrationDivergenceConsent,
         autoBootstrapProjectFromCwd,
@@ -828,6 +860,10 @@ const authTokenFlag = Flag.string("auth-token").pipe(
   Flag.withAlias("token"),
   Flag.optional,
 );
+const hostCompanionFlag = optionalBooleanFlag("host-companion", {
+  description:
+    "Headless host mode: publish a private local credential (generated in-process) in the 0600 runtime file for a companion running as the same user. Requires a loopback host, no public URL, and no auth token (equivalent to SYNARA_HOST_COMPANION).",
+});
 const autoBootstrapProjectFromCwdFlag = optionalBooleanFlag("auto-bootstrap-project-from-cwd", {
   description: "Create a project for the current working directory on startup when missing.",
 });
@@ -864,6 +900,7 @@ const baseServerCommand = Command.make("synara", {
   allowInsecureRemote: allowInsecureRemoteFlag,
   noBrowser: noBrowserFlag,
   authToken: authTokenFlag,
+  hostCompanion: hostCompanionFlag,
   autoBootstrapProjectFromCwd: autoBootstrapProjectFromCwdFlag,
   logProviderEvents: logProviderEventsFlag,
   logWebSocketEvents: logWebSocketEventsFlag,

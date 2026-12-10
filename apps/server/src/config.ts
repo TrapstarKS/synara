@@ -67,6 +67,28 @@ export function remoteAccessPolicyError(
 }
 
 /**
+ * Host companion mode (BOTN-D01): a headless `web` server publishes a local
+ * credential in its private runtime file so a companion running as the same
+ * user can follow it. The credential is generated in-process, so it never
+ * appears in the environment, argv, or `ps`; that is only sound on a loopback
+ * listener that is not published through a public origin.
+ */
+export function hostCompanionPolicyError(
+  config: Pick<ServerConfigShape, "mode" | "host" | "publicUrl" | "authToken">,
+): string | null {
+  if (config.mode !== "web") {
+    return "SYNARA_HOST_COMPANION/--host-companion is only for the headless server (web mode); the desktop app already publishes its local credential.";
+  }
+  if (!isLoopbackHost(config.host) || config.publicUrl) {
+    return "SYNARA_HOST_COMPANION/--host-companion requires a loopback host and no SYNARA_PUBLIC_URL/--public-url; expose the host through the companion instead.";
+  }
+  if (config.authToken !== undefined) {
+    return "SYNARA_HOST_COMPANION/--host-companion generates its own local credential; remove SYNARA_AUTH_TOKEN/--auth-token.";
+  }
+  return null;
+}
+
+/**
  * ServerDerivedPaths - Derived paths from the base directory.
  */
 export interface ServerDerivedPaths {
@@ -110,6 +132,9 @@ export interface ServerConfigShape extends ServerDerivedPaths {
   readonly remoteBillingPolicyRequired?: boolean;
   readonly noBrowser: boolean;
   readonly authToken: string | undefined;
+  // Headless host mode (BOTN-D01): publish the in-process local credential to the
+  // private runtime file for a same-user companion. See hostCompanionPolicyError.
+  readonly hostCompanion?: boolean;
   readonly desktopShutdownToken?: string | undefined;
   // Overrides the platform trash directory group deletes move libraries into.
   // Left unset in production; tests point it at a temp dir so nothing touches

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createHmac } from "node:crypto";
 import { createPrivateFixtureDirectory } from "./test-private-directory.mjs";
@@ -269,6 +269,87 @@ test("macOS discovery reads the private runtime file and never inspects processe
     scope: `desktop:${resolve(directory)}`,
   });
 });
+
+test(
+  "Linux discovery follows a headless host companion through its private runtime file",
+  { skip: process.platform === "win32" && "POSIX ownership and mode checks" },
+  async (t) => {
+    // BOTN-D01: `synara --host-companion` (web mode, loopback, no public URL) writes
+    // this file 0600 under its home; the companion on the VPS runs as the same user.
+    const directory = createPrivateFixtureDirectory("synara-mobile-linux-");
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    const exec = () => assert.fail("Linux discovery must not run ps or lsof");
+    const options = {
+      desktopHome: directory,
+      platform: "linux",
+      exec,
+      legacyProcessDiscovery: true,
+      log: () => assert.fail("Linux discovery has no legacy process fallback"),
+    };
+    await assert.rejects(discoverDesktopUpstream(options), /updated Synara desktop/);
+
+    mkdirSync(join(directory, "userdata"), { mode: 0o700 });
+    const runtimePath = join(directory, "userdata", "server-runtime.json");
+    const secret = "h".repeat(48);
+    const hostToken = "0123456789abcdef".repeat(3);
+    writeFileSync(
+      runtimePath,
+      `${JSON.stringify({
+        version: 1,
+        pid: process.pid,
+        host: "127.0.0.1",
+        port: 3773,
+        origin: "http://127.0.0.1:3773",
+        startedAt: new Date(0).toISOString(),
+        externalMcpRuntimeSecret: secret,
+        desktopAuthToken: hostToken,
+      })}\n`,
+      { mode: 0o600 },
+    );
+    const challenges = [];
+    const fetchImpl = async (url, init) => {
+      challenges.push(String(url));
+      return {
+        ok: true,
+        json: async () => ({
+          proof: createHmac("sha256", secret)
+            .update("synara.external-mcp.runtime\0")
+            .update(init.headers["x-synara-runtime-challenge"])
+            .digest("base64url"),
+        }),
+      };
+    };
+    assert.deepEqual(await discoverDesktopUpstream({ ...options, fetchImpl }), {
+      origin: "http://127.0.0.1:3773",
+      token: hostToken,
+      scope: `desktop:${resolve(directory)}`,
+    });
+    assert.deepEqual(challenges, ["http://127.0.0.1:3773/api/mcp/external/runtime-challenge"]);
+
+    // A runtime file readable by the group (another account on the VPS) is refused.
+    chmodSync(runtimePath, 0o640);
+    await assert.rejects(
+      discoverDesktopUpstream({ ...options, fetchImpl }),
+      /private to the current user/,
+    );
+    chmodSync(runtimePath, 0o600);
+    chmodSync(join(directory, "userdata"), 0o750);
+    await assert.rejects(
+      discoverDesktopUpstream({ ...options, fetchImpl }),
+      /private to the current user/,
+    );
+    chmodSync(join(directory, "userdata"), 0o700);
+
+    // A wrong instance answering on the advertised port never gets the credential.
+    await assert.rejects(
+      discoverDesktopUpstream({
+        ...options,
+        fetchImpl: async () => ({ ok: true, json: async () => ({ proof: "x".repeat(43) }) }),
+      }),
+      /Cannot verify the running Synara instance/,
+    );
+  },
+);
 
 test("legacy process discovery runs only behind its compatibility flag and is logged", async (t) => {
   const directory = createPrivateFixtureDirectory("synara-mobile-legacy-");
