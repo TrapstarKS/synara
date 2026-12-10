@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [1.0.57] — 2026-12-10
+
+- **Devices in the rail**: a Devices item (after Inbox, also in Cmd-K) opens the page with every paired computer and its threads; before, it was only under Help › Remote computers. A computer paired before the bridge existed shows "Pair again to see this computer's chats here" with a Pair again button.
+- **Newly paired computers show their threads**: an online peer without a recorded identity gets one short first contact through the bridge, so its threads appear instead of waiting forever.
+- **Bots across computers**: the Devices page lists the agentes.chat bots, the computer each works on, and moves a bot's work to another computer (desktop, signed in to the workspace).
+- **Legacy phone companion retired**: when an old `com.synara.vps.companion` LaunchAgent or a checkout-installed "Synara Mobile Remote" task holds the companion port, the app disables it (the plist is renamed, never deleted) and starts its own bridge-capable companion. Peers report whether they hold a bridge credential, renewal works over the tailnet even with a VPS hub, and a peer's close code reaches the caller.
+- **Subagent rows show the model again**: a subagent that inherits its parent's model shows "model · effort" instead of only the effort.
+- **Windows updates**: Windows builds embed the update signing key again, and Windows is back on the update feed with this release.
+
 ## [1.0.56] — 2026-12-10
 
 - **Update button with paired computers**: on a Mac paired with other computers, the rail's update button installs the downloaded update again. The local window now has owner authority for the update inventory, and when the fleet plan has nothing else to update the dialog closes and runs the local install. While it is still checking, the dialog reads "Checking more…" instead of "Nothing to update".
