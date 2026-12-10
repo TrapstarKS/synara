@@ -61,6 +61,7 @@ import {
   RELEASE_PATCHES_PATH,
   RELEASE_WORKSPACE_MANIFEST_PATHS,
 } from "./lib/release-workspace-manifests.ts";
+import { parsePatchAddedLines, patchedPackageName } from "./lib/patched-dependencies.ts";
 import { resolveCatalogDependencies } from "./lib/resolve-catalog.ts";
 import { settleConcurrently } from "./lib/settle-concurrently.ts";
 
@@ -745,35 +746,6 @@ const verifyStagedNodePty = Effect.fn("verifyStagedNodePty")(function* (
   );
 });
 
-interface PatchFileExpectation {
-  readonly file: string;
-  readonly addedLines: ReadonlyArray<string>;
-}
-
-function parsePatchAddedLines(patchContents: string): PatchFileExpectation[] {
-  const expectations: Array<{ file: string; addedLines: string[] }> = [];
-  let current: { file: string; addedLines: string[] } | null = null;
-  for (const line of patchContents.split("\n")) {
-    if (line.startsWith("+++ ")) {
-      const target = line.slice(4).trim();
-      if (target === "/dev/null") {
-        current = null;
-        continue;
-      }
-      current = { file: target.startsWith("b/") ? target.slice(2) : target, addedLines: [] };
-      expectations.push(current);
-      continue;
-    }
-    if (current && line.startsWith("+")) {
-      const added = line.slice(1).trim();
-      if (added.length > 0) {
-        current.addedLines.push(added);
-      }
-    }
-  }
-  return expectations.filter((expectation) => expectation.addedLines.length > 0);
-}
-
 // Package managers can silently skip tracked patches when the staged install
 // diverges from the repo setup (that shipped broken Windows provider updates
 // in v0.5.2–v0.5.5), so fail the build unless every patched line is present.
@@ -799,7 +771,7 @@ export const verifyStagedPatchedDependencies = Effect.fn("verifyStagedPatchedDep
     for (const [dependency, patchRelativePath] of Object.entries(
       rootPackageJson.patchedDependencies ?? {},
     )) {
-      const packageName = dependency.slice(0, dependency.indexOf("@", 1));
+      const packageName = patchedPackageName(dependency);
       const packageDirectories = runtimePackages
         ? (runtimePackages.get(packageName) ?? [])
         : [path.join(stageAppDir, "node_modules", packageName)];

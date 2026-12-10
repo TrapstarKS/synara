@@ -189,6 +189,41 @@ qualification. Follow the [VPS operator guide](../extensions/mobile-remote/VPS.m
 for enrollment and real-device acceptance, and the normal release checks below
 before publishing.
 
+### Linux host bundle
+
+A headless Synara host (a VPS that runs the server and companion 24/7) installs from
+one archive per CPU instead of a system Node or npm:
+`synara-host-<version>-linux-<x64|arm64>.tar.gz`. It contains the official Node
+**24.13.1** glibc build (pinned by SHA-256 in `scripts/lib/linux-host-bundle.ts`;
+keep it equal to `.mise.toml`), `@synara/cli` from the packed server tarball with a
+frozen `bun.lock` install for that CPU (tracked patches checked), the companion's
+tracked runtime files with `npm ci --omit=dev`, the launchers
+`bin/synara-host-server`, `bin/synara-host-companion` and
+`bin/synara-host-companion-cli`, and `synara-host-manifest.json`, which records each file's
+SHA-256 and executable bit. The packager drops `.bin` links, musl-only packages and
+prebuilds for other platforms, and refuses symlinks, Mach-O/PE files and ELF files
+for another CPU. Musl hosts (Alpine) are not supported.
+
+```sh
+node apps/server/scripts/cli.ts pack --out release-server --app-version X.Y.Z
+node scripts/build-linux-host-bundle.ts --arch x64 \
+  --server-tarball release-server/synara-server-X.Y.Z.tar.gz --out release-host
+```
+
+node-pty ships no Linux prebuilds, so a publishable bundle must be built on Linux with
+the target CPU and the node-gyp toolchain (`python3`, `make`, `g++`). On another host,
+`--proof` writes a `-proof` archive without the pty binding (`"pty": "unbuilt"`), which
+is only for local checks. Each archive gets a `<archive>.sha256` in `sha256sum -c`
+format. After extraction, `node/bin/node bin/verify-bundle.ts` checks the tree against
+the manifest.
+
+Publishing is a release action that needs the owner's authorization:
+`scripts/publish-gitlab-host-bundle.sh release-host` uploads to the GitLab generic
+package `synara-host/<version>/` (archives first, then digests). Before it reads the
+glab token, it refuses proof bundles, an unbuilt pty, mixed versions and archives that
+do not match their digest. The host bundle is not part of the desktop updater feed.
+The release workflow does not build it yet.
+
 ### Verification record: September 19, 2026
 
 The [previous build-only run](https://github.com/TrapstarKS/synara/actions/runs/35435489024)
