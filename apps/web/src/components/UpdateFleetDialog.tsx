@@ -121,7 +121,9 @@ export function UpdateFleetDialog(props: UpdateFleetDialogProps) {
       t("workspace:updateFleet_subtitleProviders", { count: plan.providerUpdateCount }),
     );
   }
-  if (checkingMore) subtitle.push(t("workspace:updateFleet_checkingMore"));
+  // Before any row arrives the title says it is still checking, never a premature "Nothing to update".
+  const checkingTitle = checkingMore && fullPlan.rows.length === 0;
+  if (checkingMore && !checkingTitle) subtitle.push(t("workspace:updateFleet_checkingMore"));
 
   const skipReason = (reason: FleetSkipReason): string => {
     switch (reason) {
@@ -156,9 +158,11 @@ export function UpdateFleetDialog(props: UpdateFleetDialogProps) {
       <DialogPopup className="max-w-2xl">
         <DialogHeader>
           <DialogTitle>
-            {count === 0
-              ? t("workspace:updateFleet_titleNone")
-              : t("workspace:updateFleet_title", { count })}
+            {checkingTitle
+              ? t("workspace:updateFleet_checkingMore")
+              : count === 0
+                ? t("workspace:updateFleet_titleNone")
+                : t("workspace:updateFleet_title", { count })}
           </DialogTitle>
           {subtitle.length > 0 ? (
             <DialogDescription data-testid="update-fleet-subtitle">

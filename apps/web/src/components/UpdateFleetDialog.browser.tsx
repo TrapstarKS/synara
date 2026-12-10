@@ -185,6 +185,16 @@ describe("UpdateFleetDialog", () => {
     }
   });
 
+  it("says it is still checking, not nothing to update, before any row arrives", async () => {
+    const { screen } = await renderDialog(plan([]), true);
+    try {
+      await expect.element(page.getByRole("dialog", { name: "Checking more…" })).toBeVisible();
+      await expect.element(page.getByTestId("update-fleet-subtitle")).not.toBeInTheDocument();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it("disables Update when every machine is skipped and Cancel closes", async () => {
     const { screen, onOpenChange } = await renderDialog(
       plan([], [{ machine: machine("old", "Old laptop", null, "offline"), reason: "offline" }]),

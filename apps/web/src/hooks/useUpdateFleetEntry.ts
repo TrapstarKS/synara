@@ -47,13 +47,17 @@ export interface UpdateFleetEntry {
 /**
  * `installLocal` is the Sidebar's direct install (FEAT-13 path); the fleet runs it last through
  * UPD-21. `sourceDeps` is injectable for tests; the default reads this window's registry.
+ * `installLocalOnly` is set while this app's own update is downloaded. When the finished plan
+ * then has nothing to update (for example this app's inventory could not be read), the dialog
+ * closes and it runs, the same install as the rail without peers, instead of "Nothing to update".
  */
 export function useUpdateFleetEntry(input: {
   readonly localLabel: string;
   readonly installLocal: () => void;
+  readonly installLocalOnly?: (() => void) | undefined;
   readonly sourceDeps?: (localLabel: string) => FleetSourceDeps;
 }): UpdateFleetEntry {
-  const { localLabel, installLocal } = input;
+  const { localLabel, installLocal, installLocalOnly } = input;
   const sourceDeps = input.sourceDeps ?? defaultFleetSourceDeps;
   const [open, setOpen] = useState(false);
   const [plan, setPlan] = useState<FleetPlan>(EMPTY_PLAN);
@@ -63,9 +67,11 @@ export function useUpdateFleetEntry(input: {
   const runRef = useRef<AbortController | null>(null);
   const snapshotRef = useRef<FleetSourcesSnapshot | null>(null);
   const installLocalRef = useRef(installLocal);
+  const installLocalOnlyRef = useRef(installLocalOnly);
   useEffect(() => {
     installLocalRef.current = installLocal;
-  }, [installLocal]);
+    installLocalOnlyRef.current = installLocalOnly;
+  }, [installLocal, installLocalOnly]);
 
   const stopCollecting = useCallback(() => {
     collectRef.current?.abort();
@@ -98,7 +104,16 @@ export function useUpdateFleetEntry(input: {
     void collectFleetSources(sourceDeps(localLabel), {
       signal: controller.signal,
       onUpdate: apply,
-    }).then(apply);
+    }).then((snapshot) => {
+      apply(snapshot);
+      const installOnly = installLocalOnlyRef.current;
+      if (controller.signal.aborted || runRef.current || !installOnly) return;
+      if (planOf(snapshot).rows.length > 0) return;
+      // Nothing in the fleet is updatable but this app's own update is ready: install it here.
+      collectRef.current = null;
+      setOpen(false);
+      installOnly();
+    });
   }, [localLabel, sourceDeps, stopCollecting]);
 
   const onOpenChange = useCallback(

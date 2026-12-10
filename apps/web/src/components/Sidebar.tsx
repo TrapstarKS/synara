@@ -8209,10 +8209,20 @@ export default function Sidebar() {
     requestInstall: requestDesktopUpdateInstall,
   } = desktopUpdateInstallWhenIdle;
   const { restartNow: restartDesktopUpdateNow } = desktopUpdateInstallWhenIdle;
+  // The rail's own install: held latch while the server answers; busy work waits until idle.
+  const installDesktopUpdateFromRail = useCallback(() => {
+    setInstallingDesktopUpdate(true);
+    void requestDesktopUpdateInstall().then((waiting) => {
+      if (waiting) setInstallingDesktopUpdate(false);
+    });
+  }, [requestDesktopUpdateInstall]);
   // UPD-28: with peers or provider updates the rail opens the fleet dialog instead.
   const updateFleetEntry = useUpdateFleetEntry({
     localLabel: localHostName ?? APP_BASE_NAME,
     installLocal: installDesktopUpdateNow,
+    // A downloaded local update still installs when the fleet has nothing else to update.
+    installLocalOnly:
+      desktopUpdateButtonAction === "install" ? installDesktopUpdateFromRail : undefined,
   });
   const { openDialog: openUpdateFleetDialog, running: updateFleetRunning } = updateFleetEntry;
   const updateFleetPeerCount = useEnvironmentRegistry((state) => state.peers.length);
@@ -8356,19 +8366,13 @@ export default function Sidebar() {
       return;
     }
 
-    if (desktopUpdateButtonAction === "install") {
-      // Hold the latch while the server answers; busy work defers the restart until idle.
-      setInstallingDesktopUpdate(true);
-      void requestDesktopUpdateInstall().then((waiting) => {
-        if (waiting) setInstallingDesktopUpdate(false);
-      });
-    }
+    if (desktopUpdateButtonAction === "install") installDesktopUpdateFromRail();
   }, [
     desktopUpdateButtonAction,
     desktopUpdateButtonDisabled,
     desktopUpdateState,
+    installDesktopUpdateFromRail,
     openUpdateFleetDialog,
-    requestDesktopUpdateInstall,
     setDesktopUpdateState,
     surfaceDesktopUpdateError,
     t,

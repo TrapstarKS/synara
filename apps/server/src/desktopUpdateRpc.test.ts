@@ -16,6 +16,7 @@ import {
   desktopUpdateAuthorityForSession,
   hasDesktopUpdateThreadWork,
   hasDesktopUpdateProviderWork,
+  localConnectionDesktopUpdateAuthority,
   MAINTENANCE_NO_DESKTOP_APP_REASON,
   makeDesktopUpdateRpcHandlers,
   readDesktopUpdateActiveWork,
@@ -422,6 +423,35 @@ describe("desktop updater RPC authorization", () => {
     );
     expect(status.busy).toBe(true);
     expect(status).not.toHaveProperty("activeThreadCount");
+  });
+
+  it("lets the desktop window's own loopback connection read its inventory", async () => {
+    // The desktop window connects over loopback with its private token and no session ticket.
+    // Without an authority this read failed, so the fleet dialog listed this Mac as
+    // "Can't update from here" and the downloaded update never installed.
+    const handlers = makeDesktopUpdateRpcHandlers(
+      Effect.succeed({ busy: false, activeThreadCount: 0 }),
+    );
+    const localSession = (role: "owner" | "peer", authority: string | undefined) => ({
+      role,
+      attachmentPrincipal: { ownerKind: "session" as const, ownerId: "local" },
+      desktopUpdateAuthority: authority,
+    });
+    await expect(
+      Effect.runPromise(
+        provideWsConnectionSession(handlers.inventory, localSession("owner", undefined)),
+      ),
+    ).rejects.toThrow("Desktop updates require");
+    const inventory = await Effect.runPromise(
+      provideWsConnectionSession(
+        handlers.inventory,
+        localSession("owner", localConnectionDesktopUpdateAuthority("owner")),
+      ),
+    );
+    expect(inventory).toMatchObject({ updateCapability: "manual", activeThreadCount: 0 });
+    // A local peer connection still needs admission's live maintenance grant.
+    expect(localConnectionDesktopUpdateAuthority("peer")).toBeUndefined();
+    expect(localConnectionDesktopUpdateAuthority("client")).toBeUndefined();
   });
 
   it("inventory without bridge", async () => {

@@ -505,13 +505,21 @@ describe("desktop update rail control", () => {
       lastSeenAt: null,
     };
 
-    function sourceDeps(peers: readonly PeerEnvironment[]) {
+    function sourceDeps(peers: readonly PeerEnvironment[], localRefuses = false) {
       const request = (async (method: string) =>
         method === WS_METHODS.serverGetMaintenanceInventory
           ? inventory()
           : undefined) as FleetSourceDeps["local"]["api"]["request"];
+      // This app's server refusing the read, as it did for the desktop window's own connection.
+      const refused = (async (method: string) => {
+        if (method === WS_METHODS.serverGetMaintenanceInventory) {
+          throw new Error("Desktop updates require an authenticated owner.");
+        }
+        return undefined;
+      }) as FleetSourceDeps["local"]["api"]["request"];
+      const local = localRefuses ? refused : request;
       return (localLabel: string): FleetSourceDeps => ({
-        local: { id: "env-local", label: localLabel, api: { request } },
+        local: { id: "env-local", label: localLabel, api: { request: local } },
         peers,
         peerApi: () => ({ request }),
       });
@@ -521,15 +529,18 @@ describe("desktop update rail control", () => {
       peers,
       providerUpdateCount,
       installNow,
+      localRefuses = false,
     }: {
       peers: readonly PeerEnvironment[];
       providerUpdateCount: number;
       installNow: () => void;
+      localRefuses?: boolean;
     }) {
-      const [deps] = useState(() => sourceDeps(peers));
+      const [deps] = useState(() => sourceDeps(peers, localRefuses));
       const fleet = useUpdateFleetEntry({
         localLabel: "MacBook",
         installLocal: installNow,
+        installLocalOnly: installNow,
         sourceDeps: deps,
       });
       return (
@@ -601,6 +612,20 @@ describe("desktop update rail control", () => {
           .element(table.getByRole("rowheader", { name: /MacBook/ }))
           .toHaveTextContent("This computer");
         expect(installNow).not.toHaveBeenCalled();
+      } finally {
+        await screen.unmount();
+      }
+    });
+
+    it("installs the downloaded local update when the fleet has nothing to update", async () => {
+      const installNow = vi.fn();
+      const screen = await render(
+        <Fixture peers={[peer]} providerUpdateCount={0} installNow={installNow} localRefuses />,
+      );
+      try {
+        await clickInstall();
+        await vi.waitFor(() => expect(installNow).toHaveBeenCalledOnce());
+        await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
       } finally {
         await screen.unmount();
       }

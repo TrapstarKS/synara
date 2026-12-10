@@ -146,6 +146,19 @@ export function desktopUpdateAuthorityForSession(
   return role === "owner" ? `owner:${sessionId}` : approvedRemoteSessions.get(sessionId);
 }
 
+/**
+ * The desktop window's own loopback connection carries no session ticket, yet it is the owner:
+ * it gets the owner authority so this app can read its own maintenance inventory (UPD-28).
+ * A local `peer` connection gets its authority only from admission's live grant check.
+ */
+export function localConnectionDesktopUpdateAuthority(
+  role: "owner" | "client" | "peer",
+): string | undefined {
+  return role === "owner"
+    ? desktopUpdateAuthorityForSession(`local:${randomUUID()}`, "owner")
+    : undefined;
+}
+
 export function isMaintenanceAuthority(authority: string | undefined): boolean {
   return authority?.startsWith(MAINTENANCE_AUTHORITY_PREFIX) === true;
 }

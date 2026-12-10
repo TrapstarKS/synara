@@ -12,6 +12,7 @@ import { AgentGateway } from "./agentGateway/Services/AgentGateway";
 import {
   desktopUpdateAuthorityForSession,
   hasDesktopUpdateProviderWork,
+  localConnectionDesktopUpdateAuthority,
   makeDesktopUpdateRpcHandlers,
   readDesktopUpdateActiveWork,
 } from "./desktopUpdateRpc";
@@ -5141,6 +5142,7 @@ export function makeWebsocketRpcRouteLayer<R>(
             return yield* runWithConnectionSession(request, {
               role,
               attachmentPrincipal: LOCAL_LOOPBACK_ATTACHMENT_PRINCIPAL,
+              desktopUpdateAuthority: localConnectionDesktopUpdateAuthority(role),
               ...peerRouteSession(role, request.headers[WS_PEER_ROUTE_HEADER]),
               ...peerActorSession(role, request.headers[WS_PEER_ACTOR_HEADER]),
             });
