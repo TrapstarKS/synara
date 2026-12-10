@@ -195,7 +195,7 @@ interface ActivityRowChildThreads {
   onToggle: () => void;
 }
 
-interface ExternalActivityRow {
+export interface ExternalActivityRow {
   hostName: string;
   /** Separates computers that share a name; paired peers use their environment id. */
   computerKey?: string;

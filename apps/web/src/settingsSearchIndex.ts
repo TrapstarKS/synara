@@ -6,6 +6,7 @@
 
 import { inboxChatOpens } from "~/chatRecaps/chatRecapsStore";
 import { isElectron } from "~/env";
+import { readExecutionContext } from "~/lib/hosts/executionContext";
 import { rankProviderDiscoveryItems } from "~/lib/providerDiscovery";
 import { providerAccountQualifiedLabel } from "~/lib/providerInstancePresentation";
 import { getNavigatorPlatform, isLinuxPlatform, isWindowsPlatform } from "~/lib/utils";
@@ -437,6 +438,17 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
       "Computers you can control from this one. host server laptop connect open remote relay back to this computer disconnect forget pairing code share workspace discoverable",
     ],
     target: null,
+  },
+  {
+    id: "connections:companion-computers",
+    section: "connections",
+    title: "settings:devicesComputersSection",
+    keywords: [
+      "Your other computers paired through the companion. pairing code link pending requests accept decline rename remove pair again agents may work here hub fallback bots",
+    ],
+    target: null,
+    // The panel lists them where the build has no built-in remote access.
+    applies: () => readExecutionContext()?.controller.capabilities?.remoteConnections !== true,
   },
   {
     id: "connections:ssh",

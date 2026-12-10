@@ -58,15 +58,23 @@ export function PeerStatusText({ peer }: { peer: PeerStatusInput }) {
 
 /**
  * Shown when the companion cannot relay a computer's chats (`bridgeReady === false`): it has
- * to be paired again. The action leads to the page's pairing-code field.
+ * to be paired again. The action asks the computer to renew its pairing, and leads to the
+ * pairing-code field only when that is not possible.
  */
-export function PeerBridgeHint({ onPairAgain }: { onPairAgain?: (() => void) | undefined }) {
+export function PeerBridgeHint({
+  onPairAgain,
+  pending = false,
+}: {
+  onPairAgain?: (() => void) | undefined;
+  /** While the renewal request is on its way. */
+  pending?: boolean;
+}) {
   const { t } = useTranslation();
   return (
     <span className="flex flex-wrap items-center gap-x-2 gap-y-1" data-slot="peer-bridge-hint">
       <span>{t("settings:devicesBridgeNotReady")}</span>
       {onPairAgain ? (
-        <Button size="xs" variant="outline" onClick={onPairAgain}>
+        <Button size="xs" variant="outline" disabled={pending} onClick={onPairAgain}>
           {t("settings:devicesBridgeNotReadyAction")}
         </Button>
       ) : null}
@@ -94,7 +102,7 @@ export function DevicesComputerHeader({
   renaming?: boolean;
   /** The page's rename handler (it opens the rename dialog, DEV-67). */
   onRename?: () => void;
-  /** Leads to the page's pairing-code field, for a computer that must be paired again. */
+  /** Asks a computer that must be paired again to renew (else the pairing-code field). */
   onPairAgain?: () => void;
 }) {
   const { t } = useTranslation();

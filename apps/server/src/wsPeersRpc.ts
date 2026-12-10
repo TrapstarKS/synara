@@ -26,6 +26,8 @@ import {
   type PeersMaintenanceListResult,
   type PeersRemoveInput,
   type PeersRenameInput,
+  type PeersRenewInput,
+  type PeersRenewResult,
   type PeersSetMaintenanceGrantInput,
   type PeersSetAgentsAllowedInput,
   type PeersSetHubBridgeInput,
@@ -501,5 +503,17 @@ export function makePeersRpcHandlers({
           }),
         );
       }, "Failed to change the hub fallback"),
+    // "Pair again" for an expired computer or one without a bridge credential: the companion
+    // asks it over the tailnet and that computer's owner accepts the request there. A 409 means
+    // it cannot be reached that way, so the owner pairs it with a new code instead.
+    [WS_METHODS.peersRenew]: (input: PeersRenewInput) =>
+      ownerPeersRpc(async (): Promise<PeersRenewResult> => {
+        const response = await admin.request("POST", "/peers/renew", { id: input.peerId });
+        if (response.status === 202 || response.status === 200) return { result: "requested" };
+        if (response.status === 409) return { result: "needs-code" };
+        // Anything else throws with the companion's own reason (404: no longer paired).
+        expectOk(response);
+        throw new Error("The mobile companion refused the command.");
+      }, "Failed to ask the computer to pair again"),
   };
 }

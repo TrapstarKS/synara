@@ -4815,30 +4815,6 @@ describe("ChatView transcript geometry (full app)", () => {
     }
   });
 
-  it("opens the Devices page from its rail item and marks it current", async () => {
-    const mounted = await mountChatView({
-      viewport: DEFAULT_VIEWPORT,
-      snapshot: createSnapshotForTargetUser({
-        targetMessageId: MessageId.makeUnsafe("rail-devices"),
-        targetText: "Rail devices",
-      }),
-    });
-    try {
-      const devices = page
-        .getByRole("navigation", { name: "Primary" })
-        .getByRole("button", { name: "Devices", exact: true });
-      await devices.click();
-      await vi.waitFor(() => {
-        expect(mounted.router.state.location.pathname).toBe("/devices");
-      });
-      await expect.element(page.getByRole("heading", { name: "Devices", level: 1 })).toBeVisible();
-      await expect.element(devices).toHaveAttribute("aria-current", "page");
-    } finally {
-      await mounted.cleanup();
-      useRailShellStore.getState().selectPanelItem("home");
-    }
-  });
-
   it("preserves the hidden board slot when Tasks replaces Kanban in the rail", async () => {
     localStorage.setItem("synara:app-settings:v1", JSON.stringify({ hiddenRailItems: ["kanban"] }));
     const mounted = await mountChatView({
@@ -4957,6 +4933,56 @@ describe("ChatView transcript geometry (full app)", () => {
       await expect
         .element(page.getByRole("menuitemradio", { name: "Project" }))
         .toHaveAttribute("aria-checked", "true");
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("swaps the project list for All devices from the header, never with Activity, and keeps it", async () => {
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot: withActiveHomeChatThread(
+        createSnapshotForTargetUser({
+          targetMessageId: "msg-user-all-devices" as MessageId,
+          targetText: "all devices toggle",
+        }),
+      ),
+    });
+
+    try {
+      // Devices is a sidebar view now, not a rail item.
+      expect(
+        page
+          .getByRole("navigation", { name: "Primary" })
+          .getByRole("button", { name: "Devices", exact: true })
+          .elements(),
+      ).toHaveLength(0);
+
+      await page.getByRole("button", { name: "Show threads from all devices" }).click();
+      await expect.element(page.getByTestId("sidebar-all-devices-view")).toBeVisible();
+      await expect
+        .element(page.getByRole("button", { name: "Back to projects" }))
+        .toHaveAttribute("aria-pressed", "true");
+      await vi.waitFor(() =>
+        expect(JSON.parse(localStorage.getItem("synara:sidebar-ui:v1") ?? "{}")).toMatchObject({
+          activityViewEnabled: false,
+          allDevicesViewEnabled: true,
+        }),
+      );
+
+      // Activity replaces All devices; the two never share the sidebar.
+      await page.getByRole("button", { name: "Switch to activity view" }).click();
+      await expect.element(page.getByTestId("sidebar-all-devices-view")).not.toBeInTheDocument();
+      await expect
+        .element(page.getByRole("button", { name: "Show threads from all devices" }))
+        .toHaveAttribute("aria-pressed", "false");
+
+      await page.getByRole("button", { name: "Show threads from all devices" }).click();
+      await page.getByRole("button", { name: "Back to projects" }).click();
+      await expect.element(page.getByTestId("sidebar-all-devices-view")).not.toBeInTheDocument();
+      await expect
+        .element(page.getByRole("button", { name: "Switch to activity view" }))
+        .toHaveAttribute("aria-pressed", "false");
     } finally {
       await mounted.cleanup();
     }

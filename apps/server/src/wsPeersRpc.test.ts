@@ -149,6 +149,14 @@ async function startFakeAdmin() {
         peer.agentsAllowed = body.allowed;
         return reply(200, { id: body.id, agentsAllowed: body.allowed });
       }
+      // Like the companion: a tailnet computer is asked again (202), one it cannot reach
+      // that way needs a new owner code (409), and an unknown id is refused (404).
+      if (req.method === "POST" && req.url === "/peers/renew") {
+        if (body.id === "peer-1") return reply(202, { pending: true });
+        if (body.id === "off-tailnet")
+          return reply(409, { error: "Pair this computer again with an owner code." });
+        return reply(404, { error: "Unknown computer" });
+      }
       if (req.method === "POST" && req.url === "/peers/hub-bridge")
         return body.enabled
           ? reply(409, { error: "This computer has no configured hub" })
@@ -359,6 +367,27 @@ describe("peers RPCs over the companion admin socket", () => {
     expect(refused.message).toBe("This computer has no configured hub");
   });
 
+  it("asks a computer to pair again, or says it needs a new code", async () => {
+    await startFakeAdmin();
+    const renew = handlers()[WS_METHODS.peersRenew];
+    expect(await run(renew({ peerId: "peer-1" }))).toEqual({ result: "requested" });
+    expect(await run(renew({ peerId: "off-tailnet" }))).toEqual({ result: "needs-code" });
+    const unknown = await run(renew({ peerId: "gone" }).pipe(Effect.flip));
+    expect(unknown.message).toBe("Unknown computer");
+    expect(requests.map(({ url, body }) => ({ url, body }))).toEqual([
+      { url: "/peers/renew", body: { id: "peer-1" } },
+      { url: "/peers/renew", body: { id: "off-tailnet" } },
+      { url: "/peers/renew", body: { id: "gone" } },
+    ]);
+  });
+
+  it("fails renewing with a coded error when the companion is absent", async () => {
+    const error = await run(
+      handlers()[WS_METHODS.peersRenew]({ peerId: "peer-1" }).pipe(Effect.flip),
+    );
+    expect(error.code).toBe("companion-unavailable");
+  });
+
   it("fails add and remove with a coded error when the companion is absent", async () => {
     const error = await run(
       handlers()[WS_METHODS.peersRemove]({ peerId: "peer-1" }).pipe(Effect.flip),
@@ -431,6 +460,7 @@ describe("peers RPCs over the companion admin socket", () => {
       all[WS_METHODS.peersSetMaintenanceGrant]({ sessionId: "bridge-1", granted: true }),
       all[WS_METHODS.peersSetAgentsAllowed]({ peerId: "peer-1", allowed: true }),
       all[WS_METHODS.peersSetHubBridge]({ peerId: "peer-1", enabled: true }),
+      all[WS_METHODS.peersRenew]({ peerId: "peer-1" }),
     ]) {
       const error = await run(
         Effect.flip(effect as Effect.Effect<unknown, { message: string }>),

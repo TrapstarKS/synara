@@ -342,6 +342,7 @@ import {
   SidebarActivityView,
   SidebarSnoozedThreadsSection,
 } from "./SidebarActivityView";
+import { SidebarAllDevicesButton, SidebarAllDevicesView } from "./SidebarAllDevicesView";
 import { DesktopUpdateRailButton } from "./DesktopUpdateRailButton";
 import { SidebarIconButton, sidebarIconButtonSlotClass } from "./SidebarIconButton";
 import {
@@ -1647,8 +1648,6 @@ export default function Sidebar() {
     workspaceSurfacePath === "/canvas" || workspaceSurfacePath.startsWith("/canvas/");
   const isOnInbox = workspaceSurfacePath.startsWith("/inbox");
   const isOnMates = workspaceSurfacePath.startsWith("/mates");
-  const isOnDevices =
-    workspaceSurfacePath === "/devices" || workspaceSurfacePath.startsWith("/devices/");
   // SynMate's rail badge: mates waiting on the user.
   const matesNeedsYou = useMatesStore((store) => matesNeedsYouCount(store.data));
   // Cmd-K finds mates by name and starts a new one.
@@ -2002,6 +2001,11 @@ export default function Sidebar() {
   const [activityViewEnabled, setActivityViewEnabled] = useState(
     () => readSidebarUiState().activityViewEnabled,
   );
+  const [allDevicesViewEnabled, setAllDevicesViewEnabled] = useState(
+    () => readSidebarUiState().allDevicesViewEnabled,
+  );
+  // Activity and All devices each replace the project list, so at most one is on.
+  const projectListFeedViewEnabled = activityViewEnabled || allDevicesViewEnabled;
   // Lives here, not in SidebarActivityView, so it survives the view unmounting
   // (opening Settings swaps the sidebar surface) and reloads.
   const [activityScope, setActivityScope] = useState<ActivityScopeSelection>(
@@ -2039,6 +2043,7 @@ export default function Sidebar() {
         setDismissedThreadStatusKeyByThreadId(state.dismissedThreadStatusKeyByThreadId);
         setLastThreadRoute(state.lastThreadRoute);
         setActivityViewEnabled(state.activityViewEnabled);
+        setAllDevicesViewEnabled(state.allDevicesViewEnabled);
         setActivityScope(state.activityScope);
         setActivityGroupMode(state.activityGroupMode);
       }),
@@ -2049,6 +2054,14 @@ export default function Sidebar() {
   const setActivityViewEnabledSmoothly = useCallback((enabled: boolean) => {
     startTransition(() => {
       setActivityViewEnabled(enabled);
+      // Either way All devices is off: Activity replaces it, and off returns to the projects.
+      setAllDevicesViewEnabled(false);
+    });
+  }, []);
+  const setAllDevicesViewEnabledSmoothly = useCallback((enabled: boolean) => {
+    startTransition(() => {
+      setAllDevicesViewEnabled(enabled);
+      if (enabled) setActivityViewEnabled(false);
     });
   }, []);
   const [optimisticActiveThreadId, setOptimisticActiveThreadId] = useState<ThreadId | null>(null);
@@ -4574,6 +4587,7 @@ export default function Sidebar() {
         dismissedThreadStatusKeyByThreadId,
         lastThreadRoute: nextLastThreadRoute,
         activityViewEnabled,
+        allDevicesViewEnabled,
         activityScope,
         activityGroupMode,
       });
@@ -4582,6 +4596,7 @@ export default function Sidebar() {
       activityScope,
       activityGroupMode,
       activityViewEnabled,
+      allDevicesViewEnabled,
       chatSectionExpanded,
       chatThreadListExtraPages,
       dismissedThreadStatusKeyByThreadId,
@@ -6088,6 +6103,7 @@ export default function Sidebar() {
       dismissedThreadStatusKeyByThreadId,
       lastThreadRoute,
       activityViewEnabled,
+      allDevicesViewEnabled,
       activityScope,
       activityGroupMode,
     });
@@ -6095,6 +6111,7 @@ export default function Sidebar() {
     activityScope,
     activityGroupMode,
     activityViewEnabled,
+    allDevicesViewEnabled,
     chatSectionExpanded,
     chatThreadListExtraPages,
     dismissedThreadStatusKeyByThreadId,
@@ -6159,7 +6176,7 @@ export default function Sidebar() {
   // SynMate owns the panel on its page: the mate list replaces the threads.
   const showRailMatesPanel = isOnMates;
   const showRailSpacesPanel =
-    railPanelView === "spaces" && !isOnGroups && !isOnSettings && !activityViewEnabled;
+    railPanelView === "spaces" && !isOnGroups && !isOnSettings && !projectListFeedViewEnabled;
   const workspaceProjectThreadData = useMemo(
     () =>
       new Map(
@@ -6214,7 +6231,7 @@ export default function Sidebar() {
       );
     };
     if (isOnSettings || showRailAutomationsPanel || showRailMatesPanel) return rows;
-    if (activityViewEnabled && !isOnGroups) {
+    if (projectListFeedViewEnabled && !isOnGroups) {
       const localActivityThreadIds = new Set(
         activityNonGroupSidebarThreads.map((thread) => thread.id),
       );
@@ -6287,7 +6304,7 @@ export default function Sidebar() {
     isOnSettings,
     showRailAutomationsPanel,
     showRailMatesPanel,
-    activityViewEnabled,
+    projectListFeedViewEnabled,
     isOnGroups,
     activityVisibleThreadIds,
     activityNonGroupSidebarThreads,
@@ -6345,11 +6362,11 @@ export default function Sidebar() {
   const visibleSidebarThreadIdSet = useMemo(
     () =>
       new Set(
-        activityViewEnabled && !isOnGroups
+        projectListFeedViewEnabled && !isOnGroups
           ? visibleSidebarThreadIds
           : [...visibleSidebarThreadIds, ...visibleChatThreadIds],
       ),
-    [activityViewEnabled, isOnGroups, visibleChatThreadIds, visibleSidebarThreadIds],
+    [projectListFeedViewEnabled, isOnGroups, visibleChatThreadIds, visibleSidebarThreadIds],
   );
   const visibleSidebarThreads = useMemo(
     () => sidebarThreads.filter((thread) => visibleSidebarThreadIdSet.has(thread.id)),
@@ -8447,7 +8464,6 @@ export default function Sidebar() {
     !isOnBots &&
     !isOnInbox &&
     !isOnMates &&
-    !isOnDevices &&
     !isOnCanvas;
   const sidebarHelpMenuProps = {
     onOpenShortcuts: () => void navigate({ to: "/settings", search: { section: "shortcuts" } }),
@@ -8524,18 +8540,6 @@ export default function Sidebar() {
         },
       };
     }
-    if (id === "devices") {
-      return {
-        ...base,
-        badge: null,
-        active: railActiveItem === "devices",
-        onSelect: () => {
-          selectRailRouteItem("devices");
-          void navigate({ to: "/devices" });
-          if (isMobile) setOpenMobile(false);
-        },
-      };
-    }
     if (id === "mates") {
       return {
         ...base,
@@ -8581,7 +8585,7 @@ export default function Sidebar() {
   });
   const railItems: AppRailItem[] = railVisibleItemIds.map(railItemFor);
   const searchPaletteNavigationActions: SidebarSearchAction[] = (
-    ["inbox", "mates", "devices", "kanban", "studio", "bots", "automations"] as const
+    ["inbox", "mates", "kanban", "studio", "bots", "automations"] as const
   )
     .filter((id) => isRailItemAvailable(id, railAvailability))
     .map((id) => {
@@ -8753,7 +8757,9 @@ export default function Sidebar() {
       ? "groups"
       : activityViewEnabled
         ? "activity"
-        : "threads";
+        : allDevicesViewEnabled
+          ? "allDevices"
+          : "threads";
   const relocateProjectDialogProject = relocateProjectDialogId
     ? (projectById.get(relocateProjectDialogId) ?? null)
     : null;
@@ -9021,6 +9027,12 @@ export default function Sidebar() {
                       }}
                     />
                     {!isOnGroups ? (
+                      <SidebarAllDevicesButton
+                        active={allDevicesViewEnabled}
+                        onClick={() => setAllDevicesViewEnabledSmoothly(!allDevicesViewEnabled)}
+                      />
+                    ) : null}
+                    {!isOnGroups ? (
                       <SidebarActivityBellButton
                         active={activityViewEnabled}
                         showUnreadDot={hasUnreadActivity}
@@ -9134,6 +9146,38 @@ export default function Sidebar() {
                         }
                         onCreateChat={handlePrimaryNewThread}
                         onAddProject={handleStartAddProject}
+                      />
+                    </SidebarGroup>
+                  ) : allDevicesViewEnabled ? (
+                    <SidebarGroup className="px-1.5 py-1.5">
+                      <SidebarAllDevicesView
+                        localHostName={localHostName}
+                        threads={activityThreads}
+                        projectById={activityProjectById}
+                        externalRows={externalActivityRows}
+                        activeThreadId={activityActiveThreadId}
+                        visualActiveThreadId={activityVisualActiveThreadId}
+                        pinnedThreadIdSet={activityPinnedThreadIdSet}
+                        settledOverrideByThreadId={activitySettledOverrideByThreadId}
+                        threadsHydrated={threadsHydrated}
+                        resolveThreadStatus={resolveThreadStatusForSidebar}
+                        prByThreadId={prByThreadId}
+                        threadJumpLabelByThreadId={activityThreadJumpLabelByThreadId}
+                        onOpenThread={activateThreadFromSidebarIntent}
+                        onOpenThreadPullRequest={openThreadPullRequest}
+                        onRenameThread={openRenameThreadDialog}
+                        onThreadRenamePointerUp={handleThreadRenamePointerUp}
+                        onThreadContextMenu={(threadId, position) => {
+                          void handleThreadContextMenu(threadId, position);
+                        }}
+                        onVisibleThreadIdsChange={handleWorkspaceActivityVisibleThreadIdsChange}
+                        renderThreadHoverCard={(thread, anchorId) =>
+                          renderThreadHoverCardPopup(
+                            thread,
+                            anchorId,
+                            activityActiveThreadId === thread.id,
+                          )
+                        }
                       />
                     </SidebarGroup>
                   ) : showRailSpacesPanel ? (
@@ -9274,7 +9318,7 @@ export default function Sidebar() {
             )}
             {!isOnSettings &&
             !isOnGroups &&
-            !activityViewEnabled &&
+            !projectListFeedViewEnabled &&
             !showRailSpacesPanel &&
             !showRailAutomationsPanel &&
             !showRailMatesPanel &&
@@ -9289,7 +9333,7 @@ export default function Sidebar() {
             ) : null}
             {!isOnSettings &&
             !isOnGroups &&
-            !activityViewEnabled &&
+            !projectListFeedViewEnabled &&
             !showRailSpacesPanel &&
             !showRailAutomationsPanel &&
             !showRailMatesPanel &&

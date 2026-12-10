@@ -22,6 +22,8 @@ export type SidebarUiState = {
   lastThreadRoute: LastThreadRoute | null;
   /** Swaps the Projects surface for the flat task-feed Activity view. */
   activityViewEnabled: boolean;
+  /** Swaps the Projects surface for every computer's threads; never on with Activity. */
+  allDevicesViewEnabled: boolean;
   /** Project (or merged chats) the Activity feed is scoped to; null shows every project. */
   activityScope: ActivityScopeSelection;
   /** Keeps Activity grouping across view remounts and reloads. */
@@ -35,6 +37,7 @@ const DEFAULT_SIDEBAR_UI_STATE: SidebarUiState = {
   dismissedThreadStatusKeyByThreadId: {},
   lastThreadRoute: null,
   activityViewEnabled: false,
+  allDevicesViewEnabled: false,
   activityScope: null,
   activityGroupMode: "time",
 };
@@ -114,6 +117,7 @@ export function readSidebarUiState(): SidebarUiState {
         environmentId?: unknown;
       } | null;
       activityViewEnabled?: boolean;
+      allDevicesViewEnabled?: boolean;
       activityScope?: unknown;
       activityGroupMode?: unknown;
     };
@@ -168,6 +172,9 @@ export function readSidebarUiState(): SidebarUiState {
       ),
       lastThreadRoute,
       activityViewEnabled: parsed.activityViewEnabled === true,
+      // The two views replace the same list; a stored pair keeps Activity.
+      allDevicesViewEnabled:
+        parsed.allDevicesViewEnabled === true && parsed.activityViewEnabled !== true,
       activityScope: sanitizeActivityScope(parsed.activityScope),
       activityGroupMode: sanitizeActivityGroupMode(parsed.activityGroupMode),
     };
@@ -265,6 +272,7 @@ export function persistSidebarUiState(input: SidebarUiState): void {
             }
           : null,
         activityViewEnabled: input.activityViewEnabled,
+        allDevicesViewEnabled: input.allDevicesViewEnabled && !input.activityViewEnabled,
         activityScope: sanitizeActivityScope(input.activityScope),
         activityGroupMode: sanitizeActivityGroupMode(input.activityGroupMode),
       }),

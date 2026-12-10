@@ -1,6 +1,7 @@
 // FILE: ConnectionsSettingsPanel.tsx
 // Purpose: The Connections pane — three tabs: devices that control this computer,
-//          computers this one controls, and SSH — plus this computer's CLI sessions.
+//          computers this one controls, and SSH — plus this computer's CLI sessions. A build
+//          without built-in remote access manages the companion's paired computers instead.
 // Layer: Settings UI components
 // Exports: ConnectionsSettingsPanel
 
@@ -18,6 +19,7 @@ import { accountBillingQueryOptions } from "~/lib/accountReactQuery";
 import { readExecutionContext } from "~/lib/hosts/executionContext";
 import { isMacNavigatorPlatform } from "~/lib/utils";
 import { useAccountDialogStore } from "../account/accountDialogStore";
+import { DevicesComputersManager } from "../devices/DevicesComputersManager";
 import { SegmentedPicker } from "../SegmentedPicker";
 import { Button } from "../ui/button";
 import { ConnectionsOtherComputers } from "./ConnectionsOtherComputers";
@@ -74,17 +76,13 @@ function ConnectionsRemoteAccess({
   });
   if (!active) return null;
 
+  // Without the built-in remote access, the computers paired through the companion are
+  // managed here: the same sections as the Devices page, without its thread lists.
   if (capability?.remoteConnections !== true)
     return (
-      <SettingsSection title="Connections">
-        <SettingsListRow
-          title="Unavailable in this build"
-          description={
-            capability?.remoteUnavailableReason ??
-            "Update the local controller to manage remote access."
-          }
-        />
-      </SettingsSection>
+      <div className="flex flex-col gap-6" data-testid="connections-companion-computers">
+        <DevicesComputersManager />
+      </div>
     );
 
   const signedIn = account.me !== null;

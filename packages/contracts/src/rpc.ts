@@ -647,6 +647,8 @@ import {
   PeersSetMaintenanceGrantInput,
   PeersSetAgentsAllowedInput,
   PeersSetHubBridgeInput,
+  PeersRenewInput,
+  PeersRenewResult,
   PeersStreamEvent,
   PeersSubscribeInput,
   PeerSummary,
@@ -2905,6 +2907,12 @@ export const WsPeersSetHubBridgeRpc = Rpc.make(WS_METHODS.peersSetHubBridge, {
   error: WsRpcError,
 });
 
+export const WsPeersRenewRpc = Rpc.make(WS_METHODS.peersRenew, {
+  payload: PeersRenewInput,
+  success: PeersRenewResult,
+  error: WsRpcError,
+});
+
 // Kept out of WsFeatureRpcGroup until the server implements the handlers (DEV-34).
 export const WsPeersListRequestsRpc = Rpc.make(WS_METHODS.peersListRequests, {
   payload: Schema.Struct({}),
@@ -2954,6 +2962,7 @@ export const WsPeersRpcGroup = RpcGroup.make(
   WsPeersSetMaintenanceGrantRpc,
   WsPeersSetAgentsAllowedRpc,
   WsPeersSetHubBridgeRpc,
+  WsPeersRenewRpc,
   WsSubscribePeersRpc,
 );
 

@@ -32,7 +32,6 @@ export type RailRouteItemId =
   | "studio"
   | "bots"
   | "mates"
-  | "devices"
   | "settings";
 export type RailItemId = RailPanelItemId | RailRouteItemId;
 
@@ -44,8 +43,6 @@ export type RailItemId = RailPanelItemId | RailRouteItemId;
 export const RAIL_ORDERABLE_ITEM_IDS = [
   "home",
   "inbox",
-  // Every paired computer's threads together (the Devices page), right under Home.
-  "devices",
   "canvas",
   "spaces",
   "kanban",
@@ -75,10 +72,8 @@ export function normalizeRailItemOrder(order: readonly string[]): RailOrderableI
   const normalized = normalizeIdOrder(order, RAIL_ORDERABLE_ITEM_IDS, isRailOrderableItemId);
   // Inbox shipped after users saved an order: it joins next to Home, as by default.
   const withInbox = placeNewIdAfter(normalized, order, "inbox", "home");
-  // Devices shipped later still: it joins after Inbox, as by default.
-  const withDevices = placeNewIdAfter(withInbox, order, "devices", "inbox");
   // SynMate joins right after Home in orders saved before it existed.
-  return placeNewIdAfter(withDevices, order, "mates", "home");
+  return placeNewIdAfter(withInbox, order, "mates", "home");
 }
 
 export function normalizeHiddenRailItems(hidden: readonly string[]): RailOrderableItemId[] {
@@ -202,8 +197,7 @@ export function resolveActiveRailShortcutKey(input: {
  * Whether the panel column shows next to the rail for the active item. Every section either
  * owns a panel (Home/Spaces: projects and threads; Automations, Studio, Settings: their own
  * lists) or takes the full width: Kanban, Tasks, Pull requests, and Inbox each own
- * their page layout. Devices keeps the threads panel beside its overview, as before it
- * had a rail item.
+ * their page layout.
  */
 export function railItemShowsPanel(id: RailItemId): boolean {
   return (
@@ -230,7 +224,6 @@ export function railItemForPathname(pathname: string): RailRouteItemId | null {
   if (matchesRoute(pathname, "/automations")) return "automations";
   if (matchesRoute(pathname, "/bots")) return "bots";
   if (matchesRoute(pathname, "/mates")) return "mates";
-  if (matchesRoute(pathname, "/devices")) return "devices";
   // The rail item keeps its stored id "studio"; Hubs live at /hubs with legacy redirects.
   if (
     matchesRoute(pathname, "/hubs") ||

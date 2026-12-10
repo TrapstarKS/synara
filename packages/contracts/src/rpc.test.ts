@@ -117,6 +117,7 @@ describe("WS RPC contracts", () => {
       "peers.maintenanceList",
       "peers.remove",
       "peers.rename",
+      "peers.renew",
       "peers.setAgentsAllowed",
       "peers.setHubBridge",
       "peers.setMaintenanceGrant",
