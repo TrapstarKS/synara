@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [1.0.65] — 2026-12-11
+
+- **Auto stays on one model per thread**: a follow-up in a Claude Auto thread keeps the model and now also the effort of the previous turn, so the prompt cache is reused (changing either re-reads the whole context). A heavier follow-up no longer escalates on its own; its "Auto" row says the model was kept and that a new thread routes it to a stronger one. The model Auto picked shows in the composer ("Auto · <model>") and in the Auto row of each turn.
+- **Project icons on other computers' threads**: in All devices and Activity, threads of other computers show the project's emoji or icon, and the logo of the same repository on this computer, instead of a plain folder. The project name in All devices rows is brighter.
+
 ## [1.0.64] — 2026-12-11
 
 - **Hubs stop hanging during context compaction**: a message that reaches a Claude thread while it is compacting (a hub delegation or a child update) now waits until compaction ends instead of leaving the turn stuck forever. A compaction that makes no progress for 10 minutes fails the turn with a visible error and the next message resumes on a fresh process.
