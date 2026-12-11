@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [1.0.61] — 2026-12-11
+
+- **Server no longer crashes on a bad log record**: a log record that cannot be formatted is written as a short line naming its message and caller instead of taking the server (and every running thread and subagent) down. Over-long hub inbox ids are hashed and old ones read without failing every poll, and open turns rebuild after a restart instead of colliding on replayed command output.
+- **Hubs stop deadlocking after an interruption**: Resume, the automatic continuation after a restart and usage-limit recovery now run while the coordinator awaits delegated work (only goal iterations wait), ending the repeated "thread.goal.await: The thread is awaiting delegated work" error. Cancel wait also cancels the older waits hidden behind its card.
+- **Working threads stop showing "Starting"**: a mid-turn starting notice no longer demotes a running session, and a started, unfinished turn always reads as working.
+- **Another computer's hubs, chats and modes**: a Mac hub opened on Windows stays in Hubs with a read-only hub panel; a chat can be started there without a project; the access mode (for example Full access) can be changed from Windows, fixing "Thread does not exist"; model, effort and worker changes reach the owning computer.
+- **Answers from another computer answer the question**: a custom answer typed on Windows answers the Mac thread's open question instead of arriving as a message. Plan implement and refine, Resume, edit and resend, revert, workflow stop and Mate cards also act on the owning computer.
+- **Hub and connector cards on another computer**: hub proposal and connector proposal cards load and can be resolved from a paired computer.
+- **Work log and reads stay in sync**: a late thread list no longer hides the current turn's work log on Windows, a stalled detail stream catches up on its own, and a thread read on Windows clears its unread mark on the Mac even when the clocks differ.
+- **Hubs in All devices**: each working hub shows as one row with its running-thread count, a finished hub shows the unread dot, and clicking opens its coordinator.
+- **Agents edit hubs**: agents can link and unlink hub repositories by folder path (Windows and macOS spellings) and are pointed to update an existing hub instead of creating a duplicate.
+- **Google connectors connect**: the connect dialog keeps the OAuth Client ID and Client secret fields reachable in short windows, so Gmail and Google Docs can be connected.
+- **Auto gets a Basic tier**: Claude Auto can route very simple mechanical work (searching, reading and listing files, running typecheck, lint or tests, trivial lookups) to an optional Basic slot below Light, for example Haiku 5.5. The slot starts unused and is never routed to until you pick a model, so existing Auto settings behave as before. Anything that asks to change, write or decide stays on Light or above, and when unsure Auto prefers Light.
+- **Choose what breaks Auto's ties**: under "When rules are unsure", pick Rules only, a Classifier model (any slot you set, so a weak Light model need not be the judge) or a Decision resolver. A saved classifier switch keeps working as the Light-slot classifier. Any failure or the 4 second timeout keeps the rules' decision.
+- **Default decision resolver**: with more than one resolver, Settings › Decisions lets you mark one as the default, used when an agent or Auto names none.
+- **Thread waits stop piling up**: a follow-up, re-delegation or requeue to a worker already in a wait now replaces its older pin instead of adding a duplicate target, so a card shows each thread once with the real "N/M finished". A card that is already resuming no longer lists threads that a newer waiting card still holds. A run that ended but whose completion record or streaming flag never settled, an interrupted run whose restart continuation never started, and a queued message that never opened a run now settle after five minutes instead of showing "Preparing or saving result" forever; waits already stuck this way resolve on the next delivery sweep.
+- **Collapsed wait cards stay collapsed**: collapsing a "Waiting for thread results" card is remembered per thread and wait across navigation and reloads.
+
 ## [1.0.60] — 2026-12-10
 
 - **Upstream v2.0.0 merged**: a Mate's notification comes from the Mate (its name, mascot picture and the first line of its reply), the heart mascot shape, the Mate message menu, Copy as PNG kept inside the user gesture, and the imported scoped-auth repair (fork migration 192; databases already on the fork lineage are unchanged).
