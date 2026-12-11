@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [1.0.68] — 2026-12-11
+
+- **The server no longer stops every few minutes**: a log record that could not be formatted ended Synara's server on macOS and Windows, interrupting every running thread. Such a record is now written as plain text and the server keeps running.
+- **Auto keeps its model when a slot changes**: a Claude Auto thread stays on its model and effort even when that slot is changed or briefly unavailable, as long as the account still runs the model, so the prompt cache is not thrown away. The composer shows the effort Auto picked next to the model ("Auto · Opus 5.5 · Medium").
+- **Delegated threads show their real state**: the "X of N delegated threads finished" row follows each thread live, so threads that finished after the update no longer read as running.
+- Includes 1.0.67, which was not published.
+
 ## [1.0.67] — 2026-12-11
 
 - **Open another computer's images and files**: in a thread of a paired computer, images now load and file links (Markdown, code, images) open in a read-only preview, read through that computer. Paired computers may read any file but never write.
