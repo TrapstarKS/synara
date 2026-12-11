@@ -1,6 +1,7 @@
 // FILE: MatesCards.tsx
 // Purpose: SynMate's cards in a mate's thread: choice cards (suggestions, proposals, git init)
-//          answered through mates.cardAction (a confirmed mate proposal settles into the mate it
+//          answered through mates.cardAction (a one-mate proposal is MateProposalCard: face, role,
+//          what it does, scope and engines; a confirmed mate proposal settles into the mate it
 //          created: its face, "<name> created", Created, Open); a hand-off as a quiet line in both mates' threads,
 //          "→ Asked <mate>" and "Message from <mate>" (the brief under it as a bubble), that opens
 //          the message sent as a card (HandoffLine; a hand-off's Start / Not now sits under it);
@@ -37,6 +38,7 @@ import { ChoiceRows, InlineText, Pair, type ChoiceRow } from "./ChoiceParts";
 import { MateBubble } from "./MateBubble";
 import { useTimeAgo } from "./CardParts";
 import { HandoffLine, type HandoffStart } from "./HandoffLine";
+import { MateProposalCard } from "./MateProposalCard";
 import { useCardAnswer } from "./useCardAnswer";
 
 const decodeCard = Schema.decodeUnknownOption(MateCard);
@@ -66,6 +68,19 @@ function MateChoiceCard({
           <MateCreatedCard key={draft.name} draft={draft} />
         ))}
       </div>
+    );
+  }
+  const proposed =
+    card.kind === "mate-proposal" && card.drafts?.length === 1 ? card.drafts[0] : null;
+  if (proposed) {
+    return (
+      <MateProposalCard
+        card={card}
+        draft={proposed}
+        state={chosen !== null ? "dismissed" : threadId !== null ? "open" : "readonly"}
+        pending={pending}
+        onAnswer={answer}
+      />
     );
   }
   const open = chosen === null && threadId !== null;

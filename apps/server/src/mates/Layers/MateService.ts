@@ -20,6 +20,7 @@ import {
   MATE_DELEGATION_MESSAGE_PREFIX,
   MATE_DELEGATION_TERMINAL_STATES,
   MATE_DELEGATIONS_PER_TURN,
+  MATE_MASCOT_COLORS,
   MATE_MESSAGE_REACTIONS_MAX,
   MATE_REPORT_ACTIVITY_KIND,
   MATE_REPORT_MESSAGE_PREFIX,
@@ -2127,8 +2128,10 @@ const make = Effect.gen(function* () {
         mascot: draft.mascot ?? template?.mascot ?? { shape: "circle", color: "#1a80fa" },
         instructions: draft.instructions ?? template?.instructions ?? "",
         scope: draft.scope,
-        modelSelection: yield* defaultModel("economy", mainMate?.modelSelection),
-        autonomy: "auto",
+        modelSelection:
+          draft.modelSelection ?? (yield* defaultModel("economy", mainMate?.modelSelection)),
+        ...(draft.taskModelSelection ? { taskModelSelection: draft.taskModelSelection } : {}),
+        autonomy: draft.autonomy ?? "auto",
         pinnedSkills: [],
         pinned: false,
       });
@@ -2321,32 +2324,93 @@ const make = Effect.gen(function* () {
       );
     });
 
+  /** An engine the agent named, refused when its provider cannot run on this computer. */
+  const checkProposedEngine = (selection: ModelSelection | undefined, label: string) =>
+    Effect.gen(function* () {
+      if (!selection) return;
+      const providers = yield* availableProviders();
+      if (!providers.includes(selection.provider as ProviderKind)) {
+        return yield* Effect.fail(
+          fail(
+            `The ${label} engine ${selection.provider} is not available here. Available: ${providers.join(", ") || "none"}.`,
+            "invalid",
+          ),
+        );
+      }
+    });
+
+  /**
+   * The draft as Create will make it: the template's or a palette mascot, and the default engine
+   * when the agent named none, so the card shows the exact mate the user approves.
+   */
+  const completeProposedDraft = (draft: MateDraft) =>
+    Effect.gen(function* () {
+      yield* checkProposedEngine(draft.modelSelection, "chat");
+      yield* checkProposedEngine(draft.taskModelSelection, "task");
+      const main = yield* repository.getMainProfile().pipe(Effect.orElseSucceed(() => null));
+      const mainMate = main
+        ? yield* loadMate(main.projectId).pipe(Effect.orElseSucceed(() => null))
+        : null;
+      const template = MATE_TEMPLATES.find(
+        (entry) => entry.name.toLowerCase() === draft.name.toLowerCase(),
+      );
+      const paletteIndex =
+        Number.parseInt(stableGatewayDigest({ name: draft.name }, 8), 16) %
+        MATE_MASCOT_COLORS.length;
+      const modelSelection =
+        draft.modelSelection ?? (yield* defaultModel("economy", mainMate?.modelSelection));
+      const completed: MateDraft = {
+        ...draft,
+        mascot: draft.mascot ??
+          template?.mascot ?? { shape: "circle", color: MATE_MASCOT_COLORS[paletteIndex]! },
+        ...(draft.instructions === undefined && template?.instructions
+          ? { instructions: template.instructions }
+          : {}),
+        modelSelection,
+        autonomy: draft.autonomy ?? "auto",
+      };
+      return { draft: completed, mainMateId: main?.projectId ?? null };
+    });
+
   const propose: MateServiceShape["propose"] = (input) =>
     Effect.gen(function* () {
       yield* requireEnabled;
+      const { draft, mainMateId } = yield* completeProposedDraft(input.draft);
+      const mateId = input.caller?.mate.id ?? mainMateId;
+      if (!mateId) {
+        return yield* Effect.fail(
+          fail(
+            "SynMate is not set up on this computer yet, so it cannot hold mates.",
+            "unavailable",
+          ),
+        );
+      }
       const cardId = yield* nextCardId(
-        input.caller.mate.threadId,
-        `mates:card:propose:${stableGatewayDigest({ mate: input.caller.mate.id, draft: input.draft }, 20)}`,
+        input.threadId,
+        `mates:card:propose:${stableGatewayDigest({ mate: mateId, thread: input.threadId, draft }, 20)}`,
         "dismissed",
       );
+      const title = input.caller
+        ? `Save "${draft.name}" as a mate?`
+        : `Create "${draft.name}" as a mate?`;
       yield* postCard({
-        threadId: input.caller.mate.threadId,
-        summary: `Save "${input.draft.name}" as a mate?`,
+        threadId: input.threadId,
+        summary: title,
         card: {
           id: cardId,
           kind: "mate-proposal",
-          mateId: input.caller.mate.id,
-          title: `Save "${input.draft.name}" as a mate?`,
+          mateId,
+          title,
           ...(input.reason ? { body: input.reason.slice(0, MATE_CARD_BODY_MAX_LENGTH) } : {}),
           options: [
             { id: "create:0", label: "Create mate", tone: "primary" },
             { id: "dismiss", label: "Not now", tone: "dismiss" },
           ],
-          drafts: [input.draft],
+          drafts: [draft],
           createdAt: isoNow(),
         },
       });
-      return { cardId };
+      return { cardId, draft };
     });
 
   const registerProject = (workspaceRoot: string) =>

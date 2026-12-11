@@ -1773,3 +1773,150 @@
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+
+/* An agent's proposal for one new mate: its face and name on top, why, what it does, then the
+   facts (engines, scope, start) as label/value rows and Not now / Create mate at the foot. */
+.hb .mate-proposal {
+  gap: var(--hb-gap);
+}
+.hb .mate-proposal__hero {
+  display: flex;
+  align-items: center;
+  gap: var(--hb-gap);
+  min-width: 0;
+}
+.hb .mate-proposal__identity {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.hb .mate-proposal__eyebrow {
+  font-size: var(--app-font-size-ui-xs);
+  font-weight: var(--hb-weight-medium);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+.hb .mate-proposal__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--app-font-size-ui-lg);
+  font-weight: var(--hb-weight-semibold);
+  line-height: var(--hb-line);
+  color: var(--foreground);
+}
+.hb .mate-proposal__role {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--app-font-size-ui-sm);
+  line-height: 1.35;
+  color: var(--muted-foreground);
+}
+.hb .mate-proposal__reason {
+  margin: 0;
+  padding: var(--hb-gap-sm) var(--hb-gap);
+  border-radius: calc(var(--radius-user-message-multiline) - 4px);
+  background: var(--hb-mate-bubble);
+  font-size: var(--app-font-size-ui-sm);
+  line-height: 1.45;
+  color: var(--hb-soft-text);
+  overflow-wrap: anywhere;
+}
+.hb .mate-proposal__section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.hb .mate-proposal__label {
+  margin: 0;
+  font-size: var(--app-font-size-ui-xs);
+  font-weight: var(--hb-weight-medium);
+  color: var(--muted-foreground);
+}
+.hb .mate-proposal__instructions {
+  margin: 0;
+  font-size: var(--app-font-size-ui-sm);
+  line-height: 1.5;
+  color: var(--foreground);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.hb .mate-proposal__instructions--folded {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+}
+.hb .mate-proposal__more {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--app-font-size-ui-xs);
+  font-weight: var(--hb-weight-medium);
+  color: var(--hb-tone-active-text);
+  cursor: pointer;
+}
+.hb .mate-proposal__facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: var(--hb-gap);
+  row-gap: var(--hb-gap-sm);
+  margin: 0;
+  padding-top: var(--hb-gap);
+  border-top: var(--hb-hairline) solid var(--hb-card-border);
+}
+.hb .mate-proposal__fact {
+  display: contents;
+}
+.hb .mate-proposal__fact .mate-proposal__label {
+  align-self: center;
+}
+.hb .mate-proposal__value {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--app-font-size-ui-sm);
+  color: var(--foreground);
+}
+.hb .mate-proposal__engine {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hb-gap-sm);
+  min-width: 0;
+}
+.hb .mate-proposal__engine-icon {
+  width: var(--hb-icon-sm);
+  height: var(--hb-icon-sm);
+  flex: none;
+}
+.hb .mate-proposal__engine-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hb .mate-proposal__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+.hb .mate-proposal__quiet {
+  color: var(--hb-soft-text);
+}
+.hb .mate-proposal__foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--hb-gap-sm);
+}
+.hb .mate-proposal--done .mate-proposal__name {
+  font-size: var(--app-font-size-chat);
+  color: var(--muted-foreground);
+}

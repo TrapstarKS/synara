@@ -75,7 +75,13 @@ result_summary, created_at, started_at, settled_at)`.
 - `apps/server/src/mates/`: `MateService` (profiles, roster, settings, delegations, cards,
   merge proof) built on `ProjectAgentService` (the Hub engine).
 - Gateway tools (mate chats only): `synara_mates_list`, `synara_mate_delegate`,
-  `synara_mate_delegations`, `synara_mate_propose`, `synara_mate_suggest`, `synara_mate_add_project`.
+  `synara_mate_delegations`, `synara_mate_suggest`, `synara_mate_add_project`.
+- `synara_mate_propose` is offered to every agent while Mates are on. It posts a `mate-proposal`
+  card in the caller's own thread (a mate chat's card stays in that chat; any other thread's card
+  is filed under SynMate) with the face, name, role, instructions, scope, chat and task engines
+  and autonomy the mate will get. The server fills in the default mascot and engine before
+  posting, so Create mate makes exactly what the card shows. Nothing exists until the user
+  presses Create mate on this computer; a paired computer cannot answer it.
   Existing thread tools gain the full-control rule for mate principals.
 - Provenance: a delegation message resolves to the original human messages when the target mate
   starts Hub work from it.

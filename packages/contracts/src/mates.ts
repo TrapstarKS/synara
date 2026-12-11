@@ -179,6 +179,12 @@ export const MateDraft = Schema.Struct({
   mascot: Schema.optional(MateMascot),
   instructions: Schema.optional(MateInstructions),
   scope: MateScope,
+  /** The chat's engine; absent means Synara's default for a new mate. */
+  modelSelection: Schema.optional(ModelSelection),
+  /** The engine its tasks start on; absent means the chat's. */
+  taskModelSelection: Schema.optional(ModelSelection),
+  /** Absent means `auto`. */
+  autonomy: Schema.optional(MateAutonomy),
 });
 export type MateDraft = typeof MateDraft.Type;
 

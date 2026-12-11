@@ -283,7 +283,7 @@ const SYNARA_GATEWAY_OWNED_TOOL_NAMES = [
   "synara_hub_list_work",
   "synara_hub_update_progress",
   "synara_hub_cancel_work",
-  // SynMate tools (mateTools.ts; Beta, mate chats only)
+  // SynMate tools (mateTools.ts; mate chats only, except synara_mate_propose for every agent)
   "synara_mates_list",
   "synara_mate_delegate",
   "synara_mate_delegations",

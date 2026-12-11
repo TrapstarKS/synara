@@ -1,12 +1,15 @@
 // FILE: mateTools.ts
 // Purpose: SynMate's gateway tools for mate chats: the roster, delegation to another mate, delegation
 //          status, mate proposals and suggestions, and adding a folder as a Synara project.
-//          Advertised only to mate chats; every handler re-checks the caller.
+//          Advertised only to mate chats (every handler re-checks the caller), except the mate
+//          proposal, which every agent may make while Mates are on: the user approves its card.
 // Layer: Agent gateway tools
 // See: docs/plans/mates.md
 
 import {
   MATE_BRIEF_MAX_LENGTH,
+  MATE_MASCOT_COLORS,
+  MATE_MASCOT_SHAPES,
   MATE_NAME_MAX_LENGTH,
   MATE_ROLE_MAX_LENGTH,
   MateDraft,
@@ -16,6 +19,7 @@ import {
 } from "@synara/contracts";
 import { Effect, Schema } from "effect";
 
+import { isServerMatesEnabled } from "../mates/matesGate.ts";
 import { describeMateScope } from "../mates/matePrompts.ts";
 import type { MateCaller, MateServiceShape } from "../mates/Services/MateService.ts";
 import { mcpToolResultError, mcpToolResultJson } from "./protocol.ts";
@@ -29,6 +33,8 @@ import {
 
 const decodeDraft = Schema.decodeUnknownEffect(MateDraft);
 
+const MATES_OFF_MESSAGE = "Mates are off on this computer, so no mate can be proposed.";
+
 const rosterEntry = (mate: Mate, self: Mate) => ({
   mateId: mate.id,
   name: mate.name,
@@ -38,6 +44,35 @@ const rosterEntry = (mate: Mate, self: Mate) => ({
   status: mate.status,
   autonomy: mate.autonomy,
   you: mate.id === self.id,
+});
+
+/** An engine argument as a ModelSelection to decode; absent stays absent. */
+const readModelArg = (value: unknown, field: string) => {
+  if (value === undefined || value === null) return undefined;
+  const record = value as { provider?: unknown; model?: unknown };
+  if (
+    typeof value !== "object" ||
+    typeof record.provider !== "string" ||
+    typeof record.model !== "string" ||
+    !record.provider.trim() ||
+    !record.model.trim()
+  ) {
+    throw new ToolInputError(
+      `${field} needs a provider and a model, e.g. {"provider":"codex","model":"gpt-5.5"}.`,
+    );
+  }
+  return { provider: record.provider.trim(), model: record.model.trim() };
+};
+
+const modelArgSchema = (description: string) => ({
+  type: "object",
+  description,
+  properties: {
+    provider: { type: "string", description: "Provider id, for example codex or claudeAgent." },
+    model: { type: "string", description: "Model slug of that provider." },
+  },
+  required: ["provider", "model"],
+  additionalProperties: false,
 });
 
 export function makeMateTools(dependencies: {
@@ -171,20 +206,60 @@ export function makeMateTools(dependencies: {
       ),
   };
 
+  /**
+   * A proposal comes from a mate chat or from any other agent's thread: a mate chat keeps its own
+   * card, anything else gets the card in its own transcript, filed under SynMate.
+   */
+  const proposeAdvertisedTo = (context: Omit<ToolContext, "jsonRpcRequestId">) =>
+    isServerMatesEnabled() ? Effect.succeed(true) : advertisedTo(context);
+
   const propose: ToolEntry = {
     requiredCapability: "thread:write",
     requiresActiveTurn: true,
-    advertisedTo,
+    advertisedTo: proposeAdvertisedTo,
     definition: {
       name: "synara_mate_propose",
       description:
-        "Offer the user a new mate (a card with Create / Not now). Use it only when similar work keeps coming back. The mate exists only after the user presses Create.",
+        "Propose a new mate (a persistent specialist agent with its own chat) for the user to approve. The user sees a card in this chat with its face, name, role, what it does, where it works and its models, and presses Create mate or Not now; nothing exists until Create. Use it when the user asks for a mate or when similar work keeps coming back. Fill instructions with what it does and how; omit model to use Synara's default. Same input repeats the same card.",
       inputSchema: {
         type: "object",
         properties: {
-          name: { type: "string", maxLength: MATE_NAME_MAX_LENGTH },
-          role: { type: "string", maxLength: MATE_ROLE_MAX_LENGTH },
-          instructions: { type: "string", maxLength: 4_000 },
+          name: {
+            type: "string",
+            maxLength: MATE_NAME_MAX_LENGTH,
+            description: "Short name, e.g. Frontend.",
+          },
+          role: {
+            type: "string",
+            maxLength: MATE_ROLE_MAX_LENGTH,
+            description: "One line on what it is for.",
+          },
+          instructions: {
+            type: "string",
+            maxLength: 4_000,
+            description: "What it does and how it works: its standing instructions.",
+          },
+          mascot: {
+            type: "object",
+            description: "Its face. Omit for a default.",
+            properties: {
+              shape: { type: "string", enum: [...MATE_MASCOT_SHAPES] },
+              color: {
+                type: "string",
+                description: `Hex color; the palette is ${MATE_MASCOT_COLORS.join(", ")}.`,
+              },
+            },
+            required: ["shape", "color"],
+            additionalProperties: false,
+          },
+          model: modelArgSchema("The engine of its chat. Omit for Synara's default."),
+          taskModel: modelArgSchema("The engine its tasks start on. Omit to use the chat's."),
+          autonomy: {
+            type: "string",
+            enum: ["auto", "ask"],
+            description:
+              "auto: delegated work starts on its own (default). ask: the user presses Start first.",
+          },
           projectIds: {
             type: "array",
             items: { type: "string" },
@@ -203,29 +278,67 @@ export function makeMateTools(dependencies: {
       annotations: { title: "Propose a mate", ...WRITE_TOOL_ANNOTATIONS },
     },
     handler: (args, context) =>
-      run(context, (caller) =>
-        Effect.gen(function* () {
-          yield* context.assertCallerTurnActive();
-          const projectIds = Array.isArray(args.projectIds)
-            ? args.projectIds.filter((id): id is string => typeof id === "string")
-            : null;
-          const draft = yield* decodeDraft({
-            name: args.name,
-            role: args.role,
-            ...(typeof args.instructions === "string" ? { instructions: args.instructions } : {}),
-            scope: {
-              projects: projectIds && projectIds.length > 0 ? projectIds : "all",
-              paths: Array.isArray(args.paths)
-                ? args.paths.filter((path) => typeof path === "string")
-                : [],
-            },
-          }).pipe(
-            Effect.mapError((error) => new ToolInputError(`Invalid mate: ${errorText(error)}`)),
-          );
-          const reason = readStringArg(args, "reason");
-          return yield* mates.propose({ caller, draft, ...(reason ? { reason } : {}) });
-        }),
-      ),
+      Effect.gen(function* () {
+        const caller = yield* resolveCaller(context).pipe(
+          Effect.mapError((error) =>
+            error.code === "subscription-required"
+              ? new ToolInputError(`SUBSCRIPTION_REQUIRED: ${error.message}`)
+              : error,
+          ),
+        );
+        if (!caller && !isServerMatesEnabled()) {
+          return yield* Effect.fail(new ToolInputError(MATES_OFF_MESSAGE));
+        }
+        yield* context.assertCallerTurnActive();
+        const projectIds = Array.isArray(args.projectIds)
+          ? args.projectIds.filter((id): id is string => typeof id === "string")
+          : null;
+        const models = yield* Effect.try({
+          try: () => ({
+            model: readModelArg(args.model, "model"),
+            taskModel: readModelArg(args.taskModel, "taskModel"),
+          }),
+          catch: (error) =>
+            error instanceof ToolInputError ? error : new ToolInputError(errorText(error)),
+        });
+        const draft = yield* decodeDraft({
+          name: args.name,
+          role: args.role,
+          ...(typeof args.instructions === "string" ? { instructions: args.instructions } : {}),
+          ...(args.mascot !== undefined ? { mascot: args.mascot } : {}),
+          ...(models.model ? { modelSelection: models.model } : {}),
+          ...(models.taskModel ? { taskModelSelection: models.taskModel } : {}),
+          ...(args.autonomy === "auto" || args.autonomy === "ask"
+            ? { autonomy: args.autonomy }
+            : {}),
+          scope: {
+            projects: projectIds && projectIds.length > 0 ? projectIds : "all",
+            paths: Array.isArray(args.paths)
+              ? args.paths.filter((path) => typeof path === "string")
+              : [],
+          },
+        }).pipe(
+          Effect.mapError((error) => new ToolInputError(`Invalid mate: ${errorText(error)}`)),
+        );
+        const reason = readStringArg(args, "reason");
+        const result = yield* mates.propose({
+          caller,
+          threadId: caller?.mate.threadId ?? ThreadId.makeUnsafe(context.callerThreadId),
+          draft,
+          ...(reason ? { reason } : {}),
+        });
+        return mcpToolResultJson({
+          cardId: result.cardId,
+          mate: {
+            name: result.draft.name,
+            model: result.draft.modelSelection,
+            ...(result.draft.taskModelSelection
+              ? { taskModel: result.draft.taskModelSelection }
+              : {}),
+          },
+          note: "The user sees the card in this chat. Tell them in one line it waits for Create mate; do not poll.",
+        });
+      }).pipe(Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error))))),
   };
 
   const suggest: ToolEntry = {

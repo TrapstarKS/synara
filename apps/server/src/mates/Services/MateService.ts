@@ -146,11 +146,17 @@ export interface MateServiceShape {
   readonly listDelegationsFor: (
     caller: MateCaller,
   ) => Effect.Effect<readonly MateDelegation[], MateServiceError>;
+  /**
+   * Shows the user a Create mate / Not now card for `draft`: in a mate chat's own thread, or in
+   * any other agent's thread (`caller` null). The card carries the mascot and engines the mate
+   * will get, filled in here so the user approves exactly what Create makes.
+   */
   readonly propose: (input: {
-    readonly caller: MateCaller;
+    readonly caller: MateCaller | null;
+    readonly threadId: ThreadId;
     readonly draft: MateDraft;
     readonly reason?: string;
-  }) => Effect.Effect<{ readonly cardId: string }, MateServiceError>;
+  }) => Effect.Effect<{ readonly cardId: string; readonly draft: MateDraft }, MateServiceError>;
   readonly suggestForCaller: (input: {
     readonly caller: MateCaller;
     readonly projectId: ProjectId;

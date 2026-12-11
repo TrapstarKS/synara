@@ -1450,6 +1450,64 @@ it.effect("stopAll suppresses already-settled-but-unreported delegations", () =>
   }).pipe(Effect.provide(makeLayer(world)));
 });
 
+it.effect("any agent's thread gets a mate proposal card with the mate it would create", () => {
+  const world = makeWorld();
+  return Effect.gen(function* () {
+    yield* seed;
+    const mates = yield* MateService;
+    const plainThread = ThreadId.makeUnsafe("thread-plain");
+    const result = yield* mates.propose({
+      caller: null,
+      threadId: plainThread,
+      draft: {
+        name: "Reviewer",
+        role: "Reviews pull requests",
+        instructions: "Read each diff and report bugs.",
+        scope: { projects: "all", paths: [] },
+        autonomy: "ask",
+      },
+      reason: "You asked for a reviewer.",
+    });
+    const posted = world.dispatched.find(
+      (command) =>
+        command.type === "thread.activity.append" &&
+        command.threadId === plainThread &&
+        (command.activity.payload as { id?: string }).id === result.cardId,
+    );
+    assert.ok(posted?.type === "thread.activity.append");
+    const card = Schema.decodeUnknownSync(MateCard)(posted.activity.payload);
+    assert.strictEqual(card.kind, "mate-proposal");
+    assert.strictEqual(card.mateId, MAIN.projectId, "filed under SynMate");
+    assert.strictEqual(card.title, 'Create "Reviewer" as a mate?');
+    const draft = card.drafts?.[0];
+    assert.ok(draft?.mascot, "the card shows the face the mate gets");
+    assert.deepStrictEqual(draft?.modelSelection, result.draft.modelSelection);
+    assert.ok(draft?.modelSelection, "the card shows the engine the mate gets");
+    assert.strictEqual(draft?.autonomy, "ask");
+  }).pipe(Effect.provide(makeLayer(world)));
+});
+
+it.effect("a proposal naming an engine that cannot run here is refused", () => {
+  const world = makeWorld();
+  return Effect.gen(function* () {
+    yield* seed;
+    const mates = yield* MateService;
+    const error = yield* Effect.flip(
+      mates.propose({
+        caller: null,
+        threadId: ThreadId.makeUnsafe("thread-plain"),
+        draft: {
+          name: "Reviewer",
+          role: "Reviews",
+          scope: { projects: "all", paths: [] },
+          modelSelection: { provider: "nope", model: "x" } as unknown as ModelSelection,
+        },
+      }),
+    );
+    assert.strictEqual(error.code, "invalid");
+  }).pipe(Effect.provide(makeLayer(world)));
+});
+
 it.effect("proposing the same mate again after Not now creates a fresh answerable card", () => {
   const world = makeWorld();
   return Effect.gen(function* () {
@@ -1462,13 +1520,13 @@ it.effect("proposing the same mate again after Not now creates a fresh answerabl
       role: "Documentation",
       scope: { projects: "all" as const, paths: [] },
     };
-    const first = yield* mates.propose({ caller: main, draft });
+    const first = yield* mates.propose({ caller: main, threadId: MAIN.threadId, draft });
     yield* mates.cardAction({
       threadId: MAIN.threadId,
       cardId: first.cardId,
       optionId: "dismiss",
     });
-    const second = yield* mates.propose({ caller: main, draft });
+    const second = yield* mates.propose({ caller: main, threadId: MAIN.threadId, draft });
     assert.notStrictEqual(second.cardId, first.cardId);
   }).pipe(Effect.provide(makeLayer(world)));
 });
@@ -1592,10 +1650,12 @@ it.effect("after Alto lapses, Stop, cancel and Not now still work; starting work
     });
     const proposal = yield* mates.propose({
       caller: main,
+      threadId: MAIN.threadId,
       draft: { name: "Docs", role: "Docs", scope: { projects: "all", paths: [] } },
     });
     const accept = yield* mates.propose({
       caller: main,
+      threadId: MAIN.threadId,
       draft: { name: "Ops", role: "Ops", scope: { projects: "all", paths: [] } },
     });
     putTurn(world, FRONTEND.threadId, "turn-frontend", delegationMessage(toFrontend.id), null);
@@ -1813,7 +1873,7 @@ it.effect("proposing an accepted mate again answers with the same card, not a se
       role: "Documentation",
       scope: { projects: "all" as const, paths: [] },
     };
-    const first = yield* mates.propose({ caller: main, draft });
+    const first = yield* mates.propose({ caller: main, threadId: MAIN.threadId, draft });
     // The user pressed Create mate (recorded as the card's answer; creating the Hub is out of
     // this fixture's reach).
     world.dispatched.push({
@@ -1825,7 +1885,7 @@ it.effect("proposing an accepted mate again answers with the same card, not a se
         payload: { cardId: first.cardId, optionId: "create:0" },
       },
     } as never);
-    const again = yield* mates.propose({ caller: main, draft });
+    const again = yield* mates.propose({ caller: main, threadId: MAIN.threadId, draft });
     assert.strictEqual(again.cardId, first.cardId);
     const answered = yield* Effect.flip(
       mates.cardAction({ threadId: MAIN.threadId, cardId: again.cardId, optionId: "create:0" }),
