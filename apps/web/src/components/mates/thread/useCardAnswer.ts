@@ -6,24 +6,44 @@
 // Layer: SynMate thread UI hook
 // Exports: useCardAnswer
 
-import type { MateCard, ThreadId } from "@synara/contracts";
+import {
+  WS_METHODS,
+  type MateCard,
+  type MatesCardActionInput,
+  type ThreadId,
+} from "@synara/contracts";
 import { useState } from "react";
 
 import { useTranslation } from "~/i18n";
-import { readNativeApi } from "~/nativeApi";
+import { useEnvironmentApi } from "~/lib/peers/EnvironmentApiProvider";
+import type { EnvironmentApi } from "~/lib/peers/environmentApi";
 
 import { toastMatesError } from "../matesErrors";
 
+/**
+ * Sends a card answer to the thread's own computer: this window's server for a local thread, the
+ * peer relay for a remote one (its server allows the card kinds a paired computer may answer).
+ */
+export function readEnvironmentMateCardAction(
+  environmentApi: EnvironmentApi,
+): ((input: MatesCardActionInput) => Promise<unknown>) | null {
+  if (environmentApi.kind === "peer") {
+    return (input) => environmentApi.request(WS_METHODS.matesCardAction, input);
+  }
+  const api = environmentApi.readNativeApi();
+  return api ? (input) => api.mates.cardAction(input) : null;
+}
+
 export function useCardAnswer(card: MateCard | null, threadId: ThreadId | null) {
   const { t } = useTranslation();
+  const environmentApi = useEnvironmentApi();
   const [pending, setPending] = useState<string | null>(null);
   const [answered, setAnswered] = useState<{ optionId: string; label: string } | null>(null);
   const answer = (optionId: string, label: string) => {
-    const api = readNativeApi();
-    if (!api || !card || !threadId || pending !== null) return;
+    const cardAction = readEnvironmentMateCardAction(environmentApi);
+    if (!cardAction || !card || !threadId || pending !== null) return;
     setPending(optionId);
-    void api.mates
-      .cardAction({ threadId, cardId: card.id, optionId })
+    void cardAction({ threadId, cardId: card.id, optionId })
       .then(() => setAnswered({ optionId, label }))
       .catch((error: unknown) => toastMatesError(t("mates:answerFailed"), error))
       .finally(() => setPending(null));

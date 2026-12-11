@@ -5,13 +5,19 @@
 
 import type { ModelSelection, ThreadId } from "@synara/contracts";
 import { useQuery } from "@tanstack/react-query";
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { serverConfigQueryOptions } from "~/lib/serverReactQuery";
 import { newCommandId } from "~/lib/utils";
-import { readNativeApi } from "~/nativeApi";
-import { useStore } from "~/store";
+import { useChatScopedStore } from "~/components/chat/chatEnvironmentScope";
+import {
+  LOCAL_ENVIRONMENT_API,
+  readEnvironmentDispatchCommand,
+  type EnvironmentApi,
+} from "~/lib/peers/environmentApi";
+import { useEnvironmentApi } from "~/lib/peers/EnvironmentApiProvider";
+import type { AppState } from "~/storeState";
 
 export type OrchestraWorkerSource = "server" | "draft" | "none";
 
@@ -54,6 +60,8 @@ export async function chooseOrchestraWorker(input: {
   threadId: ThreadId;
   source: OrchestraWorkerSource;
   next: ModelSelection | null;
+  /** The environment that owns the thread; this window's own when absent. */
+  environmentApi?: EnvironmentApi;
 }): Promise<void> {
   const { threadId, source, next } = input;
   if (source === "none") {
@@ -64,11 +72,13 @@ export async function chooseOrchestraWorker(input: {
     useComposerDraftStore.getState().setDraftThreadContext(threadId, { orchestraWorker: next });
     return;
   }
-  const api = readNativeApi();
-  if (!api) {
+  const dispatchCommand = readEnvironmentDispatchCommand(
+    input.environmentApi ?? LOCAL_ENVIRONMENT_API,
+  );
+  if (!dispatchCommand) {
     return;
   }
-  await api.orchestration.dispatchCommand({
+  await dispatchCommand({
     type: "thread.meta.update",
     commandId: newCommandId(),
     threadId,
@@ -78,14 +88,21 @@ export async function chooseOrchestraWorker(input: {
 
 export function useOrchestraWorker(threadId: ThreadId): OrchestraWorkerState {
   const supported = useQuery(serverConfigQueryOptions()).data?.orchestraMode === true;
-  const serverThread = useStore((state) => state.threadShellById?.[threadId]);
+  const environmentApi = useEnvironmentApi();
+  // A paired computer's thread lives in that computer's store partition.
+  const selectServerThread = useMemo(
+    () => (state: AppState) => state.threadShellById?.[threadId],
+    [threadId],
+  );
+  const serverThread = useChatScopedStore(selectServerThread);
   const draftThread = useComposerDraftStore((state) => state.draftThreadsByThreadId[threadId]);
   const resolved = resolveOrchestraWorker({ supported, serverThread, draftThread });
   const source = resolved.status === "ready" ? resolved.source : "none";
 
   const setValue = useCallback(
-    (next: ModelSelection | null) => chooseOrchestraWorker({ threadId, source, next }),
-    [source, threadId],
+    (next: ModelSelection | null) =>
+      chooseOrchestraWorker({ threadId, source, next, environmentApi }),
+    [environmentApi, source, threadId],
   );
 
   return resolved.status === "ready" ? { ...resolved, setValue } : resolved;

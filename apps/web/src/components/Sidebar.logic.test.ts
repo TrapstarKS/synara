@@ -63,7 +63,7 @@ import {
   sortProjectsForSidebar,
   sortThreadsForSidebar,
 } from "./Sidebar.logic";
-import { ProjectId, SpaceId, ThreadId } from "@synara/contracts";
+import { ProjectId, SpaceId, ThreadId, TurnId } from "@synara/contracts";
 import { buildActivityViewModel } from "./SidebarActivityView.logic";
 import {
   DEFAULT_INTERACTION_MODE,
@@ -929,6 +929,44 @@ describe("resolveThreadStatusPill", () => {
         isPreparingWorktree: false,
       }),
     ).toBeNull();
+  });
+
+  it("does not show Connecting once a started turn is streaming behind a lagging starting session", () => {
+    const streaming = {
+      interactionMode: "default" as const,
+      lastVisitedAt: undefined,
+      hasLiveTailWork: false,
+      updatedAt: "2026-12-10T10:05:00.000Z",
+      latestTurn: {
+        turnId: TurnId.makeUnsafe("turn-1"),
+        state: "running" as const,
+        requestedAt: "2026-12-10T10:00:00.000Z",
+        startedAt: "2026-12-10T10:00:01.000Z" as string | null,
+        completedAt: null,
+        assistantMessageId: null,
+      },
+      session: {
+        provider: "claudeAgent" as const,
+        status: "connecting" as const,
+        orchestrationStatus: "starting" as const,
+        createdAt: "2026-12-10T10:00:00.000Z",
+        updatedAt: "2026-12-10T10:00:00.000Z",
+      },
+    };
+    const input = { hasPendingApprovals: false, hasPendingUserInput: false };
+    expect(resolveThreadStatusPill({ ...input, thread: streaming })).toMatchObject({
+      label: "Working",
+    });
+    // Turn requested but not yet started is still a genuine start.
+    expect(
+      resolveThreadStatusPill({
+        ...input,
+        thread: {
+          ...streaming,
+          latestTurn: { ...streaming.latestTurn, startedAt: null },
+        },
+      }),
+    ).toMatchObject({ label: "Connecting" });
   });
 
   const baseThread = {

@@ -119,7 +119,8 @@ const harness = vi.hoisted(() => ({
   reconcileSpaceMoves: vi.fn(),
 }));
 
-vi.mock("react", () => ({
+vi.mock("react", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("react")>()),
   useCallback: reactHarness.useCallback,
   useEffect: reactHarness.useEffect,
   useMemo: reactHarness.useMemo,

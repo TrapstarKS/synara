@@ -6,6 +6,11 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, render } from "vitest-browser-react";
 import { useComposerDraftStore } from "../../composerDraftStore";
+import {
+  LOCAL_ENVIRONMENT_API,
+  type EnvironmentApi,
+  type PeerEnvironmentApi,
+} from "../../lib/peers/environmentApi";
 import type { Thread } from "../../types";
 import { useChatRuntimeModes } from "./useChatRuntimeModes";
 
@@ -38,21 +43,28 @@ function Harness({
   providerStatus,
   runtimeModel,
   persisted = false,
+  environmentApi = LOCAL_ENVIRONMENT_API,
+  runtimeMode = "auto",
+  onHandlers,
 }: {
   providerStatus: ServerProviderStatus | null;
   runtimeModel?: ProviderModelDescriptor;
   persisted?: boolean;
+  environmentApi?: EnvironmentApi;
+  runtimeMode?: "approval-required" | "auto" | "full-access";
+  onHandlers?: (handlers: ReturnType<typeof useChatRuntimeModes>) => void;
 }) {
   const selectedModelSelection =
     providerStatus?.provider === "claudeAgent"
       ? { provider: "claudeAgent" as const, model: "claude-test", supportsAutoMode: true }
       : modelSelection;
-  useChatRuntimeModes({
+  const handlers = useChatRuntimeModes({
+    environmentApi,
     threadId,
     activeThread: thread,
     serverThread: persisted ? thread : undefined,
     isLocalDraftThread: false,
-    runtimeMode: "auto",
+    runtimeMode,
     onRuntimeModePersisted: vi.fn(),
     interactionMode: "default",
     selectedProvider: selectedModelSelection.provider,
@@ -61,6 +73,7 @@ function Harness({
     activeProviderStatus: providerStatus,
     scheduleComposerFocus: vi.fn(),
   });
+  onHandlers?.(handlers);
   return null;
 }
 
@@ -122,5 +135,88 @@ it("still falls back when the provider explicitly reports Auto is unsupported", 
     expect(useComposerDraftStore.getState().draftsByThreadId[threadId]?.runtimeMode).toBe(
       "approval-required",
     ),
+  );
+});
+
+function makePeerApi() {
+  const request = vi.fn(async () => ({ sequence: 1 }));
+  const api = {
+    kind: "peer",
+    environmentId: "env-mac",
+    readNativeApi: () => undefined,
+    request,
+    subscribe: vi.fn(),
+    onStateChange: vi.fn(),
+    retain: vi.fn(),
+  } as unknown as PeerEnvironmentApi;
+  return { api, request };
+}
+
+// Regression: a Hub coordinator of a paired computer was sent to this window's own server,
+// which answered "Thread '…' does not exist for command 'thread.runtime-mode.set'".
+it("changes the access mode of a paired computer's thread through that computer, not locally", async () => {
+  const { api, request } = makePeerApi();
+  let handlers: ReturnType<typeof useChatRuntimeModes> | null = null;
+  await render(
+    <Harness
+      providerStatus={status}
+      persisted
+      environmentApi={api}
+      runtimeMode="approval-required"
+      onHandlers={(next) => {
+        handlers = next;
+      }}
+    />,
+  );
+  await expect(handlers!.persistRuntimeModeChange("full-access")).resolves.toBe(true);
+  expect(dispatchCommand).not.toHaveBeenCalled();
+  expect(request).toHaveBeenCalledWith("orchestration.dispatchCommand", {
+    command: expect.objectContaining({
+      type: "thread.runtime-mode.set",
+      threadId,
+      runtimeMode: "full-access",
+    }),
+  });
+});
+
+it("changes the interaction mode of a paired computer's thread through that computer", async () => {
+  const { api, request } = makePeerApi();
+  let handlers: ReturnType<typeof useChatRuntimeModes> | null = null;
+  await render(
+    <Harness
+      providerStatus={status}
+      persisted
+      environmentApi={api}
+      onHandlers={(next) => {
+        handlers = next;
+      }}
+    />,
+  );
+  handlers!.handleInteractionModeChange("plan");
+  await vi.waitFor(() => expect(request).toHaveBeenCalled());
+  expect(dispatchCommand).not.toHaveBeenCalled();
+  expect(request).toHaveBeenCalledWith("orchestration.dispatchCommand", {
+    command: expect.objectContaining({ type: "thread.interaction-mode.set", threadId }),
+  });
+});
+
+it("keeps the access mode on the draft of a thread that is not created yet", async () => {
+  const { api, request } = makePeerApi();
+  let handlers: ReturnType<typeof useChatRuntimeModes> | null = null;
+  await render(
+    <Harness
+      providerStatus={status}
+      environmentApi={api}
+      runtimeMode="approval-required"
+      onHandlers={(next) => {
+        handlers = next;
+      }}
+    />,
+  );
+  await expect(handlers!.persistRuntimeModeChange("full-access")).resolves.toBe(true);
+  expect(request).not.toHaveBeenCalled();
+  expect(dispatchCommand).not.toHaveBeenCalled();
+  expect(useComposerDraftStore.getState().draftsByThreadId[threadId]?.runtimeMode).toBe(
+    "full-access",
   );
 });

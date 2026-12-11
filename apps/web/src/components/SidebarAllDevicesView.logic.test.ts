@@ -6,7 +6,9 @@ import type { SidebarThreadSummary } from "../types";
 import { resolveThreadStatusPill } from "./Sidebar.logic";
 import {
   ALL_DEVICES_LOCAL_COMPUTER_KEY,
+  buildAllDevicesHubs,
   buildAllDevicesModel,
+  type AllDevicesHubInput,
   formatAllDevicesElapsed,
   resolveAllDevicesActivityIso,
   resolveAllDevicesWorkingSinceIso,
@@ -248,5 +250,166 @@ describe("All devices row times", () => {
     expect(formatAllDevicesElapsed(new Date(NOW - 3 * 3_600_000).toISOString(), NOW)).toBe("3h");
     expect(formatAllDevicesElapsed(new Date(NOW - 50 * 3_600_000).toISOString(), NOW)).toBe("2d");
     expect(formatAllDevicesElapsed(null, NOW)).toBe("");
+  });
+});
+
+describe("All devices hub rows", () => {
+  const hubThreads = {
+    coordinator: makeThread("hub-coord", "read", 5),
+    working: makeThread("hub-work", "working", 4),
+    workingToo: makeThread("hub-work-2", "working", 2),
+    finishedMember: makeThread("hub-done", "unread", 30),
+    quietA: makeThread("hub-quiet-a", "read", 300),
+    quietB: makeThread("hub-quiet-b", "read", 400),
+  };
+  const hub = (
+    key: string,
+    computerKey: string,
+    members: readonly SidebarThreadSummary[],
+  ): AllDevicesHubInput => ({
+    key,
+    name: `Hub ${key}`,
+    computerKey,
+    hostName: computerKey === ALL_DEVICES_LOCAL_COMPUTER_KEY ? null : "Laptop",
+    coordinatorThreadId: members[0]!.id,
+    statusThreads: members,
+    summary: null,
+    onOpen: () => undefined,
+  });
+  const liveHub = hub("live", ALL_DEVICES_LOCAL_COMPUTER_KEY, [
+    hubThreads.coordinator,
+    hubThreads.working,
+    hubThreads.workingToo,
+  ]);
+  const finishedHub = hub("finished", ALL_DEVICES_LOCAL_COMPUTER_KEY, [hubThreads.finishedMember]);
+  const quietHub = hub("quiet", ALL_DEVICES_LOCAL_COMPUTER_KEY, [
+    hubThreads.quietA,
+    hubThreads.quietB,
+  ]);
+  const otherWork = makeThread("other-work", "working", 1);
+  const everything = [...Object.values(hubThreads), otherWork];
+
+  it("lists a working Hub once, with its running count, and never its member threads", () => {
+    const model = buildAllDevicesModel({
+      threads: everything,
+      statusOf,
+      hostNameOf,
+      pinnedThreadIdSet: NO_PINS,
+      hubs: [liveHub],
+    });
+    expect(model.workingHubs.map((row) => [row.key, row.runningCount])).toEqual([["live", 2]]);
+    expect(model.workingHubs[0]?.activity?.label).toBe("Working");
+    // Hub members are not listed individually; the unrelated working thread still is.
+    expect(ids(model.working)).toEqual(["other-work"]);
+    expect(ids(model.recent)).not.toContain("hub-coord");
+    expect(ids(model.settled)).not.toContain("hub-quiet-a");
+  });
+
+  it("shows a finished Hub in Recent as its unseen result, not in Working", () => {
+    const model = buildAllDevicesModel({
+      threads: everything,
+      statusOf,
+      hostNameOf,
+      pinnedThreadIdSet: NO_PINS,
+      hubs: [finishedHub],
+    });
+    expect(model.workingHubs).toEqual([]);
+    expect(model.recentHubs.map((row) => [row.key, row.runningCount])).toEqual([["finished", 0]]);
+    expect(model.recentHubs[0]?.activity?.label).toBe("Completed");
+    expect(ids(model.recent)).not.toContain("hub-done");
+  });
+
+  it("omits a quiet Hub entirely and keeps its members out of every section", () => {
+    const model = buildAllDevicesModel({
+      threads: everything,
+      statusOf,
+      hostNameOf,
+      pinnedThreadIdSet: NO_PINS,
+      hubs: [quietHub],
+    });
+    expect(model.workingHubs).toEqual([]);
+    expect(model.recentHubs).toEqual([]);
+    const listed = [...model.needsYou, ...model.working, ...model.recent, ...model.settled];
+    expect(ids(listed)).not.toContain("hub-quiet-a");
+    expect(ids(listed)).not.toContain("hub-quiet-b");
+  });
+
+  it("filters Hubs by computer with the thread rows", () => {
+    const laptopHub = hub("laptop", "computer:Laptop", [
+      makeThread("laptop-hub-work", "working", 3),
+    ]);
+    const hostOfLaptop = (thread: SidebarThreadSummary) =>
+      thread.id.startsWith("laptop") ? "Laptop" : hostNameOf(thread);
+    const base = {
+      threads: [
+        ...everything,
+        makeThread("laptop-hub-work", "working", 3),
+        makeThread("laptop-x", "read", 9),
+      ],
+      statusOf,
+      hostNameOf: hostOfLaptop,
+      pinnedThreadIdSet: NO_PINS,
+      hubs: [liveHub, laptopHub],
+    };
+    const all = buildAllDevicesModel(base);
+    expect(all.workingHubs.map((row) => row.key)).toEqual(["live", "laptop"]);
+    const laptop = buildAllDevicesModel({ ...base, computerFilter: "computer:Laptop" });
+    expect(laptop.computerFilter).toBe("computer:Laptop");
+    expect(laptop.workingHubs.map((row) => row.key)).toEqual(["laptop"]);
+  });
+});
+
+describe("buildAllDevicesHubs", () => {
+  it("orders Working Hubs by running count and Recent Hubs by latest activity", () => {
+    const busy = makeThread("busy", "working", 2);
+    const busyToo = makeThread("busy-2", "working", 3);
+    const newerDone = makeThread("newer-done", "unread", 5);
+    const olderDone = makeThread("older-done", "unread", 50);
+    const hubs: AllDevicesHubInput[] = [
+      {
+        key: "one",
+        name: "One",
+        computerKey: ALL_DEVICES_LOCAL_COMPUTER_KEY,
+        hostName: null,
+        coordinatorThreadId: busy.id,
+        statusThreads: [busy],
+        summary: null,
+        onOpen: () => undefined,
+      },
+      {
+        key: "two",
+        name: "Two",
+        computerKey: ALL_DEVICES_LOCAL_COMPUTER_KEY,
+        hostName: null,
+        coordinatorThreadId: busy.id,
+        statusThreads: [busy, busyToo],
+        summary: null,
+        onOpen: () => undefined,
+      },
+      {
+        key: "old",
+        name: "Old",
+        computerKey: ALL_DEVICES_LOCAL_COMPUTER_KEY,
+        hostName: null,
+        coordinatorThreadId: olderDone.id,
+        statusThreads: [olderDone],
+        summary: null,
+        onOpen: () => undefined,
+      },
+      {
+        key: "new",
+        name: "New",
+        computerKey: ALL_DEVICES_LOCAL_COMPUTER_KEY,
+        hostName: null,
+        coordinatorThreadId: newerDone.id,
+        statusThreads: [newerDone],
+        summary: null,
+        onOpen: () => undefined,
+      },
+    ];
+    const result = buildAllDevicesHubs(hubs, statusOf);
+    expect(result.working.map((row) => row.key)).toEqual(["two", "one"]);
+    expect(result.finished.map((row) => row.key)).toEqual(["new", "old"]);
+    expect(result.finished[0]?.activityIso).toBe(resolveAllDevicesActivityIso(newerDone));
   });
 });

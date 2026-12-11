@@ -30,8 +30,16 @@ const PEER_SHELL_SUBSCRIBE_INPUT = { includeThreadSeen: true } as const;
 
 /** Store writes for one peer partition. */
 export interface PeerSubscriptionStore {
-  syncShellSnapshot(environmentId: EnvironmentId, snapshot: OrchestrationShellSnapshot): void;
-  applyShellEvent(environmentId: EnvironmentId, event: OrchestrationShellStreamEvent): void;
+  syncShellSnapshot(
+    environmentId: EnvironmentId,
+    snapshot: OrchestrationShellSnapshot,
+    options?: { readonly keepDetailTurnStateThreadIds?: ReadonlySet<ThreadId> },
+  ): void;
+  applyShellEvent(
+    environmentId: EnvironmentId,
+    event: OrchestrationShellStreamEvent,
+    options?: { readonly keepDetailTurnState?: boolean },
+  ): void;
   syncThreadDetail(environmentId: EnvironmentId, thread: ReadModelThread): void;
   applyThreadEvents(environmentId: EnvironmentId, events: ReadonlyArray<OrchestrationEvent>): void;
   /** True while the partition still holds the thread's synced detail (a cursor is only valid then). */
@@ -49,6 +57,10 @@ export interface PeerSubscriptionManagerOptions {
   readonly store: PeerSubscriptionStore;
   /** Events held before the first snapshot. Overflow asks for a fresh snapshot. */
   readonly pendingEventLimit?: number;
+  /** How long shell sequences may run ahead of a thread's detail fence before it catches up. */
+  readonly catchUpGraceMs?: number;
+  /** Ceiling of the growing wait between catch-ups that did not move the fence. */
+  readonly catchUpMaxBackoffMs?: number;
   /** Relay transport state of each subscribed peer; `null` once its streams stop. */
   readonly onTransportState?: (
     environmentId: EnvironmentId,
@@ -64,7 +76,30 @@ interface ThreadSubscription {
   active: boolean;
   /** Bumped on every subscribe, so a late rejection of an older request is ignored. */
   attempt: number;
+  /** Catch-up watchdog state; see `PeerSubscriptionManager.noteShellAhead`. */
+  catchUp: CatchUpState;
 }
+
+interface CatchUpState {
+  timer: ReturnType<typeof setTimeout> | null;
+  /** Highest shell sequence seen for the thread beyond its fence. */
+  target: number;
+  /** Target the last catch-up was requested for; a repeat for it would change nothing. */
+  requestedTarget: number;
+  /** Catch-ups in a row that did not move the fence; grows the wait. */
+  streak: number;
+  inFlight: boolean;
+  lastRequestAt: number;
+}
+
+const createCatchUpState = (): CatchUpState => ({
+  timer: null,
+  target: 0,
+  requestedTarget: 0,
+  streak: 0,
+  inFlight: false,
+  lastRequestAt: 0,
+});
 
 interface PeerSubscription {
   readonly api: PeerEnvironmentApi;
@@ -76,6 +111,10 @@ interface PeerSubscription {
 }
 
 const DEFAULT_PENDING_EVENT_LIMIT = 1_000;
+const DEFAULT_CATCH_UP_GRACE_MS = 3_000;
+const DEFAULT_CATCH_UP_MAX_BACKOFF_MS = 30_000;
+/** Least time between two catch-ups of one thread, whatever asks for them. */
+const MIN_CATCH_UP_INTERVAL_MS = 5_000;
 const ignoreFailure = () => undefined;
 
 export class PeerSubscriptionManager {
@@ -84,10 +123,14 @@ export class PeerSubscriptionManager {
   /** Last applied sequence per peer thread; survives close so a reopen resumes. */
   private readonly cursors = new Map<EnvironmentId, Map<ThreadId, number>>();
   private readonly pendingEventLimit: number;
+  private readonly catchUpGraceMs: number;
+  private readonly catchUpMaxBackoffMs: number;
   private disposed = false;
 
   constructor(private readonly options: PeerSubscriptionManagerOptions) {
     this.pendingEventLimit = options.pendingEventLimit ?? DEFAULT_PENDING_EVENT_LIMIT;
+    this.catchUpGraceMs = options.catchUpGraceMs ?? DEFAULT_CATCH_UP_GRACE_MS;
+    this.catchUpMaxBackoffMs = options.catchUpMaxBackoffMs ?? DEFAULT_CATCH_UP_MAX_BACKOFF_MS;
   }
 
   /** Starts a shell stream for each newly online peer and stops it for the rest. */
@@ -116,7 +159,14 @@ export class PeerSubscriptionManager {
     }
     let subscription = byThread.get(threadId);
     if (!subscription) {
-      subscription = { leases: 0, fence: undefined, pending: [], active: false, attempt: 0 };
+      subscription = {
+        leases: 0,
+        fence: undefined,
+        pending: [],
+        active: false,
+        attempt: 0,
+        catchUp: createCatchUpState(),
+      };
       byThread.set(threadId, subscription);
     }
     subscription.leases++;
@@ -188,6 +238,7 @@ export class PeerSubscriptionManager {
       if (!subscription.active) continue;
       subscription.fence = undefined;
       subscription.pending = [];
+      this.resetCatchUp(subscription);
     }
   }
 
@@ -203,6 +254,9 @@ export class PeerSubscriptionManager {
   dispose(): void {
     if (this.disposed) return;
     for (const environmentId of this.peers.keys()) this.stopPeer(environmentId);
+    for (const byThread of this.threads.values()) {
+      for (const subscription of byThread.values()) this.resetCatchUp(subscription);
+    }
     this.threads.clear();
     this.cursors.clear();
     this.disposed = true;
@@ -255,6 +309,7 @@ export class PeerSubscriptionManager {
       subscription.active = false;
       subscription.fence = undefined;
       subscription.pending = [];
+      this.resetCatchUp(subscription);
       void peer.api
         .request(ORCHESTRATION_WS_METHODS.unsubscribeThread, { threadId })
         .catch(ignoreFailure);
@@ -274,6 +329,7 @@ export class PeerSubscriptionManager {
     const cursor = this.readCursor(environmentId, threadId);
     subscription.active = true;
     subscription.pending = [];
+    this.resetCatchUp(subscription);
     // With a valid cursor the server replays only the gap, so events past it apply directly.
     subscription.fence = cursor;
     const attempt = ++subscription.attempt;
@@ -303,6 +359,7 @@ export class PeerSubscriptionManager {
     subscription.active = false;
     subscription.fence = undefined;
     subscription.pending = [];
+    this.resetCatchUp(subscription);
     const peer = this.peers.get(environmentId);
     if (!peer) return;
     void peer.api
@@ -339,7 +396,12 @@ export class PeerSubscriptionManager {
     }
     if (item.kind === "snapshot") {
       const sequence = item.snapshot.snapshotSequence;
-      this.options.store.syncShellSnapshot(environmentId, item.snapshot);
+      const detailAhead = this.threadsWithDetailPast(environmentId, sequence);
+      this.options.store.syncShellSnapshot(
+        environmentId,
+        item.snapshot,
+        detailAhead.size > 0 ? { keepDetailTurnStateThreadIds: detailAhead } : undefined,
+      );
       peer.shellFence = sequence;
       const pending = peer.shellPending;
       peer.shellPending = [];
@@ -366,7 +428,133 @@ export class PeerSubscriptionManager {
   ): void {
     if (peer.shellFence === undefined || event.sequence <= peer.shellFence) return;
     peer.shellFence = event.sequence;
-    this.options.store.applyShellEvent(environmentId, event);
+    // The shell and thread streams are not ordered against each other: an upsert queued behind
+    // a busy relay can land after the detail events past it. Those already set the thread's
+    // session and latest turn, so the older shell values must not replace them.
+    const detailAhead =
+      event.kind === "thread-upserted" &&
+      this.threadsWithDetailPast(environmentId, event.sequence).has(event.thread.id);
+    this.options.store.applyShellEvent(
+      environmentId,
+      event,
+      detailAhead ? { keepDetailTurnState: true } : undefined,
+    );
+    if (event.kind === "thread-upserted") {
+      this.noteShellAhead(environmentId, event.thread.id, event.sequence);
+    }
+  }
+
+  /**
+   * Catch-up watchdog. The shell stream names every event that touched a thread, so a shell
+   * sequence beyond the thread's detail fence means the detail stream owes events. Usually they
+   * are a moment behind; when they are still missing after a grace (a stalled or overflowed relay
+   * stream), the thread resumes from its cursor, which replays the gap in one batch. Each target
+   * sequence is requested once, requests never overlap, and the wait grows while they change
+   * nothing, so events no detail stream carries cannot make this loop.
+   */
+  private noteShellAhead(environmentId: EnvironmentId, threadId: ThreadId, sequence: number): void {
+    const subscription = this.activeThread(environmentId, threadId);
+    if (!subscription || subscription.fence === undefined || sequence <= subscription.fence) return;
+    const state = subscription.catchUp;
+    state.target = Math.max(state.target, sequence);
+    if (state.timer === null) this.armCatchUp(environmentId, threadId, subscription);
+  }
+
+  private armCatchUp(
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+    subscription: ThreadSubscription,
+  ): void {
+    const state = subscription.catchUp;
+    const delay = Math.min(this.catchUpGraceMs * 2 ** state.streak, this.catchUpMaxBackoffMs);
+    state.timer = setTimeout(() => {
+      state.timer = null;
+      this.checkCatchUp(environmentId, threadId, subscription);
+    }, delay);
+  }
+
+  private checkCatchUp(
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+    subscription: ThreadSubscription,
+  ): void {
+    const state = subscription.catchUp;
+    if (this.disposed || !subscription.active || subscription.fence === undefined) return;
+    // Caught up, or already asked for this target: what remains is not detail the stream owes.
+    if (subscription.fence >= state.target || state.requestedTarget >= state.target) return;
+    if (state.inFlight) {
+      this.armCatchUp(environmentId, threadId, subscription);
+      return;
+    }
+    this.requestCatchUp(environmentId, threadId, subscription, state.target);
+    this.armCatchUp(environmentId, threadId, subscription);
+  }
+
+  private requestCatchUp(
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+    subscription: ThreadSubscription,
+    target: number,
+  ): void {
+    const peer = this.peers.get(environmentId);
+    const state = subscription.catchUp;
+    if (!peer || state.inFlight) return;
+    state.inFlight = true;
+    state.requestedTarget = Math.max(state.requestedTarget, target);
+    state.streak += 1;
+    state.lastRequestAt = Date.now();
+    void peer.api
+      .request(
+        ORCHESTRATION_WS_METHODS.subscribeThread,
+        this.buildThreadSubscribeInput(environmentId, threadId),
+      )
+      .catch(ignoreFailure)
+      .finally(() => {
+        state.inFlight = false;
+      });
+  }
+
+  /**
+   * Resumes every open thread of `environmentId` (all peers when omitted) from its cursor, for a
+   * window that just regained focus or a relay that just came back. Rate limited per thread.
+   */
+  catchUpOpenThreads(environmentId?: EnvironmentId): void {
+    if (this.disposed) return;
+    const now = Date.now();
+    for (const [peerId, byThread] of this.threads) {
+      if (environmentId !== undefined && peerId !== environmentId) continue;
+      for (const [threadId, subscription] of byThread) {
+        const state = subscription.catchUp;
+        if (
+          !subscription.active ||
+          subscription.fence === undefined ||
+          state.inFlight ||
+          now - state.lastRequestAt < MIN_CATCH_UP_INTERVAL_MS
+        ) {
+          continue;
+        }
+        this.requestCatchUp(peerId, threadId, subscription, subscription.fence);
+      }
+    }
+  }
+
+  private resetCatchUp(subscription: ThreadSubscription): void {
+    const state = subscription.catchUp;
+    if (state.timer !== null) clearTimeout(state.timer);
+    subscription.catchUp = createCatchUpState();
+  }
+
+  /** Open threads whose detail stream has applied every event up to `sequence`. */
+  private threadsWithDetailPast(
+    environmentId: EnvironmentId,
+    sequence: number,
+  ): ReadonlySet<ThreadId> {
+    const ahead = new Set<ThreadId>();
+    for (const [threadId, subscription] of this.threads.get(environmentId) ?? []) {
+      if (subscription.active && subscription.fence !== undefined && subscription.fence >= sequence)
+        ahead.add(threadId);
+    }
+    return ahead;
   }
 
   private handleThreadItem(
@@ -383,6 +571,7 @@ export class PeerSubscriptionManager {
       const sequence = item.snapshot.snapshotSequence;
       this.options.store.syncThreadDetail(environmentId, item.snapshot.thread);
       subscription.fence = sequence;
+      subscription.catchUp.streak = 0;
       this.writeCursor(environmentId, threadId, sequence);
       const pending = subscription.pending;
       subscription.pending = [];
@@ -433,6 +622,7 @@ export class PeerSubscriptionManager {
     if (fresh.length === 0) return;
     this.options.store.applyThreadEvents(environmentId, fresh);
     subscription.fence = fence;
+    subscription.catchUp.streak = 0;
     this.writeCursor(environmentId, threadId, fence);
   }
 

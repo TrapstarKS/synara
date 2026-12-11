@@ -48,6 +48,7 @@ export function gateProjectAgentServiceForStable(
     getOverview: refuse,
     getConfigView: refuse,
     listHubs: refuse,
+    resolveRepositoryPaths: refuse,
     listSummaries: () => Effect.succeed({ summaries: [] }),
     configure: refuse,
     linkProject: refuse,

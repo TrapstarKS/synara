@@ -1060,6 +1060,36 @@ describe("hasLiveTurnTailWork", () => {
     ).toBe(true);
   });
 
+  it("keeps a started turn live when the session row still reads starting", () => {
+    const openTask = makeActivity({
+      id: "task-started-2",
+      kind: "task.started",
+      summary: "Repo scan started",
+      turnId: "turn-1",
+      payload: {
+        taskId: "task-2",
+        taskType: "index",
+        title: "Repo scan",
+      },
+    });
+    expect(
+      hasLiveTurnTailWork({
+        latestTurn: { ...latestTurn, startedAt: "2026-04-13T00:00:01.000Z" },
+        messages: [],
+        activities: [openTask],
+        session: { orchestrationStatus: "starting" },
+      }),
+    ).toBe(true);
+    expect(
+      hasLiveTurnTailWork({
+        latestTurn,
+        messages: [],
+        activities: [openTask],
+        session: { orchestrationStatus: "starting" },
+      }),
+    ).toBe(false);
+  });
+
   it("ignores tool lifecycle bookkeeping once the visible answer is done", () => {
     expect(
       hasLiveTurnTailWork({

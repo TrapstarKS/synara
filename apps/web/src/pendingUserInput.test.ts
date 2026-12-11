@@ -5,6 +5,7 @@ import {
   derivePendingUserInputProgress,
   hasCompletePendingUserInputAnswers,
   resolvePendingUserInputAnswer,
+  resolvePendingUserInputComposerAnswerOverrides,
   setPendingUserInputCustomAnswer,
   splitRecommendedOptionLabel,
   togglePendingUserInputOptionSelection,
@@ -246,5 +247,34 @@ describe("splitRecommendedOptionLabel", () => {
       label: "(Recommended)",
       recommended: false,
     });
+  });
+});
+
+describe("resolvePendingUserInputComposerAnswerOverrides", () => {
+  it("makes the composer text the active question's custom answer", () => {
+    expect(
+      resolvePendingUserInputComposerAnswerOverrides({
+        activeQuestionId: "scope",
+        currentDraftAnswers: { scope: { selectedOptionLabels: ["Small"] } },
+        text: "Only the API layer",
+      }),
+    ).toEqual({ scope: { customAnswer: "Only the API layer" } });
+  });
+
+  it("applies nothing for blank text, so the selected options answer", () => {
+    expect(
+      resolvePendingUserInputComposerAnswerOverrides({
+        activeQuestionId: "scope",
+        currentDraftAnswers: { scope: { selectedOptionLabels: ["Small"] } },
+        text: "  \n",
+      }),
+    ).toBeUndefined();
+    expect(
+      resolvePendingUserInputComposerAnswerOverrides({
+        activeQuestionId: null,
+        currentDraftAnswers: undefined,
+        text: "text",
+      }),
+    ).toBeUndefined();
   });
 });

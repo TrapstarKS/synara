@@ -4,11 +4,17 @@
 //          Recent, Settled), with a per-computer filter. Composes the Activity logic.
 // Exports: buildAllDevicesModel, resolveAllDevicesActivityIso, resolveAllDevicesWorkingSinceIso,
 //          formatAllDevicesElapsed, ALL_DEVICES_RECENT_LIMIT, ALL_DEVICES_LOCAL_COMPUTER_KEY
+//          Hubs: each Hub of any computer is one row. Working while a member runs; Recent
+//          while it has an unseen result. Its member threads are never listed on their own.
 
-import type { ThreadId } from "@synara/contracts";
+import type { ProjectAgentSummary, ThreadId } from "@synara/contracts";
 
 import type { SidebarThreadSummary } from "../types";
-import { hasUnseenCompletion, type ThreadStatusPill } from "./Sidebar.logic";
+import {
+  hasUnseenCompletion,
+  resolveHubActivityIndicator,
+  type ThreadStatusPill,
+} from "./Sidebar.logic";
 import {
   groupActivityThreadsByComputer,
   isActivityThread,
@@ -29,10 +35,48 @@ export interface AllDevicesComputer {
   threadCount: number;
 }
 
+/** One Hub of any computer, as the All devices view lists it. */
+export interface AllDevicesHubInput {
+  /** Unique across computers, e.g. `local:<projectId>` or `peer:<environmentId>:<projectId>`. */
+  key: string;
+  /** The Hub's label, already resolved by the caller. */
+  name: string;
+  /** `computer:local`, or `computer:<key>` for a paired computer (same keys as the threads). */
+  computerKey: string;
+  /** Null for this computer. */
+  hostName: string | null;
+  /** The configured coordinator's thread; clicking the Hub row opens it. */
+  coordinatorThreadId: ThreadId;
+  /** Coordinator and every member thread; their statuses decide the Hub's state. */
+  statusThreads: readonly SidebarThreadSummary[];
+  summary: Pick<ProjectAgentSummary, "coordinatorIcon" | "coordinatorColor"> | null;
+  onOpen: () => void;
+}
+
+/** A Hub row: the running member count, or the unseen result it is finished with. */
+export interface AllDevicesHub {
+  key: string;
+  name: string;
+  computerKey: string;
+  hostName: string | null;
+  summary: AllDevicesHubInput["summary"];
+  onOpen: () => void;
+  /** Members with a running turn (or inside the working grace window). */
+  runningCount: number;
+  /** The Hub's own indicator: a Working pill while running, an unseen Completed pill otherwise. */
+  activity: ThreadStatusPill | null;
+  /** The latest activity across the Hub's threads, for the finished row's time. */
+  activityIso: string;
+}
+
 export interface AllDevicesModel {
   /** Waiting on the user (approval, question, plan, usage limit) or failed. */
   needsYou: SidebarThreadSummary[];
+  /** Hubs with running members, one row each; listed before the working threads. */
+  workingHubs: AllDevicesHub[];
   working: SidebarThreadSummary[];
+  /** Hubs that finished with an unseen result; listed before the recent threads. */
+  recentHubs: AllDevicesHub[];
   /** Pinned, then unread, then the latest other rows up to the recent limit. */
   recent: SidebarThreadSummary[];
   /** Marked Done, snoozed, and every quiet row past the recent limit. */
@@ -61,6 +105,7 @@ export interface AllDevicesInput {
   isInWorkingGrace?: (thread: SidebarThreadSummary) => boolean;
   preparingThreadIdSet?: ReadonlySet<ThreadId>;
   recentLimit?: number;
+  hubs?: readonly AllDevicesHubInput[];
 }
 
 function parseMs(value: string | null | undefined): number {
@@ -124,9 +169,59 @@ function needsYou(thread: SidebarThreadSummary, status: ThreadStatusPill | null)
   return status?.label === "Error" && hasUnseenCompletion(thread);
 }
 
+/** Groups the Hubs into rows: a Hub with running members is Working, a finished one Recent. */
+export function buildAllDevicesHubs(
+  hubs: readonly AllDevicesHubInput[],
+  statusOf: (thread: SidebarThreadSummary) => ThreadStatusPill | null,
+  isInWorkingGrace?: (thread: SidebarThreadSummary) => boolean,
+): { working: AllDevicesHub[]; finished: AllDevicesHub[] } {
+  const working: AllDevicesHub[] = [];
+  const finished: AllDevicesHub[] = [];
+  for (const hub of hubs) {
+    const statuses = hub.statusThreads.map((thread) => statusOf(thread));
+    const runningCount = hub.statusThreads.filter(
+      (thread, index) =>
+        resolveActivityPriorityTier(statuses[index] ?? null) === "working" ||
+        (isInWorkingGrace?.(thread) ?? false),
+    ).length;
+    const activity = resolveHubActivityIndicator(statuses);
+    const row: AllDevicesHub = {
+      key: hub.key,
+      name: hub.name,
+      computerKey: hub.computerKey,
+      hostName: hub.hostName,
+      summary: hub.summary,
+      onOpen: hub.onOpen,
+      runningCount,
+      activity,
+      activityIso: hub.statusThreads.reduce((latest, thread) => {
+        const iso = resolveAllDevicesActivityIso(thread);
+        return parseMs(iso) > parseMs(latest) ? iso : latest;
+      }, ""),
+    };
+    if (runningCount > 0) working.push(row);
+    else if (activity?.label === "Completed") finished.push(row);
+  }
+  working.sort(
+    (left, right) => right.runningCount - left.runningCount || left.key.localeCompare(right.key),
+  );
+  finished.sort(
+    (left, right) =>
+      parseMs(right.activityIso) - parseMs(left.activityIso) || left.key.localeCompare(right.key),
+  );
+  return { working, finished };
+}
+
 export function buildAllDevicesModel(input: AllDevicesInput): AllDevicesModel {
-  const eligible = input.threads.filter((thread) =>
-    isActivityThread(thread, input.preparingThreadIdSet?.has(thread.id)),
+  // A Hub's member threads belong to its row alone, so they are never listed individually.
+  const hubThreadIds = new Set<ThreadId>();
+  for (const hub of input.hubs ?? []) {
+    for (const thread of hub.statusThreads) hubThreadIds.add(thread.id);
+  }
+  const eligible = input.threads.filter(
+    (thread) =>
+      !hubThreadIds.has(thread.id) &&
+      isActivityThread(thread, input.preparingThreadIdSet?.has(thread.id)),
   );
   const groups = groupActivityThreadsByComputer(eligible, input.hostNameOf, input.computerKeyOf);
   const computers = groups.map((group) => ({
@@ -143,6 +238,13 @@ export function buildAllDevicesModel(input: AllDevicesInput): AllDevicesModel {
     computerFilter === null
       ? eligible
       : (groups.find((group) => group.key === computerFilter)?.threads ?? []);
+  const hubRows = buildAllDevicesHubs(
+    (input.hubs ?? []).filter(
+      (hub) => computerFilter === null || hub.computerKey === computerFilter,
+    ),
+    input.statusOf,
+    input.isInWorkingGrace,
+  );
 
   const needs: SidebarThreadSummary[] = [];
   const working: SidebarThreadSummary[] = [];
@@ -191,5 +293,14 @@ export function buildAllDevicesModel(input: AllDevicesInput): AllDevicesModel {
   settled.push(...quiet.slice(room));
   settled.sort(byActivityDesc);
 
-  return { needsYou: needs, working, recent, settled, computers, computerFilter };
+  return {
+    needsYou: needs,
+    workingHubs: hubRows.working,
+    working,
+    recentHubs: hubRows.finished,
+    recent,
+    settled,
+    computers,
+    computerFilter,
+  };
 }

@@ -613,6 +613,8 @@ const HubInstructions = Schema.String.check(Schema.isMaxLength(PROJECT_AGENT_DOC
 const HubLinkedProjectIds = Schema.Array(ProjectId).check(
   Schema.isMaxLength(HUB_SPEC_MAX_LINKED_PROJECTS),
 );
+const HubIcon = Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(64)));
+const HubColor = Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(32)));
 const HubMaxConcurrentWorkers = PositiveInt.check(
   Schema.isLessThanOrEqualTo(HUB_SPEC_MAX_CONCURRENT_WORKERS),
 );
@@ -629,6 +631,9 @@ export const HubSpec = Schema.Struct({
     Schema.withDecodingDefault(() => NEW_HUB_MAX_CONCURRENT_WORKERS),
   ),
   autoMemoryEnabled: Schema.optional(Schema.Boolean),
+  icon: Schema.optional(HubIcon),
+  coordinatorIcon: Schema.optional(HubIcon),
+  coordinatorColor: Schema.optional(HubColor),
   pickupThreadId: Schema.optional(ThreadId),
 });
 export type HubSpec = typeof HubSpec.Type;
@@ -646,6 +651,11 @@ export const HubConfigPatch = Schema.Struct({
   workerDefaults: Schema.optional(ProjectAgentWorkerRouting),
   maxConcurrentWorkers: Schema.optional(HubMaxConcurrentWorkers),
   autoMemoryEnabled: Schema.optional(Schema.Boolean),
+  icon: Schema.optional(HubIcon),
+  coordinatorIcon: Schema.optional(HubIcon),
+  coordinatorColor: Schema.optional(HubColor),
+  /** Repositories to remove from the hub; always needs the owner, like unlinking in settings. */
+  unlinkedProjectIds: Schema.optional(HubLinkedProjectIds),
   lifecycle: Schema.optional(HubLifecycleAction),
   expectedRevision: ProjectAgentRevision,
 });

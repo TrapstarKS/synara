@@ -82,6 +82,11 @@ const harness = (prefix: string) =>
     };
   });
 
+const unfinished = (threadId: string, messageId: string) => ({
+  pin: { threadId, runId: null, messageId },
+  result: null,
+});
+
 layer("thread coordination views", (it) => {
   it.effect("reads exact pending targets without borrowing a later run's approval or success", () =>
     Effect.gen(function* () {
@@ -147,6 +152,49 @@ layer("thread coordination views", (it) => {
         accepted: false,
       });
       expect((yield* h.service.list({ threadId: h.caller })).waits).toHaveLength(0);
+    }),
+  );
+
+  it.effect("cancelling a card also cancels older waits hidden behind it, and only those", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("hidden-cancel");
+      const older = "2026-10-01T09:00:00.000Z";
+      // An older wait for the same worker: the panel hides it behind the newer card.
+      yield* h.sql`INSERT INTO agent_gateway_waits
+        (wait_id, caller_thread_id, caller_turn_id, request_json, targets_json, registered_sequence, created_at)
+        VALUES ('hidden-cancel:older', ${h.caller}, 'hidden-cancel:older-turn', '{}',
+          ${JSON.stringify([unfinished(h.child, "hidden-cancel:old-request")])}, 0, ${older})`;
+      // An older wait that also covers another thread stays visible and stays armed.
+      yield* h.sql`INSERT INTO agent_gateway_waits
+        (wait_id, caller_thread_id, caller_turn_id, request_json, targets_json, registered_sequence, created_at)
+        VALUES ('hidden-cancel:other', ${h.caller}, 'hidden-cancel:other-turn', '{}',
+          ${JSON.stringify([
+            unfinished(h.child, "hidden-cancel:other-request"),
+            unfinished("hidden-cancel:other-child", "hidden-cancel:other-child-request"),
+          ])}, 0, ${older})`;
+      expect((yield* h.service.list({ threadId: h.caller })).waits.map((w) => w.waitId)).toEqual([
+        h.waitId,
+        "hidden-cancel:other",
+      ]);
+
+      expect(yield* h.service.cancelWait({ threadId: h.caller, waitId: h.waitId })).toEqual({
+        accepted: true,
+      });
+      const states = yield* h.sql<{ waitId: string; state: string }>`
+        SELECT wait_id AS "waitId", state FROM agent_gateway_waits
+        WHERE caller_thread_id = ${h.caller} ORDER BY wait_id`;
+      expect(states).toEqual([
+        { waitId: "hidden-cancel:older", state: "cancelled" },
+        { waitId: "hidden-cancel:other", state: "waiting" },
+        { waitId: h.waitId, state: "cancelled" },
+      ]);
+      expect((yield* h.service.list({ threadId: h.caller })).waits.map((w) => w.waitId)).toEqual([
+        "hidden-cancel:other",
+      ]);
+      const notices = yield* makeNoticeRepository;
+      expect(
+        (yield* notices.listPending(h.caller)).map((notice) => notice.dedupeKey).toSorted(),
+      ).toEqual([`wait:hidden-cancel:older:cancelled`, `wait:${h.waitId}:cancelled`]);
     }),
   );
 

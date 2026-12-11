@@ -25,9 +25,10 @@ import { FastModeBadgeIcon } from "../FastModeBadgeIcon";
 import { formatThreadModelSummaryLabel, resolveThreadModelSummary } from "~/lib/threadModelSummary";
 import { cn } from "~/lib/utils";
 import { useAutomations } from "~/routes/-automations.shared";
-import { useStore } from "~/store";
+import { useChatScopedStore } from "~/components/chat/chatEnvironmentScope";
 import { SOFT_SURFACE_FILL_CLASS_NAME } from "~/surfaceStyles";
 import { createSidebarThreadSummariesSelector } from "~/storeSelectors";
+import type { AppState } from "~/storeState";
 import type { SidebarThreadSummary } from "~/types";
 
 import {
@@ -61,9 +62,11 @@ import {
   type ProjectFocusRow,
 } from "./projectPanel.logic";
 import { useProjectAgent } from "./useProjectAgent";
+import { useIsPeerHubEnvironment } from "./useProjectAgentApi";
 import { useProjectAgentSummaries } from "./useProjectAgentSummaries";
 import { useTranslation } from "~/i18n";
 
+const selectProjects = (state: AppState) => state.projects;
 const EMPTY_SIDEBAR_THREADS: readonly SidebarThreadSummary[] = [];
 const EMPTY_GROUP_THREAD_ROWS: readonly GroupThreadRowData[] = [];
 const EMPTY_GROUP_PULL_REQUEST_ROWS: readonly GroupPullRequestRow[] = [];
@@ -130,6 +133,9 @@ export function ProjectPanel({
   onSettingsDialogOpenChange,
 }: ProjectPanelProps) {
   const { t } = useTranslation();
+  // A paired computer's Hub is read here and managed on that computer: settings, goal control,
+  // editing, pull requests and automations (this computer's own) stay out of it.
+  const readOnly = useIsPeerHubEnvironment();
 
   const [internalDialogOpen, setInternalDialogOpen] = useState(false);
   const agentDialogOpen = settingsDialogOpen ?? internalDialogOpen;
@@ -143,8 +149,9 @@ export function ProjectPanel({
   });
   const { summariesByProjectId } = useProjectAgentSummaries();
   const selectSidebarThreads = useMemo(() => createSidebarThreadSummariesSelector(), []);
-  const sidebarThreads = useStore(selectSidebarThreads);
-  const allProjects = useStore((state) => state.projects);
+  // A paired computer's Hub reads that computer's threads and projects.
+  const sidebarThreads = useChatScopedStore(selectSidebarThreads);
+  const allProjects = useChatScopedStore(selectProjects);
   const projectNameById = useMemo(
     () => new Map(allProjects.map((project) => [project.id, project.name] as const)),
     [allProjects],
@@ -248,7 +255,7 @@ export function ProjectPanel({
 
   const pullRequestsByThreadId = useThreadPullRequests({
     // A closed (or unconfigured) panel registers zero queries — no work off-view.
-    threads: open && configured ? groupThreads : EMPTY_SIDEBAR_THREADS,
+    threads: open && configured && !readOnly ? groupThreads : EMPTY_SIDEBAR_THREADS,
     projectCwdById,
   });
   const automations = useAutomations();
@@ -328,6 +335,11 @@ export function ProjectPanel({
           }),
     [automations.data.definitions, projectId, memberThreadIds],
   );
+  // Pull requests and automations are this computer's own data: a paired computer's Hub shows
+  // its context documents only.
+  const panelSections = readOnly
+    ? GROUP_PANEL_SECTIONS.filter((section) => section.id === "context")
+    : GROUP_PANEL_SECTIONS;
   const sectionCounts: Record<GroupPanelSectionId, number> = {
     "pull-requests": pullRequestRows.length,
     automations: scopedAutomations.length,
@@ -351,7 +363,7 @@ export function ProjectPanel({
         <div className="flex items-center gap-0.5">
           {configured ? (
             <>
-              {agent.overview?.goal?.status === "active" ? (
+              {!readOnly && agent.overview?.goal?.status === "active" ? (
                 <IconButton
                   type="button"
                   label={t("chat:pauseGoal")}
@@ -360,7 +372,7 @@ export function ProjectPanel({
                   <PauseIcon className="size-3.5" />
                 </IconButton>
               ) : null}
-              {agent.overview?.goal?.status === "paused" ? (
+              {!readOnly && agent.overview?.goal?.status === "paused" ? (
                 <IconButton
                   type="button"
                   label={t("chat:resumeGoal")}
@@ -369,14 +381,16 @@ export function ProjectPanel({
                   <PlayIcon className="size-3.5" />
                 </IconButton>
               ) : null}
-              <IconButton
-                type="button"
-                label={t("workspace:hubSettings")}
-                tooltip={t("workspace:hubSettings")}
-                onClick={() => setAgentDialogOpen(true)}
-              >
-                <SettingsIcon className="size-3.5" />
-              </IconButton>
+              {readOnly ? null : (
+                <IconButton
+                  type="button"
+                  label={t("workspace:hubSettings")}
+                  tooltip={t("workspace:hubSettings")}
+                  onClick={() => setAgentDialogOpen(true)}
+                >
+                  <SettingsIcon className="size-3.5" />
+                </IconButton>
+              )}
             </>
           ) : null}
           <IconButton
@@ -504,7 +518,7 @@ export function ProjectPanel({
             />
 
             <div className={GROUP_PANEL_TILE_CLASS_NAME}>
-              {GROUP_PANEL_SECTIONS.map((section) => {
+              {panelSections.map((section) => {
                 const isOpen = openSection === section.id;
                 const regionId = `${sectionsRegionId}-${section.id}`;
                 const count = sectionCounts[section.id];
@@ -551,7 +565,7 @@ export function ProjectPanel({
                               <ProjectContextFile
                                 key={document.logicalPath}
                                 logicalPath={document.logicalPath}
-                                editable={document.editable}
+                                editable={document.editable && !readOnly}
                                 enabled={open && isOpen}
                                 projectId={projectId}
                                 agent={agent}
@@ -580,7 +594,7 @@ export function ProjectPanel({
       <SidePanelOverlay open={open} variant={variant} cardClassName="max-h-full w-72">
         {content}
       </SidePanelOverlay>
-      {projectId !== null ? (
+      {projectId !== null && !readOnly ? (
         <GroupSettingsDialog
           key={projectId}
           open={agentDialogOpen}

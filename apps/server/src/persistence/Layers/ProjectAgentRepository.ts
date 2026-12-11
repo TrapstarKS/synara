@@ -44,18 +44,18 @@ import {
   normalizeDigestError,
 } from "../Services/ProjectAgentRepository.ts";
 
-// Previous versions stored one outcome per worker in this key. Adapt oversized
-// roll-ups on read so their durable inbox IDs, dedupe keys and cursor order survive.
+// Previous versions stored one outcome per worker in this key, and partial roll-ups
+// appended one status per peer to it, so any row can exceed the 256-char source id
+// limit. Adapt oversized ids on read (any event type) into a bounded, stable hash so
+// their durable inbox IDs, dedupe keys and cursor order survive and one bad row never
+// fails the whole inbox read.
+const MAX_SOURCE_EVENT_ID_LENGTH = 256;
 function decodeInboxRow(row: Record<string, unknown>) {
   const source = row.sourceEventId;
-  const legacyRollup =
-    row.eventType === "workers.settled" &&
-    typeof source === "string" &&
-    source.length > 256 &&
-    source.startsWith("worker-batch:");
+  const oversized = typeof source === "string" && source.length > MAX_SOURCE_EVENT_ID_LENGTH;
   return Schema.decodeUnknownEffect(ProjectInboxEvent)({
     ...row,
-    sourceEventId: legacyRollup
+    sourceEventId: oversized
       ? `worker-batch:legacy:${createHash("sha256").update(source).digest("hex")}`
       : source,
     eligibleWake: row.eligibleWake === 1 || row.eligibleWake === true,

@@ -7,6 +7,7 @@ import {
   type ModelSelection,
   type OrchestrationSettleTurnDispatchResult,
 } from "@synara/contracts";
+import { PEER_PROJECTLESS_CHAT_PROJECT_ID } from "@synara/shared/peerSessionPolicy";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComposerImageAttachment } from "../../composerDraftDomain";
 import type { ComposerTurnApi } from "../../lib/composerTurnSettlement";
@@ -337,6 +338,7 @@ describe("pressSendToPeer", () => {
       draftThreadId: DRAFT,
       environmentId: PEER,
       projectId: PROJECT,
+      projectless: false,
       modelSlug: null,
       orchestraWorker: null,
       createCommand: null,
@@ -360,7 +362,7 @@ describe("pressSendToPeer", () => {
 
   it.each([
     [{ online: false }, "workspace:peerComposer_offline"],
-    [{ project: null }, "workspace:peerComposer_chooseProjectFirst"],
+    [{ project: null, projectless: false }, "workspace:peerComposer_chooseProjectFirst"],
     [{ modelSelection: null, baseSelection: null }, "workspace:peerThread_noModel"],
     [{ modelSelection: null }, "workspace:peerThread_loadError"],
   ] as const)("refuses %o before sending anything", async (overrides, message) => {
@@ -374,6 +376,44 @@ describe("pressSendToPeer", () => {
     });
     expect(result.kind === "error" ? result.message : "").toContain(message);
     expect(dispatchCommand).not.toHaveBeenCalled();
+  });
+
+  it("starts a chat without a project with the reserved project id and no path", async () => {
+    const { api, dispatchCommand } = fakeApi();
+    dispatchCommand.mockResolvedValue({ sequence: 1 });
+    const result = await pressSendToPeer({
+      target: target({ project: null, projectless: true }),
+      text: "plan the launch",
+      api,
+      t,
+    });
+    expect(result).toMatchObject({ kind: "sent", environmentId: PEER });
+    const create = dispatchCommand.mock.calls[0]![0] as PeerThreadCreateCommand;
+    expect(create).toMatchObject({
+      type: "thread.create",
+      projectId: PEER_PROJECTLESS_CHAT_PROJECT_ID,
+      branch: null,
+      worktreePath: null,
+    });
+    expect("workingDirectory" in create).toBe(false);
+    expect("workspaceRoot" in create).toBe(false);
+  });
+
+  it("carries the chosen access mode into the new chat, defaulting to approval-required", async () => {
+    const { api, dispatchCommand } = fakeApi();
+    dispatchCommand.mockResolvedValue({ sequence: 1 });
+    await pressSendToPeer({ target: target(), text: "one", runtimeMode: "full-access", api, t });
+    expect(dispatchCommand.mock.calls[0]![0]).toMatchObject({
+      type: "thread.create",
+      runtimeMode: "full-access",
+    });
+    dispatchCommand.mockClear();
+    useComposerPeerSelectionStore.setState(useComposerPeerSelectionStore.getInitialState(), true);
+    await pressSendToPeer({ target: target(), text: "two", api, t });
+    expect(dispatchCommand.mock.calls[0]![0]).toMatchObject({
+      type: "thread.create",
+      runtimeMode: "approval-required",
+    });
   });
 
   it("refuses a draft flagged with attachments the caller could not supply", async () => {

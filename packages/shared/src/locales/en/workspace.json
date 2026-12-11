@@ -503,6 +503,8 @@
   "allDevices_working": "Working",
   "allDevices_recent": "Recent",
   "allDevices_settled": "Settled",
+  "allDevices_hubRunning_one": "{{count}} running",
+  "allDevices_hubRunning_other": "{{count}} running",
   "terminal_taskCompleted": "Terminal task completed",
   "toast_unableToOpenTerminal": "Unable to open terminal",
   "toast_unableToUnpinProject": "Unable to unpin project",

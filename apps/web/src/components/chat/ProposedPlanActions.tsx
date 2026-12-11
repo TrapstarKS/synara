@@ -6,6 +6,7 @@ import {
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { ArrowDownIcon, ArrowUpIcon, CopyIcon } from "~/lib/icons";
 import { cn } from "~/lib/utils";
+import { useEnvironmentApi } from "~/lib/peers/EnvironmentApiProvider";
 import { readNativeApi } from "~/nativeApi";
 import { IconButton } from "../ui/icon-button";
 import { toastManager } from "../ui/toast";
@@ -31,6 +32,9 @@ export const ProposedPlanActions = memo(function ProposedPlanActions({
   iconClassName,
 }: ProposedPlanActionsProps) {
   const { t } = useTranslation();
+  // A remote (peer) thread's folder is on that computer: this window's server must never write
+  // the plan to the same path on this computer.
+  const localWorkspaceRoot = useEnvironmentApi().kind === "peer" ? undefined : workspaceRoot;
 
   const variant = variantProp ?? "outline";
   const [isDownloading, setIsDownloading] = useState(false);
@@ -56,7 +60,7 @@ export const ProposedPlanActions = memo(function ProposedPlanActions({
 
   const handleDownload = () => {
     const api = readNativeApi();
-    if (!api || !workspaceRoot) {
+    if (!api || !localWorkspaceRoot) {
       toastManager.add({
         type: "error",
         title: t("chat:proposedPlan_workspaceUnavailable"),
@@ -68,7 +72,7 @@ export const ProposedPlanActions = memo(function ProposedPlanActions({
     setIsDownloading(true);
     void api.projects
       .writeFile({
-        cwd: workspaceRoot,
+        cwd: localWorkspaceRoot,
         relativePath: `.plan/${filename}`,
         contents: markdown,
       })

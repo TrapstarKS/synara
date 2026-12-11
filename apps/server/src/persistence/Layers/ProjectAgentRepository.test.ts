@@ -435,6 +435,26 @@ layer("ProjectAgentRepository", (it) => {
     }),
   );
 
+  it.effect("tolerates an over-long non-roll-up inbox id instead of failing the inbox read", () =>
+    Effect.gen(function* () {
+      const repo = yield* ProjectAgentRepository;
+      const sql = yield* SqlClient.SqlClient;
+      const project = ProjectId.makeUnsafe("project-overlong-inbox");
+      const id = ProjectInboxEventId.makeUnsafe("overlong-source");
+      const source = `worker-batch:hub-work-batch:${"x".repeat(40)}:${Array(60).fill("needs-user").join("|")}`;
+      assert.isAbove(source.length, 256);
+      yield* sql`INSERT INTO project_agent_event_inbox
+        (inbox_id, project_id, source_thread_id, source_event_id, event_type, eligible_wake, created_at)
+        VALUES (${id}, ${project}, 'worker', ${source}, 'worker.completed', 1, ${now})`;
+      const page = yield* repo.listInboxAfter({ projectId: project, limit: 10 });
+      assert.deepEqual(
+        page.map((row) => row.id),
+        [id],
+      );
+      assert.match(page[0]!.sourceEventId, /^worker-batch:legacy:[0-9a-f]{64}$/u);
+    }),
+  );
+
   it.effect("allocates activity sequences atomically across concurrent appends", () =>
     Effect.gen(function* () {
       const repository = yield* ProjectAgentRepository;

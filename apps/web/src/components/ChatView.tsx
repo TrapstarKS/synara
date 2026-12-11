@@ -115,6 +115,7 @@ import {
   readEnvironmentDispatchCommand,
 } from "~/lib/peers/environmentApi";
 import { retryPeerThreadDetailSync } from "~/lib/peers/PeerEnvironmentSubscriptions";
+import { readNativeApi } from "~/nativeApi";
 import { dispatchThreadSnoozedUntil, resolveSnoozeDeadline } from "~/lib/threadSnooze";
 import {
   ChatLinkActionsContext,
@@ -192,7 +193,7 @@ import {
 import { formatShortcutLabel, shortcutLabelForCommand } from "../keybindings";
 import { isHomeChatContainerProject } from "../lib/chatProjects";
 import { resolveDraftFallbackModelSelection } from "../lib/draftFallbackModelSelection";
-import { isGroupContainerProject } from "../lib/groupProjects";
+import { isGroupContainerProject, isPeerGroupContainerProject } from "../lib/groupProjects";
 import { appendComposerPromptText } from "../lib/chatReferences";
 import { createPastedTextDraft } from "../lib/composerPastedText";
 import {
@@ -338,6 +339,7 @@ import {
   resolveChatPeerEnvironmentId,
   isChatPeerComputerOffline,
   resolveChatThreadControls,
+  resolveRemoteComposerSendRoute,
   scopeChatStoreSelector,
   selectChatEnvironmentState,
 } from "./ChatView.logic";
@@ -456,7 +458,11 @@ import {
 } from "./chat/ComposerPeerControls";
 import { pressSendToPeer } from "./chat/composerPeerSend";
 import { readPeerAttachmentUploader } from "../lib/peers/peerAttachmentUpload";
-import { chooseComposerPeerProject } from "../lib/peers/composerPeerTarget";
+import { peerSeenAt } from "../lib/peers/peerThreadActions";
+import {
+  chooseComposerPeerChats,
+  chooseComposerPeerProject,
+} from "../lib/peers/composerPeerTarget";
 import { ProviderHealthBanner } from "./chat/ProviderHealthBanner";
 import { resolveProviderModelLabel } from "./chat/ProviderModelPicker";
 import { isMissingCheckpointBaselineActivity } from "../workLog";
@@ -1510,12 +1516,16 @@ export default function ChatView({
     homeDir,
     chatWorkspaceRoot,
   });
-  const isGroupContainer = isGroupContainerProject(activeProject, {
-    homeDir,
-    chatWorkspaceRoot,
-    studioWorkspaceRoot,
-    groupsWorkspaceRoot,
-  });
+  // A paired computer's Hub container is told by kind: its folder is not under this
+  // computer's Groups root.
+  const isGroupContainer = peerEnvironmentId
+    ? isPeerGroupContainerProject(activeProject)
+    : isGroupContainerProject(activeProject, {
+        homeDir,
+        chatWorkspaceRoot,
+        studioWorkspaceRoot,
+        groupsWorkspaceRoot,
+      });
   // A mate is a Hub, but its chat is SynMate's: no Hubs panel, Library or coordinator chips.
   const isMateHub = useIsMateProject(activeProject?.id);
   const isContainerLandingProject = isHomeChatContainer || isGroupContainer;
@@ -1738,7 +1748,7 @@ export default function ChatView({
     )?.lastVisitedAt;
     const lastVisitedAt = visitedAt ? Date.parse(visitedAt) : NaN;
     if (!Number.isNaN(lastVisitedAt) && lastVisitedAt >= turnCompletedAt) return;
-    const seenAt = new Date().toISOString();
+    const seenAt = peerSeenAt(new Date().toISOString(), activeTurnCompletedAt);
     const advanced = useStore
       .getState()
       .markEnvironmentThreadVisited(
@@ -1835,6 +1845,8 @@ export default function ChatView({
   const composerPeerTarget = useComposerPeerTarget(
     isLocalDraftThread && !peerEnvironmentId ? threadId : null,
     selectedModelSelection,
+    undefined,
+    runtimeMode,
   );
   useDraftProviderPrewarm({
     threadId,
@@ -2041,6 +2053,7 @@ export default function ChatView({
     onToggleActivePendingUserInputOption,
     onChangeActivePendingUserInputCustomAnswer,
     onAdvanceActivePendingUserInput,
+    onSubmitActivePendingUserInputText,
     onPreviousActivePendingUserInputQuestion,
   } = useChatPendingInteractions({
     environmentApi,
@@ -2196,6 +2209,9 @@ export default function ChatView({
     interactionMode === "plan" &&
     latestTurnSettled &&
     hasActionableProposedPlan(activeProposedPlan);
+  // The plan a paired computer's Send implements or refines, when one is settled.
+  const remoteSettledPlanMarkdown =
+    showPlanFollowUpPrompt && activeProposedPlan ? activeProposedPlan.planMarkdown : null;
 
   const {
     localDispatch,
@@ -2512,6 +2528,8 @@ export default function ChatView({
   const showCoordinatorSuggestions =
     isGroupContainer &&
     !isMateHub &&
+    // Setting a Hub up (goal, instructions, linked projects) happens on its own computer.
+    !peerEnvironmentId &&
     coordinatorSuggestionChips.length > 0 &&
     shouldShowCoordinatorSuggestions({
       isCoordinatorThread: isCoordinatorConversation,
@@ -2894,9 +2912,10 @@ export default function ChatView({
   );
   const onRespondToClaudeCacheReview = useCallback(
     async (review: PendingClaudeCacheReview, decision: ClaudeCacheReviewDecision) => {
-      const api = environmentApi.readNativeApi();
-      if (!api) throw new Error("Reconnect before choosing how to resume.");
-      await api.orchestration.dispatchCommand({
+      // A peer chat answers on that computer, through its relay socket.
+      const dispatchCommand = readEnvironmentDispatchCommand(environmentApi);
+      if (!dispatchCommand) throw new Error("Reconnect before choosing how to resume.");
+      await dispatchCommand({
         type: "thread.claude-cache.respond",
         commandId: newCommandId(),
         threadId,
@@ -3968,6 +3987,7 @@ export default function ChatView({
     selectedModelSelection,
     activeProviderStatus,
     scheduleComposerFocus,
+    environmentApi,
   });
   // The dismissal ref is written here, not inside a state updater: React may replay updaters.
   const togglePlanSidebar = useCallback(() => {
@@ -4494,9 +4514,9 @@ export default function ChatView({
   }, [onInterrupt, t]);
 
   const onStopWorkflowRun = useCallback(async () => {
-    const api = environmentApi.readNativeApi();
-    if (!api || !activeThread || !workflowRunState) return;
-    await api.orchestration.dispatchCommand({
+    const dispatchCommand = readEnvironmentDispatchCommand(environmentApi);
+    if (!dispatchCommand || !activeThread || !workflowRunState) return;
+    await dispatchCommand({
       type: "thread.task.stop",
       commandId: newCommandId(),
       threadId: activeThread.id,
@@ -4910,14 +4930,16 @@ export default function ChatView({
 
   const onRevertToTurnCount = useCallback(
     async (turnCount: number) => {
-      const api = environmentApi.readNativeApi();
-      if (!api || !activeThread || isRevertingCheckpoint) return;
+      // The revert runs on the thread's computer; the confirmation is this window's own.
+      const dispatchCommand = readEnvironmentDispatchCommand(environmentApi);
+      const dialogs = readNativeApi()?.dialogs;
+      if (!dispatchCommand || !dialogs || !activeThread || isRevertingCheckpoint) return;
 
       if (hasLiveTurn || isSendBusy || isConnecting) {
         setThreadError(activeThread.id, "Interrupt the current turn before reverting checkpoints.");
         return;
       }
-      const confirmed = await api.dialogs.confirm(
+      const confirmed = await dialogs.confirm(
         [
           `Revert this thread to checkpoint ${turnCount}?`,
           "This will discard newer messages and turn diffs in this thread.",
@@ -4931,7 +4953,7 @@ export default function ChatView({
       setIsRevertingCheckpoint(true);
       setThreadError(activeThread.id, null);
       try {
-        await api.orchestration.dispatchCommand({
+        await dispatchCommand({
           type: "thread.checkpoint.revert",
           commandId: newCommandId(),
           threadId: activeThread.id,
@@ -4961,14 +4983,23 @@ export default function ChatView({
 
   const onUndoTurnFiles = useCallback(
     async (turnCounts: readonly number[]) => {
-      const api = environmentApi.readNativeApi();
-      if (!api || !activeThread || isRevertingCheckpoint || turnCounts.length === 0) return;
+      // The undo runs on the thread's computer; the confirmation is this window's own.
+      const dispatchCommand = readEnvironmentDispatchCommand(environmentApi);
+      const dialogs = readNativeApi()?.dialogs;
+      if (
+        !dispatchCommand ||
+        !dialogs ||
+        !activeThread ||
+        isRevertingCheckpoint ||
+        turnCounts.length === 0
+      )
+        return;
 
       if (hasLiveTurn || isSendBusy || isConnecting) {
         setThreadError(activeThread.id, "Interrupt the current turn before undoing file changes.");
         return;
       }
-      const confirmed = await api.dialogs.confirm(
+      const confirmed = await dialogs.confirm(
         [
           "Undo the file changes shown in this card?",
           "Earlier file changes will remain available to undo.",
@@ -4994,7 +5025,7 @@ export default function ChatView({
       });
       const dispatchReverts = async () => {
         for (const turnCount of orderedTurnCounts) {
-          await api.orchestration.dispatchCommand({
+          await dispatchCommand({
             type: "thread.checkpoint.revert",
             commandId: newCommandId(),
             threadId: activeThread.id,
@@ -5310,9 +5341,6 @@ export default function ChatView({
     isVoiceTranscribing,
     waitForPendingComposerImages,
     activePendingProgress,
-    activePendingUserInputKey,
-    pendingUserInputAnswersByRequestIdRef,
-    setPendingUserInputAnswersByRequestId,
     composerEditorRef,
     promptRef,
     composerImages,
@@ -5529,6 +5557,7 @@ export default function ChatView({
         api: readEnvironmentComposerTurnApi(
           getSharedPeerEnvironmentApi(target.selection.environmentId),
         ),
+        runtimeMode: target.runtimeMode,
         t,
       });
       if (result.kind === "ignored") return false;
@@ -5572,10 +5601,19 @@ export default function ChatView({
         // A peer chat sends its text once, through the peer. Queue drains never send to it:
         // only a person pressing Send does.
         args[0]?.preventDefault();
-        if (args[2] !== undefined || !activeThread || isPreparingComposerImages) return false;
+        if (args[2] !== undefined || !activeThread) return false;
+        const route = resolveRemoteComposerSendRoute({
+          text: composerEditorRef.current?.readSnapshot().value ?? promptRef.current,
+          hasOpenQuestion: activePendingProgress !== null,
+          settledPlanMarkdown: remoteSettledPlanMarkdown,
+        });
+        // An open question takes the text as its answer on that computer, never a chat message.
+        if (route.kind === "answer-question") return onSubmitActivePendingUserInputText(route.text);
+        if (isPreparingComposerImages) return false;
         const threadIdForSend = activeThread.id;
         const accepted = await onSendRemoteFollowUp({
-          text: composerEditorRef.current?.readSnapshot().value ?? promptRef.current,
+          text: route.text,
+          ...(route.planFollowUp ? { planFollowUp: route.planFollowUp } : {}),
           // The key handler already applied Ctrl/Cmd+Enter's opposite choice.
           dispatchMode:
             args[1] ??
@@ -5607,6 +5645,8 @@ export default function ChatView({
       return accepted;
     },
     [
+      activePendingProgress,
+      activeProposedPlan,
       activeThread,
       claudeSwitchKey,
       clearComposerInput,
@@ -5621,12 +5661,14 @@ export default function ChatView({
       isPreparingComposerImages,
       onResumeTurn,
       onSendRemoteFollowUp,
+      onSubmitActivePendingUserInputText,
       peerEnvironmentId,
       promptRef,
       sendNewChatToPeerComputer,
       setThreadError,
       settings.followUpBehavior,
       showComposerResume,
+      remoteSettledPlanMarkdown,
       submitComposerTurn,
       t,
     ],
@@ -5887,22 +5929,20 @@ export default function ChatView({
   // thread.meta.update and the row reflects the value once thread.meta-updated lands.
   const serverThreadId = serverThread?.id;
   const toggleTrapFastMode = useCallback(() => {
-    const api = environmentApi.readNativeApi();
-    if (!api || serverThreadId === undefined || trapFastMode === undefined) return;
-    void api.orchestration
-      .dispatchCommand({
-        type: "thread.meta.update",
-        commandId: newCommandId(),
-        threadId: serverThreadId,
-        trapFastMode: !trapFastMode,
-      })
-      .catch((error: unknown) => {
-        toastManager.add({
-          type: "error",
-          title: t("settings:couldNotUpdate", { value0: t("chat:composerExtras_trapFast") }),
-          description: error instanceof Error ? error.message : t("common:somethingWentWrong"),
-        });
+    const dispatchCommand = readEnvironmentDispatchCommand(environmentApi);
+    if (!dispatchCommand || serverThreadId === undefined || trapFastMode === undefined) return;
+    void dispatchCommand({
+      type: "thread.meta.update",
+      commandId: newCommandId(),
+      threadId: serverThreadId,
+      trapFastMode: !trapFastMode,
+    }).catch((error: unknown) => {
+      toastManager.add({
+        type: "error",
+        title: t("settings:couldNotUpdate", { value0: t("chat:composerExtras_trapFast") }),
+        description: error instanceof Error ? error.message : t("common:somethingWentWrong"),
       });
+    });
   }, [environmentApi, serverThreadId, t, trapFastMode]);
   const {
     onEnvModeChange,
@@ -6135,7 +6175,7 @@ export default function ChatView({
     lateComposerSendHandlersRef.current = {
       send: onSend,
       submitPlanFollowUp: onSubmitPlanFollowUp,
-      advanceActivePendingUserInput: onAdvanceActivePendingUserInput,
+      submitActivePendingUserInputText: onSubmitActivePendingUserInputText,
       handleStandaloneSlashCommand,
     };
   });
@@ -6251,15 +6291,22 @@ export default function ChatView({
     (nextThreadId: ThreadId) =>
       onOpenLinkedThread
         ? Promise.resolve(onOpenLinkedThread(nextThreadId))
-        : navigate({
-            to: "/$threadId",
-            params: { threadId: nextThreadId },
-            search: (previous) =>
-              isEditorRail
-                ? { ...stripDiffSearchParams(previous), view: "editor" }
-                : stripDiffSearchParams(previous),
-          }),
-    [isEditorRail, navigate, onOpenLinkedThread],
+        : peerEnvironmentId
+          ? // A thread linked from a paired computer's chat (a Hub's members, its coordinator)
+            // lives on that computer: stay on its route instead of opening an unknown local id.
+            navigate({
+              to: "/computers/$environmentId/$threadId",
+              params: { environmentId: peerEnvironmentId, threadId: nextThreadId },
+            })
+          : navigate({
+              to: "/$threadId",
+              params: { threadId: nextThreadId },
+              search: (previous) =>
+                isEditorRail
+                  ? { ...stripDiffSearchParams(previous), view: "editor" }
+                  : stripDiffSearchParams(previous),
+            }),
+    [isEditorRail, navigate, onOpenLinkedThread, peerEnvironmentId],
   );
   // What the transcript's subagent cards read from this chat. Stop and
   // background go through the same per-row dispatches the keyboard uses.
@@ -6450,7 +6497,9 @@ export default function ChatView({
   // column is already narrow — right dock open or a split pane (same as header compact mode).
   // Terminal surfaces always float so opening Environment never resizes the terminal workspace.
   const projectPanelVisible = projectPanelEnabled && auxiliarySurface === "project";
-  const libraryPanelVisible = projectPanelEnabled && auxiliarySurface === "library";
+  // The Library is the owner's own files; a paired computer's server does not serve them.
+  const libraryPanelEnabled = projectPanelEnabled && !peerEnvironmentId;
+  const libraryPanelVisible = libraryPanelEnabled && auxiliarySurface === "library";
   const [hasOpenedLibrary, setHasOpenedLibrary] = useState(false);
   // Latched during render: once the library has been visible, keep it mounted.
   if (libraryPanelVisible && !hasOpenedLibrary) setHasOpenedLibrary(true);
@@ -6835,8 +6884,14 @@ export default function ChatView({
           selectionMode="project"
           peerEnvironmentId={composerPeerTarget.selection.environmentId}
           selectedProjectId={composerPeerTarget.selection.projectId}
-          emptyTriggerLabel={t("workspace:peerComposer_chooseProject")}
+          // No project is a chat in that computer's own chats location, as on this computer.
+          emptyTriggerLabel={
+            composerPeerTarget.projectless
+              ? t("workspace:general_chats")
+              : t("workspace:peerComposer_chooseProject")
+          }
           onSelectProject={(projectId) => chooseComposerPeerProject(threadId, projectId)}
+          onResetToHome={() => chooseComposerPeerChats(threadId)}
         />
       ) : showContainerChatWorkspacePicker ? (
         <ProjectPicker
@@ -7068,7 +7123,7 @@ export default function ChatView({
           activeProject === undefined ? false : projectPanelNeedsAttention.has(activeProject.id),
       }
     : null;
-  const libraryHeaderState = projectPanelEnabled
+  const libraryHeaderState = libraryPanelEnabled
     ? {
         open: libraryPanelVisible,
         onOpenChange: setLibraryFromAuxiliary,
@@ -8272,6 +8327,7 @@ export default function ChatView({
                     >
                       <GroupPausedBanner
                         projectId={activeThread!.projectId}
+                        readOnly={peerEnvironmentId !== null}
                         onResume={async () => {
                           const api = environmentApi.readNativeApi();
                           if (!api?.projectAgent || !activeThread) return;
@@ -8416,7 +8472,7 @@ export default function ChatView({
             />
           ) : null}
           {/* Load on first open and retain the panel's state and close transition. */}
-          {projectPanelEnabled && (libraryPanelVisible || hasOpenedLibrary) ? (
+          {libraryPanelEnabled && (libraryPanelVisible || hasOpenedLibrary) ? (
             <Suspense fallback={null}>
               <LibraryPanel
                 open={libraryPanelVisible}

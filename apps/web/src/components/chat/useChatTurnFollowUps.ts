@@ -15,7 +15,11 @@ import {
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { useCallback } from "react";
 import { newCommandId, newMessageId, newThreadId, randomUUID } from "~/lib/utils";
-import { readEnvironmentComposerTurnApi, type EnvironmentApi } from "~/lib/peers/environmentApi";
+import {
+  readEnvironmentComposerTurnApi,
+  readEnvironmentDispatchCommand,
+  type EnvironmentApi,
+} from "~/lib/peers/environmentApi";
 import {
   readPeerAttachmentUploader,
   stagePeerComposerAttachments,
@@ -52,7 +56,10 @@ import {
   threadSettingsDispatchFields,
   turnNeedsProviderHandoff,
   turnStartDispatchFields,
+  buildRemoteEditAndResendCommand,
   buildRemoteFollowUpTurnStart,
+  resolveChatPeerEnvironmentId,
+  selectChatEnvironmentState,
   type QueuedSteerGate,
   type TurnDispatchSettings,
 } from "../ChatView.logic";
@@ -413,8 +420,9 @@ export function useChatTurnFollowUps({
 
   const editUserMessage = useCallback(
     async (messageId: MessageId, text: string): Promise<boolean> => {
-      const api = environmentApi.readNativeApi();
-      if (!api || !activeThread || !isServerThread || isRevertingCheckpoint) {
+      // A peer chat edits on that computer, through its relay socket.
+      const dispatchCommand = readEnvironmentDispatchCommand(environmentApi);
+      if (!dispatchCommand || !activeThread || !isServerThread || isRevertingCheckpoint) {
         return false;
       }
       const editTarget = resolveTailUserMessageEditTarget({
@@ -453,12 +461,27 @@ export function useChatTurnFollowUps({
         text: editedTextWithOriginalContext,
       });
       return await (async () => {
+        if (environmentApi.kind === "peer") {
+          // The thread keeps its own model and modes on that computer, as a peer send does.
+          const command = buildRemoteEditAndResendCommand({
+            threadId: activeThread.id,
+            messageId,
+            text: editedTextWithOriginalContext,
+            runtimeMode: activeThread.runtimeMode,
+            interactionMode: activeThread.interactionMode,
+            commandId: newCommandId(),
+            createdAt: messageCreatedAt,
+          });
+          if (!command) return false;
+          await dispatchCommand(command);
+          return true;
+        }
         await persistThreadSettingsForNextTurn({
           ...threadSettingsDispatchFields(turnDispatchSettings),
           threadId: activeThread.id,
           createdAt: messageCreatedAt,
         });
-        await api.orchestration.dispatchCommand({
+        await dispatchCommand({
           type: "thread.message.edit-and-resend",
           commandId: newCommandId(),
           threadId: activeThread.id,
@@ -515,10 +538,15 @@ export function useChatTurnFollowUps({
   // failed latest turn. Neither adds a chat message. A model picked meanwhile
   // is saved first, through the provider handoff when it changes provider.
   const onResumeTurn = useCallback(async (): Promise<boolean> => {
-    const api = environmentApi.readNativeApi();
-    const current = getThreadFromState(useStore.getState(), threadId);
+    // A peer chat resumes on that computer, through its relay socket, from its own thread state.
+    const dispatchCommand = readEnvironmentDispatchCommand(environmentApi);
+    const remote = environmentApi.kind === "peer";
+    const current = getThreadFromState(
+      selectChatEnvironmentState(useStore.getState(), resolveChatPeerEnvironmentId(environmentApi)),
+      threadId,
+    );
     if (
-      !api ||
+      !dispatchCommand ||
       !isServerThread ||
       !current ||
       sendInFlightRef.current ||
@@ -528,13 +556,25 @@ export function useChatTurnFollowUps({
     )
       return false;
     const modelSelection = turnDispatchSettings.modelSelection;
-    const needsProviderHandoff = turnNeedsProviderHandoff({ thread: current, modelSelection });
+    // A peer chat keeps the thread's own model and modes there: no handoff, nothing to save.
+    const needsProviderHandoff =
+      !remote && turnNeedsProviderHandoff({ thread: current, modelSelection });
     if (needsProviderHandoff && canSendWithProviderHandoff?.(modelSelection) === false) {
       return false;
     }
     sendInFlightRef.current = true;
     setThreadError(current.id, null);
     const resumeTurn = async () => {
+      if (remote) {
+        // No computer-control generation: that computer runs the resend without computer access.
+        await dispatchCommand({
+          type: "thread.turn.resume",
+          commandId: newCommandId(),
+          threadId: current.id,
+          createdAt: new Date().toISOString(),
+        });
+        return;
+      }
       if (needsProviderHandoff && prepareProviderHandoffForSend) {
         await prepareProviderHandoffForSend(current, modelSelection);
       }
@@ -549,7 +589,7 @@ export function useChatTurnFollowUps({
         threadId: current.id,
         createdAt: new Date().toISOString(),
       });
-      await api.orchestration.dispatchCommand({
+      await dispatchCommand({
         type: "thread.turn.resume",
         commandId: newCommandId(),
         threadId: current.id,
@@ -822,6 +862,11 @@ export function useChatTurnFollowUps({
       /** Uploaded to that computer through its relay just before the message goes out. */
       readonly images?: ReadonlyArray<ComposerImageAttachment>;
       readonly files?: ReadonlyArray<ComposerFileAttachment>;
+      /**
+       * A plan follow-up: refine the plan (`plan`) or implement it (`default`, with the plan as
+       * the turn's source), as the local composer does. Absent: the thread's current mode.
+       */
+      readonly planFollowUp?: { readonly interactionMode: "default" | "plan" };
     }): Promise<boolean> => {
       if (environmentApi.kind !== "peer") return false;
       const turnApi = readEnvironmentComposerTurnApi(environmentApi);
@@ -873,16 +918,24 @@ export function useChatTurnFollowUps({
         }
         staged = outcome.staged;
       }
+      const sourceProposedPlan =
+        input.planFollowUp?.interactionMode === "default"
+          ? buildSourceProposedPlanReference({
+              threadId: activeThread.id,
+              proposedPlan: activeProposedPlan,
+            })
+          : undefined;
       const command = buildRemoteFollowUpTurnStart({
         threadId: activeThread.id,
         text: input.text,
         runtimeMode: activeThread.runtimeMode,
-        interactionMode: activeThread.interactionMode,
+        interactionMode: input.planFollowUp?.interactionMode ?? activeThread.interactionMode,
         dispatchMode: input.dispatchMode,
         commandId: newCommandId(),
         messageId: newMessageId(),
         createdAt: new Date().toISOString(),
         ...(staged ? { attachments: staged.attachments } : {}),
+        ...(sourceProposedPlan ? { sourceProposedPlan } : {}),
       });
       if (!command) {
         await staged?.cleanup();
@@ -898,6 +951,14 @@ export function useChatTurnFollowUps({
         await runPeerDispatch();
         sendInFlightRef.current = false;
         setThreadError(threadIdForSend, null);
+        if (input.planFollowUp) {
+          // Keep the mode toggle and plan banner in step with the turn just started there.
+          setComposerDraftInteractionMode(threadIdForSend, input.planFollowUp.interactionMode);
+          if (input.planFollowUp.interactionMode === "default") {
+            planSidebarDismissedForTurnRef.current = null;
+            setPlanSidebarOpen(true);
+          }
+        }
         return true;
       } catch (error) {
         sendInFlightRef.current = false;
@@ -914,7 +975,17 @@ export function useChatTurnFollowUps({
         return false;
       }
     },
-    [activeThread, environmentApi, isServerThread, sendInFlightRef, setThreadError],
+    [
+      activeProposedPlan,
+      activeThread,
+      environmentApi,
+      isServerThread,
+      planSidebarDismissedForTurnRef,
+      sendInFlightRef,
+      setComposerDraftInteractionMode,
+      setPlanSidebarOpen,
+      setThreadError,
+    ],
   );
   const onSendRemoteFollowUp = useCallback(
     (input: Parameters<typeof sendRemoteFollowUp>[0]) => {

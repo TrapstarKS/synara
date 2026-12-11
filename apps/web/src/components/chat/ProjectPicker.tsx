@@ -560,7 +560,11 @@ export const ProjectPicker = memo(function ProjectPicker({
     }
   }, [onResetToHome, t]);
 
-  const shouldShowResetToHome = !isPeerPicker && (showResetToHome || isProjectSelectionMode);
+  // Another computer's picker offers the reset only when its caller handles it (a chat without a
+  // project there); it has no Home folder of its own to reset to.
+  const shouldShowResetToHome = isPeerPicker
+    ? onResetToHome !== undefined
+    : showResetToHome || isProjectSelectionMode;
   const canResetFromTrigger =
     !isPeerPicker &&
     renderTrigger === undefined &&
@@ -719,8 +723,9 @@ export const ProjectPicker = memo(function ProjectPicker({
             />
           }
           footer={
-            // A peer picker has no actions, so it has no footer unless it reports an error.
-            isPeerPicker && !errorMessage ? null : (
+            // A peer picker has no add action: its footer holds only the reset (a chat without a
+            // project there, when its caller offers one) and an error.
+            isPeerPicker && !errorMessage && !shouldShowResetToHome ? null : (
               <>
                 {isPeerPicker ? null : (
                   <button

@@ -50,7 +50,9 @@ export const useWaitCardCollapsedStore = create<WaitCardCollapsedState>()(
           // Re-insert so the most recently touched thread is the last to be evicted.
           const { [threadId]: _previous, ...rest } = state.collapsedWaitIdsByThreadId;
           return {
-            collapsedWaitIdsByThreadId: normalize(next.length > 0 ? { ...rest, [threadId]: next } : rest),
+            collapsedWaitIdsByThreadId: normalize(
+              next.length > 0 ? { ...rest, [threadId]: next } : rest,
+            ),
           };
         });
       },

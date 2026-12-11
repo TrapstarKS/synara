@@ -26,6 +26,7 @@ import {
   applySpaceOrder,
   applyShellEvent,
   applyThreadUpdate,
+  type ApplyShellEventOptions,
   clearThreadDetailSyncFailureInClientState,
   evictThreadDetailFromClientState,
   markThreadDetailSyncFailedInClientState,
@@ -404,7 +405,11 @@ interface AppStore extends AppState {
   syncEnvironmentShellSnapshot: (
     environmentId: EnvironmentId | null,
     snapshot: OrchestrationShellSnapshot,
-    options?: { readonly complete?: boolean },
+    options?: {
+      readonly complete?: boolean;
+      /** See `SyncShellSnapshotOptions.keepDetailTurnStateThreadIds`. */
+      readonly keepDetailTurnStateThreadIds?: ReadonlySet<ThreadId>;
+    },
   ) => void;
   syncEnvironmentThreadDetail: (
     environmentId: EnvironmentId | null,
@@ -413,6 +418,7 @@ interface AppStore extends AppState {
   applyEnvironmentShellEvent: (
     environmentId: EnvironmentId | null,
     event: OrchestrationShellStreamEvent,
+    options?: ApplyShellEventOptions,
   ) => void;
   applyEnvironmentOrchestrationEvents: (
     environmentId: EnvironmentId | null,
@@ -516,6 +522,9 @@ export const useStore = create<AppStore>((set) => ({
       updateEnvironmentState(state, peerEnvironmentId, (environmentState) =>
         syncServerShellSnapshot(environmentState, snapshot, {
           updateLocalState: peerEnvironmentId === null,
+          ...(options?.keepDetailTurnStateThreadIds
+            ? { keepDetailTurnStateThreadIds: options.keepDetailTurnStateThreadIds }
+            : {}),
         }),
       ),
     );
@@ -531,10 +540,10 @@ export const useStore = create<AppStore>((set) => ({
         syncServerThreadDetail(environmentState, thread),
       ),
     ),
-  applyEnvironmentShellEvent: (environmentId, event) =>
+  applyEnvironmentShellEvent: (environmentId, event, options) =>
     set((state) =>
       updateEnvironmentState(state, resolvePeerEnvironmentId(environmentId), (environmentState) =>
-        applyShellEvent(environmentState, event),
+        applyShellEvent(environmentState, event, options),
       ),
     ),
   applyEnvironmentOrchestrationEvents: (environmentId, events) =>

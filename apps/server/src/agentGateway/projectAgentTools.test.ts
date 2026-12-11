@@ -554,3 +554,212 @@ describe("hub messaging and direct hub tools", () => {
     ]);
   });
 });
+
+describe("hub repository linking and duplicate steering", () => {
+  const coordinatorTarget = { provider: "codex", instanceId: "codex", model: "gpt-5" };
+  const context = { callerThreadId: "thread-1" } as unknown as ToolContext;
+  const hubA = ProjectId.makeUnsafe("project-a");
+  const hubB = ProjectId.makeUnsafe("project-b");
+
+  const harness = () => {
+    const resolved: string[][] = [];
+    const applied: unknown[] = [];
+    const proposed: unknown[] = [];
+    const service = {
+      ...stubService,
+      resolveRepositoryPaths: (paths: ReadonlyArray<string>) => {
+        resolved.push([...paths]);
+        return Effect.succeed(
+          paths.map((p) => (p.toLowerCase().includes("traplol") ? hubA : hubB)),
+        );
+      },
+      applyHubChange: (input: unknown) => {
+        applied.push(input);
+        return Effect.succeed({ projectId: "hub-1", appliedFields: [], revision: 2 });
+      },
+      proposeHubChange: (input: unknown) => {
+        proposed.push(input);
+        return Effect.succeed({ appliedFields: [], proposal: null });
+      },
+    } as unknown as ProjectAgentServiceShape;
+    const entries = new Map(
+      makeProjectAgentTools({ projectAgent: service }).map((tool) => [tool.definition.name, tool]),
+    );
+    return { entries, resolved, applied, proposed };
+  };
+
+  it("exposes repository, icon and duplicate fields on every hub create and update schema", () => {
+    const { entries } = harness();
+    for (const name of ["synara_hub_create", "synara_hub_propose_create"]) {
+      const schema = entries.get(name)!.definition.inputSchema as {
+        properties: Record<string, { properties?: Record<string, unknown> }>;
+      };
+      expect(Object.keys(schema.properties.spec!.properties!), name).toEqual(
+        expect.arrayContaining([
+          "linkedProjectIds",
+          "linkedWorkspacePaths",
+          "icon",
+          "coordinatorIcon",
+          "coordinatorColor",
+        ]),
+      );
+      expect(schema.properties.allowDuplicate, name).toBeDefined();
+    }
+    for (const name of ["synara_hub_update", "synara_hub_propose_update"]) {
+      const schema = entries.get(name)!.definition.inputSchema as {
+        properties: Record<string, unknown>;
+      };
+      expect(Object.keys(schema.properties), name).toEqual(
+        expect.arrayContaining([
+          "name",
+          "goal",
+          "instructions",
+          "coordinatorTarget",
+          "workerDefaults",
+          "maxConcurrentWorkers",
+          "autoMemoryEnabled",
+          "linkedProjectIds",
+          "linkedWorkspacePaths",
+          "unlinkedProjectIds",
+          "unlinkedWorkspacePaths",
+          "icon",
+          "coordinatorIcon",
+          "coordinatorColor",
+          "lifecycle",
+        ]),
+      );
+    }
+  });
+
+  it("steers hub tool descriptions toward editing an existing hub", () => {
+    const { entries } = harness();
+    expect(entries.get("synara_hub_list")!.definition.description).toContain("before creating");
+    for (const name of ["synara_hub_create", "synara_hub_propose_create"]) {
+      expect(entries.get(name)!.definition.description, name).toMatch(/allowDuplicate/);
+      expect(entries.get(name)!.definition.description, name).toMatch(/update/);
+    }
+    for (const name of ["synara_hub_update", "synara_hub_propose_update"]) {
+      expect(entries.get(name)!.definition.description, name).toContain("EXISTING");
+    }
+  });
+
+  it("resolves linkedWorkspacePaths (Windows paths included) into linkedProjectIds on create", async () => {
+    const { entries, resolved, applied, proposed } = harness();
+    const args = {
+      requestId: "c",
+      allowDuplicate: true,
+      spec: {
+        name: "Traplol",
+        coordinatorTarget,
+        linkedProjectIds: [hubB],
+        linkedWorkspacePaths: ["D:\\Projects\\traplol", "D:/Projects/traplol/"],
+        icon: "rocket",
+      },
+    };
+    await Effect.runPromise(entries.get("synara_hub_create")!.handler(args, context));
+    await Effect.runPromise(entries.get("synara_hub_propose_create")!.handler(args, context));
+    expect(resolved).toEqual([
+      ["D:\\Projects\\traplol", "D:/Projects/traplol/"],
+      ["D:\\Projects\\traplol", "D:/Projects/traplol/"],
+    ]);
+    for (const call of [...applied, ...proposed]) {
+      expect(call).toMatchObject({
+        kind: "create",
+        allowDuplicate: true,
+        spec: { linkedProjectIds: [hubB, hubA], icon: "rocket" },
+      });
+      expect((call as { spec: Record<string, unknown> }).spec).not.toHaveProperty(
+        "linkedWorkspacePaths",
+      );
+    }
+  });
+
+  it("does not pass allowDuplicate unless it was set", async () => {
+    const { entries, applied } = harness();
+    await Effect.runPromise(
+      entries
+        .get("synara_hub_create")!
+        .handler({ requestId: "c", spec: { name: "Hub", coordinatorTarget } }, context),
+    );
+    expect(applied[0]).not.toHaveProperty("allowDuplicate");
+  });
+
+  it("updates every settings field, adds repos by path and removes repos on propose", async () => {
+    const { entries, resolved, applied, proposed } = harness();
+    const patch = {
+      requestId: "u",
+      projectId: "hub-1",
+      expectedRevision: 3,
+      name: "New",
+      goal: "g",
+      instructions: "i",
+      coordinatorTarget,
+      workerDefaults: { runtimeMode: "approval-required" },
+      maxConcurrentWorkers: 2,
+      autoMemoryEnabled: true,
+      icon: "rocket",
+      coordinatorIcon: null,
+      coordinatorColor: "blue",
+      linkedWorkspacePaths: ["D:\\Projects\\traplol"],
+      unlinkedProjectIds: [hubB],
+      unlinkedWorkspacePaths: ["C:\\other"],
+    };
+    await Effect.runPromise(entries.get("synara_hub_propose_update")!.handler(patch, context));
+    await Effect.runPromise(entries.get("synara_hub_update")!.handler(patch, context));
+    expect(resolved).toEqual([
+      ["D:\\Projects\\traplol"],
+      ["C:\\other"],
+      ["D:\\Projects\\traplol"],
+      ["C:\\other"],
+    ]);
+    const expectedPatch = {
+      name: "New",
+      goal: "g",
+      instructions: "i",
+      maxConcurrentWorkers: 2,
+      autoMemoryEnabled: true,
+      icon: "rocket",
+      coordinatorIcon: null,
+      coordinatorColor: "blue",
+      linkedProjectIds: [hubA],
+      unlinkedProjectIds: [hubB],
+      expectedRevision: 3,
+    };
+    expect((proposed[0] as { patch: unknown }).patch).toMatchObject(expectedPatch);
+    expect((applied[0] as { patch: unknown }).patch).toMatchObject(expectedPatch);
+    expect((applied[0] as { patch: Record<string, unknown> }).patch).not.toHaveProperty(
+      "linkedWorkspacePaths",
+    );
+  });
+
+  it("rejects malformed repository path lists before reaching the service", async () => {
+    const { entries, applied } = harness();
+    const result = await Effect.runPromise(
+      entries.get("synara_hub_update")!.handler(
+        {
+          requestId: "u",
+          projectId: "hub-1",
+          expectedRevision: 1,
+          linkedWorkspacePaths: "D:\\x",
+        },
+        context,
+      ),
+    );
+    expect(JSON.stringify(result)).toContain("array of folder paths");
+    expect(applied).toEqual([]);
+  });
+
+  it("classifies unlinking as an owner-approved repository change", () => {
+    const patch = { unlinkedProjectIds: [hubB], expectedRevision: 1 } as HubConfigPatch;
+    const units = hubPatchChanges(patch);
+    expect(units).toEqual([{ key: "unlinkedProjectIds", change: { kind: "link-repository" } }]);
+    expect(
+      classifyHubChange({
+        principal: { kind: "coordinator", threadId: ThreadId.makeUnsafe("t"), projectId: hubB },
+        targetProjectId: hubB,
+        change: units[0]!.change,
+        remoteCaller: false,
+      }),
+    ).toBe("needs-approval");
+  });
+});

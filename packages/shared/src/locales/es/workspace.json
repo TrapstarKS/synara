@@ -509,6 +509,8 @@
   "allDevices_working": "Trabajando",
   "allDevices_recent": "Recientes",
   "allDevices_settled": "Resueltos",
+  "allDevices_hubRunning_one": "{{count}} en curso",
+  "allDevices_hubRunning_other": "{{count}} en curso",
   "terminal_taskCompleted": "Tarea de terminal completada",
   "toast_unableToOpenTerminal": "No se pudo abrir el terminal",
   "toast_unableToUnpinProject": "No se puede desfijar el proyecto",

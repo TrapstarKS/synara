@@ -8,6 +8,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   chooseComposerComputer,
+  chooseComposerPeerChats,
   chooseComposerPeerModel,
   chooseComposerPeerProject,
   markComposerPeerThreadCreated,
@@ -89,6 +90,26 @@ describe("composer computer selection", () => {
     chooseComposerComputer(DRAFT, ONLINE, PEERS);
     chooseComposerComputer(DRAFT, ONLINE, [peer(ONLINE, "offline")]);
     expect(selection()).toBeNull();
+  });
+
+  it("starts as a chat without a project and leaves that for a project and back", () => {
+    chooseComposerComputer(DRAFT, ONLINE, PEERS);
+    expect(selection()).toMatchObject({ projectId: null, projectless: true });
+
+    chooseComposerPeerProject(DRAFT, PROJECT);
+    expect(selection()).toMatchObject({ projectId: PROJECT, projectless: false });
+
+    recordComposerPeerCreateCommand(DRAFT, createCommand());
+    chooseComposerPeerChats(DRAFT);
+    expect(selection()).toMatchObject({
+      projectId: null,
+      projectless: true,
+      createCommand: null,
+      threadCreated: false,
+    });
+    // Another draft's choice never changes this one.
+    chooseComposerPeerProject(OTHER_DRAFT, PROJECT);
+    expect(selection()).toMatchObject({ projectId: null, projectless: true });
   });
 
   it("keeps the project when the same computer is chosen again", () => {

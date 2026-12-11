@@ -169,6 +169,7 @@ describe("PeerSubscriptionManager", () => {
     manager.dispose();
     useStore.setState(useStore.getInitialState(), true);
     resetEnvironmentRegistry();
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -477,5 +478,127 @@ describe("PeerSubscriptionManager", () => {
     }
     manager.syncOnlinePeers([PEER_A]);
     expect(transports.get(PEER_A)).toHaveLength(1);
+  });
+  describe("catch-up watchdog", () => {
+    const GRACE_MS = 3_000;
+    const subscribeThreadRequests = () =>
+      latest(PEER_A).requests.filter(
+        (request) => request.method === ORCHESTRATION_WS_METHODS.subscribeThread,
+      );
+    const shellUpsert = (sequence: number): OrchestrationShellStreamItem => ({
+      kind: "thread-upserted",
+      sequence,
+      thread: makeShellSnapshot(makeReadModelThread({ id: THREAD })).threads[0]!,
+    });
+
+    function openAt(detailSequence: number): () => void {
+      vi.useFakeTimers();
+      manager.syncOnlinePeers([PEER_A]);
+      const release = manager.openThread(PEER_A, THREAD);
+      const transport = latest(PEER_A);
+      transport.push(ORCHESTRATION_WS_CHANNELS.shellEvent, {
+        kind: "snapshot",
+        snapshot: {
+          ...makeShellSnapshot(makeReadModelThread({ id: THREAD })),
+          snapshotSequence: 5,
+        },
+      } satisfies OrchestrationShellStreamItem);
+      transport.push(ORCHESTRATION_WS_CHANNELS.threadEvent, threadSnapshot(detailSequence));
+      return release;
+    }
+
+    it("resumes the thread from its cursor once shell sequences stay ahead of its detail", async () => {
+      openAt(10);
+      expect(subscribeThreadRequests()).toHaveLength(1);
+
+      latest(PEER_A).push(ORCHESTRATION_WS_CHANNELS.shellEvent, shellUpsert(14));
+      await vi.advanceTimersByTimeAsync(GRACE_MS - 1);
+      expect(subscribeThreadRequests()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(subscribeThreadRequests()).toHaveLength(2);
+      expect(subscribeThreadRequests()[1]?.params).toEqual({
+        threadId: THREAD,
+        afterSequence: 10,
+        batchReplay: true,
+      });
+
+      // The gap arrives as one replay and the thread is current again.
+      latest(PEER_A).push(ORCHESTRATION_WS_CHANNELS.threadEvent, {
+        kind: "replay",
+        events: [messageSent(14, "missed")],
+      } satisfies OrchestrationThreadStreamItem);
+      expect(peerThreadMessages(PEER_A)).toEqual(["missed"]);
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(subscribeThreadRequests()).toHaveLength(2);
+    });
+
+    it("sends nothing extra while the detail stream keeps up", async () => {
+      openAt(10);
+      const transport = latest(PEER_A);
+
+      for (const sequence of [11, 12, 13]) {
+        transport.push(ORCHESTRATION_WS_CHANNELS.shellEvent, shellUpsert(sequence));
+        await vi.advanceTimersByTimeAsync(500);
+        transport.push(ORCHESTRATION_WS_CHANNELS.threadEvent, {
+          kind: "event",
+          event: messageSent(sequence, `m${sequence}`),
+        } satisfies OrchestrationThreadStreamItem);
+      }
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+
+      expect(subscribeThreadRequests()).toHaveLength(1);
+    });
+
+    it("asks once for events no detail stream carries instead of polling", async () => {
+      openAt(10);
+      latest(PEER_A).push(ORCHESTRATION_WS_CHANNELS.shellEvent, shellUpsert(14));
+
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+
+      expect(subscribeThreadRequests()).toHaveLength(2);
+    });
+
+    it("grows the wait between catch-ups that change nothing as new shell events arrive", async () => {
+      openAt(10);
+      const transport = latest(PEER_A);
+      const firings: number[] = [];
+      let sequence = 10;
+      for (let elapsed = 0; elapsed < 5 * 60_000; elapsed += 1_000) {
+        sequence += 1;
+        transport.push(ORCHESTRATION_WS_CHANNELS.shellEvent, shellUpsert(sequence));
+        const before = subscribeThreadRequests().length;
+        await vi.advanceTimersByTimeAsync(1_000);
+        if (subscribeThreadRequests().length > before) firings.push(elapsed);
+      }
+
+      const gaps = firings.slice(1).map((at, index) => at - firings[index]!);
+      expect(gaps.length).toBeGreaterThan(2);
+      for (let index = 1; index < gaps.length; index += 1) {
+        expect(gaps[index]!).toBeGreaterThanOrEqual(gaps[index - 1]!);
+      }
+      expect(subscribeThreadRequests().length).toBeLessThan(15);
+    });
+
+    it("cancels a pending catch-up when the thread closes", async () => {
+      const release = openAt(10);
+      latest(PEER_A).push(ORCHESTRATION_WS_CHANNELS.shellEvent, shellUpsert(14));
+      release();
+
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+
+      expect(subscribeThreadRequests()).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("resumes open threads when asked, at most once in a short while", async () => {
+      openAt(10);
+
+      manager.catchUpOpenThreads();
+      manager.catchUpOpenThreads();
+      expect(subscribeThreadRequests()).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(6_000);
+      manager.catchUpOpenThreads();
+      expect(subscribeThreadRequests()).toHaveLength(3);
+    });
   });
 });

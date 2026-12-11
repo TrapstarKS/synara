@@ -14,6 +14,7 @@ import {
   type ModelSlug,
   type ProviderInstanceId,
   type ProviderKind,
+  type RuntimeMode,
 } from "@synara/contracts";
 import { useEffect, useMemo } from "react";
 import { useTranslation } from "~/i18n";
@@ -71,6 +72,10 @@ export interface ComposerPeerTarget {
   readonly name: string;
   readonly projects: readonly Project[];
   readonly project: Project | null;
+  /** A chat without a project: that computer starts it in its own chats location. */
+  readonly projectless: boolean;
+  /** The access mode the chat starts in (the composer's own picker). */
+  readonly runtimeMode: RuntimeMode;
   /** That computer's accounts and models, shaped for the local pickers. */
   readonly catalog: PeerComposerCatalog;
   /** The composer draft holding that computer's model and effort choices. */
@@ -92,6 +97,7 @@ export function useComposerPeerTarget(
   draftThreadId: ThreadId | null,
   fallbackModelSelection: ModelSelection | null,
   readPeerRequest: ReadPeerRequest = readSharedPeerRequest,
+  runtimeMode: RuntimeMode = "approval-required",
 ): ComposerPeerTarget | null {
   const selection = useComposerPeerSelectionStore((state) =>
     resolveComposerPeerSelection(state.selection, draftThreadId),
@@ -108,9 +114,14 @@ export function useComposerPeerTarget(
     [allProjects],
   );
   const project = projects.find((item) => item.id === selection?.projectId) ?? null;
+  const projectless = selection?.projectless === true;
+  // A chat without a project has no project default: the composer's own model is the base.
+  const hasChatTarget = project !== null || projectless;
   const baseSelection = project
     ? (project.defaultModelSelection ?? fallbackModelSelection ?? null)
-    : null;
+    : projectless
+      ? (fallbackModelSelection ?? null)
+      : null;
   const online = peer?.state === "online";
   const catalog = usePeerComposerCatalog(environmentId, online, readPeerRequest);
   const peerDraftThreadId =
@@ -126,7 +137,7 @@ export function useComposerPeerTarget(
       resolvePeerComposerModelSelection({
         draftSelection,
         projectDefault: project?.defaultModelSelection,
-        fallback: project ? fallbackModelSelection : null,
+        fallback: hasChatTarget ? fallbackModelSelection : null,
         instances: catalog.providerInstances,
         modelOptionsByProviderInstance: catalog.modelOptionsByProviderInstance,
       }),
@@ -135,6 +146,7 @@ export function useComposerPeerTarget(
       catalog.providerInstances,
       draftSelection,
       fallbackModelSelection,
+      hasChatTarget,
       project,
     ],
   );
@@ -146,10 +158,12 @@ export function useComposerPeerTarget(
     name: peer?.name ?? selection.environmentId,
     projects,
     project,
+    projectless,
+    runtimeMode,
     catalog,
     peerDraftThreadId,
     baseSelection,
-    modelSelection: project ? modelSelection : null,
+    modelSelection: hasChatTarget ? modelSelection : null,
     orchestraWorker: catalog.orchestraMode ? selection.orchestraWorker : null,
   };
 }
@@ -235,14 +249,15 @@ export function ComposerPeerModelPicker({
   const { t } = useTranslation();
   const { catalog, modelSelection, peerDraftThreadId, selection, project } = target;
   const setModelSelection = useComposerDraftStore((store) => store.setModelSelection);
-  if (!project || !modelSelection) {
-    const label = !project
-      ? t("workspace:peerThread_model")
-      : catalog.failed
-        ? t("workspace:peerThread_loadError")
-        : catalog.loaded
-          ? t("workspace:peerThread_noModel")
-          : t("workspace:peerComposer_loadingModels");
+  if ((!project && !target.projectless) || !modelSelection) {
+    const label =
+      !project && !target.projectless
+        ? t("workspace:peerThread_model")
+        : catalog.failed
+          ? t("workspace:peerThread_loadError")
+          : catalog.loaded
+            ? t("workspace:peerThread_noModel")
+            : t("workspace:peerComposer_loadingModels");
     return (
       <PickerTriggerButton
         data-testid="composer-peer-model-picker"
@@ -318,8 +333,7 @@ export function ComposerPeerModelPicker({
       {catalog.orchestraMode ? (
         <OrchestraWorkerPicker
           threadId={peerDraftThreadId}
-          // A paired computer's threads run approval-required.
-          parentRuntimeMode="approval-required"
+          parentRuntimeMode={target.runtimeMode}
           fallbackProvider={provider}
           fallbackModel={modelSelection.model as ModelSlug}
           providers={catalog.providers}

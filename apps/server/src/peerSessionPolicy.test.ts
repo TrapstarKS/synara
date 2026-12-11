@@ -26,6 +26,7 @@ import {
   PEER_COMMAND_DENIED_MESSAGE,
   PEER_COMMAND_TYPE_ACCESS,
   PEER_ACCEPT_FOR_SESSION_DENIED_MESSAGE,
+  PEER_HUMAN_ONLY_THREAD_ACTION_MESSAGE,
   PEER_ORCHESTRATION_METHOD_ACCESS,
   PEER_STALE_INTERACTION_MESSAGE,
   PEER_WORKSPACE_DENIED_MESSAGE,
@@ -98,6 +99,10 @@ describe("peerSessionPolicy", () => {
         WS_METHODS.projectAgentGetOverview,
         WS_METHODS.projectAgentListSummaries,
         WS_METHODS.projectAgentListProposals,
+        // Hub and connector proposal cards in a peer transcript (owner decision, 2026-12-10).
+        WS_METHODS.projectAgentResolveProposal,
+        WS_METHODS.serverGetMcpConnectorProposal,
+        WS_METHODS.serverResolveMcpConnectorProposal,
         WS_METHODS.projectAgentListTasks,
         WS_METHODS.projectAgentListEvidence,
         WS_METHODS.projectAgentListThreadIndex,
@@ -138,6 +143,7 @@ describe("peerSessionPolicy", () => {
         "thread.turn.interrupt",
         "thread.approval.respond",
         "thread.user-input.respond",
+        "thread.runtime-mode.set",
         "thread.interaction-mode.set",
         // Thread management from a paired computer (owner decision, 2026-12-10).
         "thread.meta.update",
@@ -151,6 +157,11 @@ describe("peerSessionPolicy", () => {
         "thread.task.stop",
         "thread.task.background",
         "thread.session.stop",
+        // Everything the owner can do in a thread (owner decision, 2026-12-10).
+        "thread.turn.resume",
+        "thread.claude-cache.respond",
+        "thread.checkpoint.revert",
+        "thread.message.edit-and-resend",
       ].toSorted(),
     );
     for (const type of ["unknown.type", "", "toString", "__proto__", "constructor"]) {
@@ -267,10 +278,12 @@ describe("peerSessionPolicy", () => {
       role: WsSessionRole,
       command: ClientOrchestrationCommand,
       lookup: PeerPendingInteractionLookup | undefined = lookupReturning(null),
+      actor: "human" | "agent" = "agent",
     ) =>
       Effect.runSyncExit(
         sanitizePeerDispatchCommand(command, lookup).pipe(
           Effect.provideService(CurrentWsSessionRole, role),
+          Effect.provideService(CurrentWsPeerActor, actor),
         ),
       );
     const expectDenied = (exit: Exit.Exit<unknown, unknown>, message: string, label: string) => {
@@ -360,6 +373,65 @@ describe("peerSessionPolicy", () => {
       });
     });
 
+    // The person at the paired computer may rewrite their thread's history (owner decision,
+    // 2026-12-10); another computer's agent relayed over the same bridge may not.
+    it.each([
+      [
+        "thread.message.edit-and-resend",
+        {
+          type: "thread.message.edit-and-resend",
+          commandId: "cmd-edit",
+          threadId: "thread-1",
+          messageId: "message-1",
+          text: "Edited",
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          createdAt: now,
+        },
+      ],
+      [
+        "thread.checkpoint.revert",
+        {
+          type: "thread.checkpoint.revert",
+          commandId: "cmd-revert",
+          threadId: "thread-1",
+          turnCount: 1,
+          scope: "files",
+          createdAt: now,
+        },
+      ],
+    ] as const)("peer %s needs the paired computer's own window", (label, input) => {
+      const command = Schema.decodeUnknownSync(ClientOrchestrationCommand)(input);
+      const human = run("peer", command, undefined, "human");
+      expect(Exit.isSuccess(human) && human.value, label).toBe(command);
+      expectDenied(run("peer", command), PEER_HUMAN_ONLY_THREAD_ACTION_MESSAGE, label);
+      expect(Exit.isSuccess(run("owner", command)), label).toBe(true);
+    });
+
+    it("peer resume and cold-cache choice pass unchanged for any actor", () => {
+      for (const input of [
+        {
+          type: "thread.turn.resume",
+          commandId: "cmd-resume",
+          threadId: "thread-1",
+          createdAt: now,
+        },
+        {
+          type: "thread.claude-cache.respond",
+          commandId: "cmd-cache",
+          threadId: "thread-1",
+          messageId: "message-1",
+          reviewId: "review-1",
+          decision: "continue",
+          createdAt: now,
+        },
+      ]) {
+        const command = Schema.decodeUnknownSync(ClientOrchestrationCommand)(input);
+        const exit = run("peer", command);
+        expect(Exit.isSuccess(exit) && exit.value, input.type).toBe(command);
+      }
+    });
+
     it("leaves other allowed peer commands untouched", () => {
       const command = Schema.decodeUnknownSync(ClientOrchestrationCommand)({
         type: "thread.interaction-mode.set",
@@ -385,7 +457,7 @@ describe("peerSessionPolicy", () => {
         Exit.isSuccess(exit) ? exit.value : threadCreate,
       );
       expect("providerOptions" in stripped).toBe(false);
-      expect(stripped).toMatchObject({ type: "thread.create", runtimeMode: "approval-required" });
+      expect(stripped).toMatchObject({ type: "thread.create", runtimeMode: "full-access" });
 
       const withWorkspace = { ...withPrivileges, workingDirectory: "/tmp/elsewhere" };
       expectDenied(run("peer", withWorkspace), PEER_WORKSPACE_DENIED_MESSAGE, "workspace");

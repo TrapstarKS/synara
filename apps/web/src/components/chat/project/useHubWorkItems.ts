@@ -1,12 +1,16 @@
 import type { HubWorkItem, ProjectId } from "@synara/contracts";
 import { useEffect, useState } from "react";
 
-import { readNativeApi } from "~/nativeApi";
+import { useEnvironmentApi } from "~/lib/peers/EnvironmentApiProvider";
+import { useProjectAgentApiReader } from "./useProjectAgentApi";
 import { mergeHubWorkItems } from "./hubWorkItems";
 
 const EMPTY_WORK_ITEMS: readonly HubWorkItem[] = [];
 
 export function useHubWorkItems(projectId: ProjectId | null) {
+  // Work items of a paired computer's Hub come through that computer's relay.
+  const readNativeApi = useProjectAgentApiReader();
+  const environmentApi = useEnvironmentApi();
   const [state, setState] = useState<{
     projectId: ProjectId | null;
     items: readonly HubWorkItem[];
@@ -42,7 +46,7 @@ export function useHubWorkItems(projectId: ProjectId | null) {
       unsubscribeEvents();
       void api.projectAgent.unsubscribe({ projectId }).catch(() => undefined);
     };
-  }, [projectId]);
+  }, [environmentApi, projectId, readNativeApi]);
 
   return state.projectId === projectId ? state.items : EMPTY_WORK_ITEMS;
 }

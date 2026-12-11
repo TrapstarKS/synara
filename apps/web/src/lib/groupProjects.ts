@@ -72,6 +72,16 @@ export function isGroupContainerProject(
   return false;
 }
 
+/**
+ * A Hub container of a paired computer. Its folder lies on that computer, so it is told by its
+ * kind alone: comparing its path with this computer's Groups root would never match.
+ */
+export function isPeerGroupContainerProject(
+  project: Pick<Project, "kind"> | null | undefined,
+): boolean {
+  return GROUPS_ON && project?.kind === "group";
+}
+
 export function collectGroupProjectIds<T extends Pick<Project, "id" | "cwd" | "kind">>(
   projects: readonly T[],
   paths: ServerWorkspacePaths,

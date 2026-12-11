@@ -2,7 +2,8 @@
 // Purpose: The sidebar's All devices view: one flat list of the threads of this computer and of
 //          every connected or paired one, in Needs you, Working, Recent and Settled sections.
 //          Each row reads project and status or time, then the title, then the computer and
-//          provider. An away computer's rows stay with their last state, dimmed.
+//          provider. An away computer's rows stay with their last state, dimmed. A Hub is one
+//          row (its name, its computer, its running count) instead of its threads.
 // Layer: Sidebar UI component
 // Exports: SidebarAllDevicesView, SidebarAllDevicesButton
 
@@ -37,6 +38,7 @@ import { useLocalStorage } from "../hooks/useLocalStorage";
 import { useNowMs } from "../hooks/useNowMs";
 import { resolveThreadPullRequestFallback } from "../hooks/useThreadPullRequests";
 import type { Project, SidebarThreadSummary } from "../types";
+import { resolveCoordinatorAppearance } from "./chat/group/coordinatorAppearance";
 import { ProjectSidebarIcon } from "./ProjectSidebarIcon";
 import { ProviderIcon } from "./ProviderIcon";
 import { PrStateChip } from "./pullRequest/PrStateChip";
@@ -59,6 +61,8 @@ import {
   formatAllDevicesElapsed,
   resolveAllDevicesActivityIso,
   resolveAllDevicesWorkingSinceIso,
+  type AllDevicesHub,
+  type AllDevicesHubInput,
 } from "./SidebarAllDevicesView.logic";
 import { sidebarGlyphClass } from "./sidebarGlyphs";
 import { SIDEBAR_HOVER_CARD_TRIGGER_PROPS } from "./sidebarHoverCardStyles";
@@ -89,6 +93,7 @@ const DEFAULT_VIEW_STATE: AllDevicesViewState = {
   settledOpen: false,
   computerFilter: null,
 };
+const EMPTY_HUBS: readonly AllDevicesHubInput[] = [];
 const SETTLED_BASE_LIMIT = 20;
 const SETTLED_PAGE_SIZE = 20;
 const TERTIARY_TEXT_CLASS_NAME = "text-[var(--color-text-foreground-tertiary)]";
@@ -386,6 +391,112 @@ function AllDevicesThreadRow({
   );
 }
 
+/**
+ * A Hub in the Working or Recent section: its name, its computer, and the running count (or the
+ * finished result's dot and time). Opens the Hub's coordinator.
+ */
+function AllDevicesHubRow({
+  hub,
+  computerLabel,
+  nowMs,
+}: {
+  hub: AllDevicesHub;
+  computerLabel: string;
+  nowMs: number;
+}) {
+  const { t } = useTranslation();
+  const appearance = resolveCoordinatorAppearance({
+    coordinatorIcon: hub.summary?.coordinatorIcon,
+    coordinatorColor: hub.summary?.coordinatorColor,
+  });
+  const HubGlyph = appearance.Icon;
+  const isRunning = hub.runningCount > 0;
+  // The finished state reads like a finished thread: the unseen-completion dot, then the time.
+  const trailing =
+    !isRunning && hub.activity
+      ? resolveThreadStatusTrailingIndicator({ status: hub.activity, isActive: false })
+      : null;
+  return (
+    <div
+      className="group/devices-row relative"
+      data-testid={`all-devices-hub-${hub.key}`}
+      data-slot="all-devices-hub"
+      data-hub-state={isRunning ? "working" : "finished"}
+    >
+      <button
+        type="button"
+        aria-label={`${hub.name}, ${computerLabel}`}
+        title={`${hub.name} — ${computerLabel}`}
+        onClick={hub.onOpen}
+        className={cn(
+          "absolute inset-0 cursor-pointer rounded-lg select-none",
+          SIDEBAR_ROW_FOCUS_CLASS_NAME,
+          SIDEBAR_ROW_HOVER_CLASS_NAME,
+        )}
+      />
+      <div className="pointer-events-none relative flex min-w-0 flex-col gap-0.5 px-2.5 py-1.5 select-none">
+        <span className="flex h-5 min-w-0 items-center gap-1.5 text-ui-xs">
+          <span className="inline-flex shrink-0">
+            <HubGlyph
+              className={sidebarGlyphClass(
+                "meta",
+                cn("shrink-0", appearance.iconClassName || TERTIARY_TEXT_CLASS_NAME),
+              )}
+              aria-hidden
+            />
+          </span>
+          <span className="ml-auto flex min-w-0 shrink-0 items-center">
+            {isRunning ? (
+              <span
+                data-slot="all-devices-status"
+                data-status="Working"
+                className="flex min-w-0 shrink-0 items-center gap-1 tabular-nums"
+              >
+                {t("workspace:allDevices_hubRunning", { count: hub.runningCount })}
+              </span>
+            ) : trailing ? (
+              <span
+                data-slot="all-devices-status"
+                data-status="Completed"
+                className="flex shrink-0 items-center gap-1.5"
+              >
+                <SidebarStatusTrailingGlyph status={trailing} />
+                <span className={cn("tabular-nums", TERTIARY_TEXT_CLASS_NAME)}>
+                  {formatRelativeTime(hub.activityIso, nowMs)}
+                </span>
+              </span>
+            ) : (
+              <span
+                data-slot="all-devices-status"
+                className={cn("shrink-0 tabular-nums", TERTIARY_TEXT_CLASS_NAME)}
+              >
+                {formatRelativeTime(hub.activityIso, nowMs)}
+              </span>
+            )}
+          </span>
+        </span>
+        <span
+          aria-hidden="true"
+          data-slot="all-devices-title"
+          className={cn("min-w-0 truncate text-ui leading-5", SIDEBAR_ROW_LABEL_TEXT_CLASS_NAME)}
+        >
+          {hub.name}
+        </span>
+        <span
+          data-slot="all-devices-computer"
+          className={cn(
+            "flex h-5 min-w-0 items-center gap-1.5 text-ui-xs",
+            TERTIARY_TEXT_CLASS_NAME,
+          )}
+        >
+          <DeviceComputerIcon className={sidebarGlyphClass("meta", "shrink-0")} aria-hidden />
+          <span className="min-w-0 truncate">{computerLabel}</span>
+        </span>
+      </div>
+    </div>
+  );
+}
+
 /** One chip per computer, shown once a second computer has threads. */
 function AllDevicesComputerChips({
   computers,
@@ -432,6 +543,7 @@ function AllDevicesComputerChips({
 
 export function SidebarAllDevicesView({
   threads,
+  hubs = EMPTY_HUBS,
   projectById,
   externalRows,
   localHostName,
@@ -453,6 +565,8 @@ export function SidebarAllDevicesView({
 }: {
   /** This computer's threads, plus connected and paired computers' rows scoped by computer. */
   threads: readonly SidebarThreadSummary[];
+  /** Hubs of this computer and of paired computers; each is one row, its members are not listed. */
+  hubs?: readonly AllDevicesHubInput[];
   projectById: ReadonlyMap<string, Project>;
   /** Rows of other computers: their name, link state, status and how they open. */
   externalRows?: ReadonlyMap<ThreadId, ExternalActivityRow> | undefined;
@@ -526,6 +640,7 @@ export function SidebarAllDevicesView({
     () =>
       buildAllDevicesModel({
         threads,
+        hubs,
         statusOf,
         hostNameOf: (thread) => externalRows?.get(thread.id)?.hostName ?? null,
         computerKeyOf: (thread) => externalRows?.get(thread.id)?.computerKey,
@@ -539,6 +654,7 @@ export function SidebarAllDevicesView({
       }),
     [
       externalRows,
+      hubs,
       pinnedThreadIdSet,
       settledOverrideByThreadId,
       statusOf,
@@ -630,9 +746,14 @@ export function SidebarAllDevicesView({
     );
   };
 
+  const renderHub = (hub: AllDevicesHub) => (
+    <AllDevicesHubRow key={hub.key} hub={hub} computerLabel={labelOf(hub.hostName)} nowMs={nowMs} />
+  );
   const isEmpty =
     model.needsYou.length === 0 &&
+    model.workingHubs.length === 0 &&
     model.working.length === 0 &&
+    model.recentHubs.length === 0 &&
     model.recent.length === 0 &&
     model.settled.length === 0;
   const setComputerFilter = (computerFilter: string | null) => {
@@ -664,23 +785,27 @@ export function SidebarAllDevicesView({
           <div className="flex flex-col gap-0.5">{model.needsYou.map(renderRow)}</div>
         </section>
       ) : null}
-      {model.working.length > 0 ? (
+      {model.working.length > 0 || model.workingHubs.length > 0 ? (
         <SidebarCollapsibleSection
           label={t("workspace:allDevices_working")}
-          count={model.working.length}
+          count={model.working.length + model.workingHubs.length}
           open={viewState.workingOpen}
           onToggle={() =>
             setViewState((current) => ({ ...current, workingOpen: !current.workingOpen }))
           }
           revealedChildren={workingRows.revealed.map(renderRow)}
         >
+          {model.workingHubs.map(renderHub)}
           {model.working.map(renderRow)}
         </SidebarCollapsibleSection>
       ) : null}
-      {model.recent.length > 0 ? (
+      {model.recent.length > 0 || model.recentHubs.length > 0 ? (
         <section aria-label={t("workspace:allDevices_recent")}>
           <SidebarSectionLabel label={t("workspace:allDevices_recent")} />
-          <div className="flex flex-col gap-0.5">{model.recent.map(renderRow)}</div>
+          <div className="flex flex-col gap-0.5">
+            {model.recentHubs.map(renderHub)}
+            {model.recent.map(renderRow)}
+          </div>
         </section>
       ) : null}
       {model.settled.length > 0 ? (

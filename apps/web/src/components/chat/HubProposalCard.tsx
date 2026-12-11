@@ -1,15 +1,29 @@
-import type { HubProposal } from "@synara/contracts";
+import {
+  WS_METHODS,
+  type HubProposal,
+  type ProjectAgentListProposalsResult,
+} from "@synara/contracts";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ProposalActions } from "~/components/ui/proposal-actions";
 import { ProposalCardFrame } from "~/components/ui/proposal-card";
 import { useTranslation } from "~/i18n";
+import { useEnvironmentApi } from "~/lib/peers/EnvironmentApiProvider";
+import type { EnvironmentApi } from "~/lib/peers/environmentApi";
 import { ensureNativeApi } from "~/nativeApi";
 
 export const HUB_PROPOSALS_QUERY_KEY = ["projectAgent", "hubProposals"] as const;
-export function hubProposalsQueryOptions() {
+// A proposal lives on the computer whose agent made it: a card in a paired computer's thread
+// reads and resolves it there, never against this window's own server.
+export function hubProposalsQueryOptions(api?: EnvironmentApi) {
+  const peerEnvironmentId = api?.kind === "peer" ? api.environmentId : null;
   return {
-    queryKey: HUB_PROPOSALS_QUERY_KEY,
-    queryFn: () => ensureNativeApi().projectAgent.listProposals({}),
+    queryKey: peerEnvironmentId
+      ? ([...HUB_PROPOSALS_QUERY_KEY, peerEnvironmentId] as const)
+      : HUB_PROPOSALS_QUERY_KEY,
+    queryFn: () =>
+      api?.kind === "peer"
+        ? api.request<ProjectAgentListProposalsResult>(WS_METHODS.projectAgentListProposals, {})
+        : ensureNativeApi().projectAgent.listProposals({}),
     refetchInterval: 5_000,
     retry: false,
   } as const;
@@ -23,10 +37,16 @@ export function hubProposalsQueryOptions() {
 export function HubProposalCard({ proposalId }: { proposalId: string }) {
   const { t } = useTranslation();
   const client = useQueryClient();
-  const query = useQuery(hubProposalsQueryOptions());
+  const api = useEnvironmentApi();
+  const query = useQuery(hubProposalsQueryOptions(api));
   const mutation = useMutation({
     mutationFn: (resolution: "accepted" | "dismissed") =>
-      ensureNativeApi().projectAgent.resolveProposal({ proposalId, resolution }),
+      api.kind === "peer"
+        ? api.request<HubProposal>(WS_METHODS.projectAgentResolveProposal, {
+            proposalId,
+            resolution,
+          })
+        : ensureNativeApi().projectAgent.resolveProposal({ proposalId, resolution }),
     onSuccess: () => client.invalidateQueries({ queryKey: HUB_PROPOSALS_QUERY_KEY }),
   });
   const listed = query.data?.proposals.find((entry) => entry.proposalId === proposalId);

@@ -184,6 +184,7 @@ import {
   type HubChangeDecision,
   type HubPatchKey,
 } from "../hubAdminPolicy.ts";
+import { repositoryPathCandidates } from "../repositoryPath.ts";
 import { gateProjectAgentServiceForStable, isServerGroupsEnabled } from "../groupsBetaGate.ts";
 import { hubWorkMoveRefusal, makeHubWorkService } from "../hubWorkService.ts";
 import {
@@ -297,6 +298,28 @@ const COORDINATOR_STALE_TURN_MS = 2 * 60 * 60_000;
 
 // One id per server process. Wake claims record it, so the next boot can tell
 // a claim left by a crashed process from one a live dispatch still holds.
+/**
+ * Stable roll-up key for a worker batch. Always a SHA-256 hex digest, so the
+ * `worker-batch:<key>` inbox source id stays 77 chars however many peers a
+ * partial roll-up lists in its signature (the inbox id limit is 256).
+ */
+export function workerBatchRollupKey(input: {
+  readonly projectId: string;
+  readonly batchId: string;
+  readonly partial: boolean;
+  readonly signature: string;
+}): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify(
+        input.partial
+          ? [input.projectId, input.batchId, input.signature]
+          : [input.projectId, input.batchId],
+      ),
+    )
+    .digest("hex");
+}
+
 export const PROJECT_AGENT_BOOT_ID = randomUUID();
 
 // The dispatch claim for a wake range lives on a sibling receipt id —
@@ -976,11 +999,14 @@ export const makeProjectAgentService = Effect.gen(function* () {
         const signature = peers
           .map((row) => (needsUser(row) ? "needs-user" : (row.settleOutcome ?? "pending")))
           .join("|");
-        const rollupKey = partial
-          ? `${worker.batchId}:${signature}`
-          : createHash("sha256")
-              .update(JSON.stringify([worker.projectId, worker.batchId]))
-              .digest("hex");
+        // Hashed in both cases: a partial key used to append one status per peer to
+        // the batch id, which grew past the 256-char inbox source id limit.
+        const rollupKey = workerBatchRollupKey({
+          projectId: worker.projectId,
+          batchId: worker.batchId,
+          partial,
+          signature,
+        });
         const rowSourceKey = partial ? `partial-rollup:${rollupKey}` : `rollup:${rollupKey}`;
         // Once workers are terminal, their original events cannot re-drive
         // the activity check. Persist the attempt before reading peer state.
@@ -3337,6 +3363,128 @@ export const makeProjectAgentService = Effect.gen(function* () {
       return overview;
     });
 
+  // The user's unlinkProject and an accepted hub proposal run this body; both
+  // act as the owner, so callers check the principal first.
+  const unlinkProjectFromGroup = (input: {
+    readonly requestId: string;
+    readonly projectId: ProjectId;
+    readonly linkedProjectId: ProjectId;
+  }) =>
+    Effect.gen(function* () {
+      const existingReceipt = yield* replayReceipt(
+        input.requestId,
+        input.projectId,
+        (json) => JSON.parse(json) as ProjectAgentOverview,
+      );
+      if (existingReceipt) return existingReceipt;
+      yield* resolveGroupCoordinatorProject(input.projectId);
+      const currentIds = yield* repository
+        .listLinkedProjectIds(input.projectId)
+        .pipe(Effect.mapError(toServiceError("Failed to list linked repositories.")));
+      if (currentIds.includes(input.linkedProjectId)) {
+        const linkedShell = yield* snapshotQuery
+          .getProjectShellById(input.linkedProjectId)
+          .pipe(Effect.mapError(toServiceError("Failed to load linked project.")));
+        const title = Option.isSome(linkedShell)
+          ? linkedShell.value.title
+          : String(input.linkedProjectId);
+        yield* repository
+          .unlinkProject({
+            projectId: input.projectId,
+            linkedProjectId: input.linkedProjectId,
+          })
+          .pipe(Effect.mapError(toServiceError("Failed to unlink repository.")));
+        yield* appendActivity({
+          projectId: input.projectId,
+          kind: "config-updated",
+          actorKind: "user",
+          actorThreadId: null,
+          goalId: null,
+          taskId: null,
+          source: null,
+          summary: `Unlinked repository ${title}`,
+          createdAt: isoNow(),
+        });
+      }
+      const config = yield* requireConfig(input.projectId);
+      yield* publish({ type: "config-upserted", config });
+      const overview = yield* buildOverview(input.projectId);
+      yield* storeReceipt(input.requestId, input.projectId, "unlinkProject", overview);
+      return overview;
+    });
+
+  // Resolves a typed folder to the one existing project that owns it, like the
+  // settings picker (which only offers existing ordinary projects). Windows and
+  // POSIX spellings both match; nothing is created.
+  const resolveRepositoryProjectId = (workspacePath: string) =>
+    Effect.gen(function* () {
+      for (const candidate of repositoryPathCandidates(workspacePath)) {
+        const project = yield* snapshotQuery
+          .getActiveProjectByWorkspaceRoot(candidate)
+          .pipe(Effect.mapError(toServiceError("Failed to resolve workspacePath.")));
+        if (Option.isSome(project)) {
+          yield* requireOrdinaryRepoProject(project.value.id);
+          return project.value.id;
+        }
+      }
+      return yield* Effect.fail(
+        fail(
+          `No Synara project owns workspace "${workspacePath}". Only folders already added as a Synara project can be linked; see synara_list_projects.`,
+          "not-found",
+        ),
+      );
+    });
+
+  // Steers an agent that is about to create a hub toward editing one that
+  // already serves the purpose: same name, or a repository the new hub would
+  // link. It refuses with the candidates; it never merges anything. Mate hubs
+  // and archived hubs are not candidates.
+  const assertNoSimilarHub = (input: {
+    readonly name: string;
+    readonly linkedProjectIds: ReadonlyArray<ProjectId>;
+    readonly excludeProjectId?: ProjectId;
+  }) =>
+    Effect.gen(function* () {
+      const { summaries } = yield* impl.listSummaries({}, { kind: "user" });
+      const mateHubIds = yield* listMateHubIds();
+      const wanted = input.name.trim().toLocaleLowerCase();
+      const wantedLinks = new Set(input.linkedProjectIds);
+      const similar: string[] = [];
+      for (const summary of summaries) {
+        if (
+          summary.archivedAt ||
+          mateHubIds.has(summary.projectId) ||
+          summary.projectId === input.excludeProjectId
+        ) {
+          continue;
+        }
+        const name = summary.coordinatorName ?? "";
+        const sameName = name.trim().toLocaleLowerCase() === wanted;
+        const sharedRepos =
+          wantedLinks.size === 0
+            ? []
+            : (yield* repository
+                .listLinkedProjectIds(summary.projectId)
+                .pipe(
+                  Effect.mapError(toServiceError("Failed to list linked repositories.")),
+                )).filter((id) => wantedLinks.has(id));
+        if (sameName || sharedRepos.length > 0) {
+          similar.push(
+            `"${name || summary.projectId}" (${summary.projectId}): ${
+              sameName ? "same name" : `links the same repository (${sharedRepos.join(", ")})`
+            }`,
+          );
+        }
+      }
+      if (similar.length === 0) return;
+      return yield* Effect.fail(
+        fail(
+          `A similar hub already exists: ${similar.join("; ")}. Edit it instead of creating a duplicate: read its revision with synara_project_get_overview (view "config"), then call synara_hub_update (or synara_hub_propose_update) to change its name, instructions, repositories or models. Only if the owner asked for a separate hub, repeat this call with allowDuplicate: true.`,
+          "conflict",
+        ),
+      );
+    });
+
   // ===== Hub proposals (D-HMCP-2/3) =====
 
   const requireProposalRepository = Option.isSome(proposalRepository)
@@ -3402,7 +3550,11 @@ export const makeProjectAgentService = Effect.gen(function* () {
         Number(JSON.parse(json)),
       );
       if (replayed !== null) return replayed;
-      yield* refuseMateHubs([projectId, ...(patch.linkedProjectIds ?? [])]);
+      yield* refuseMateHubs([
+        projectId,
+        ...(patch.linkedProjectIds ?? []),
+        ...(patch.unlinkedProjectIds ?? []),
+      ]);
       const config = yield* requireConfig(projectId);
       if (config.revision !== patch.expectedRevision) {
         return yield* Effect.fail(
@@ -3434,7 +3586,10 @@ export const makeProjectAgentService = Effect.gen(function* () {
         patch.coordinatorTarget !== undefined ||
         patch.workerDefaults !== undefined ||
         patch.maxConcurrentWorkers !== undefined ||
-        patch.autoMemoryEnabled !== undefined
+        patch.autoMemoryEnabled !== undefined ||
+        patch.icon !== undefined ||
+        patch.coordinatorIcon !== undefined ||
+        patch.coordinatorColor !== undefined
       ) {
         yield* impl.configure(
           {
@@ -3450,6 +3605,13 @@ export const makeProjectAgentService = Effect.gen(function* () {
             ...(patch.goal !== undefined ? { goal: patch.goal } : {}),
             ...(patch.autoMemoryEnabled !== undefined
               ? { autoMemoryEnabled: patch.autoMemoryEnabled }
+              : {}),
+            ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
+            ...(patch.coordinatorIcon !== undefined
+              ? { coordinatorIcon: patch.coordinatorIcon }
+              : {}),
+            ...(patch.coordinatorColor !== undefined
+              ? { coordinatorColor: patch.coordinatorColor }
               : {}),
           },
           writer,
@@ -3483,6 +3645,19 @@ export const makeProjectAgentService = Effect.gen(function* () {
           projectId,
           linkedProjectId,
           ...actor,
+        });
+      }
+      // Removal is the owner's call: only an accepted proposal (user writer) gets here.
+      for (const linkedProjectId of new Set(patch.unlinkedProjectIds ?? [])) {
+        if (writer.kind === "external-bot") {
+          return yield* Effect.fail(
+            fail("A bot cannot unlink a repository; the owner does that.", "forbidden"),
+          );
+        }
+        yield* unlinkProjectFromGroup({
+          requestId: `${requestId}:unlink:${linkedProjectId}`,
+          projectId,
+          linkedProjectId,
         });
       }
       if (patch.lifecycle !== undefined) {
@@ -4730,6 +4905,13 @@ export const makeProjectAgentService = Effect.gen(function* () {
             ...(spec.autoMemoryEnabled !== undefined
               ? { autoMemoryEnabled: spec.autoMemoryEnabled }
               : {}),
+            ...(spec.icon !== undefined ? { icon: spec.icon } : {}),
+            ...(spec.coordinatorIcon !== undefined
+              ? { coordinatorIcon: spec.coordinatorIcon }
+              : {}),
+            ...(spec.coordinatorColor !== undefined
+              ? { coordinatorColor: spec.coordinatorColor }
+              : {}),
           },
           principal,
         );
@@ -4886,6 +5068,16 @@ export const makeProjectAgentService = Effect.gen(function* () {
           .get(proposalId)
           .pipe(Effect.mapError(toServiceError("Failed to load the hub proposal.")));
         if (Option.isNone(existing)) {
+          if (
+            input.kind === "create" &&
+            principal.kind !== "user" &&
+            input.allowDuplicate !== true
+          ) {
+            yield* assertNoSimilarHub({
+              name: input.spec.name,
+              linkedProjectIds: input.spec.linkedProjectIds ?? [],
+            });
+          }
           if (input.kind === "update" && baseRevision === undefined) {
             const config = yield* requireConfig(input.projectId);
             if (config.revision !== input.patch.expectedRevision) {
@@ -5056,6 +5248,30 @@ export const makeProjectAgentService = Effect.gen(function* () {
         const alreadyAudited =
           (yield* replayReceipt(auditRequestId, targetForReplay, () => true)) !== null;
 
+        if (
+          input.kind === "create" &&
+          isAgent &&
+          !alreadyAudited &&
+          input.allowDuplicate !== true
+        ) {
+          yield* assertNoSimilarHub({
+            name: input.spec.name,
+            linkedProjectIds: input.spec.linkedProjectIds ?? [],
+            excludeProjectId: targetForReplay,
+          });
+        }
+        if (
+          isAgent &&
+          input.kind === "update" &&
+          (input.patch.unlinkedProjectIds ?? []).length > 0
+        ) {
+          return yield* Effect.fail(
+            fail(
+              "Removing a linked repository needs the owner: propose it with synara_hub_propose_update (unlinkedProjectIds). Adding repositories can apply directly.",
+              "forbidden",
+            ),
+          );
+        }
         const agentText: { goal?: string; instructions?: string } = {};
         if (isAgent && !alreadyAudited) {
           const scope: AgentHubChangeScope =
@@ -5344,6 +5560,21 @@ export const makeProjectAgentService = Effect.gen(function* () {
         };
       }),
 
+    resolveRepositoryPaths: (workspacePaths, principal) =>
+      Effect.gen(function* () {
+        if (principal.kind === "worker" || principal.kind === "group-member") {
+          return yield* Effect.fail(
+            fail("Workers cannot resolve repositories for hub changes.", "forbidden"),
+          );
+        }
+        const ids: ProjectId[] = [];
+        for (const workspacePath of workspacePaths) {
+          const id = yield* resolveRepositoryProjectId(workspacePath);
+          if (!ids.includes(id)) ids.push(id);
+        }
+        return ids;
+      }),
+
     linkRepository: (input, principal) =>
       Effect.gen(function* () {
         if (!isCoordinatorPrincipal(principal, input.projectId)) {
@@ -5356,15 +5587,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
           if (input.workspacePath === undefined) {
             return yield* Effect.fail(fail("Pass linkedProjectId or workspacePath.", "invalid"));
           }
-          const project = yield* snapshotQuery
-            .getActiveProjectByWorkspaceRoot(path.resolve(input.workspacePath))
-            .pipe(Effect.mapError(toServiceError("Failed to resolve workspacePath.")));
-          if (Option.isNone(project)) {
-            return yield* Effect.fail(
-              fail(`No Synara project owns workspace "${input.workspacePath}".`, "not-found"),
-            );
-          }
-          return project.value.id;
+          return yield* resolveRepositoryProjectId(input.workspacePath);
         });
         return yield* linkProjectIntoGroup({
           requestId: input.requestId,
@@ -6460,46 +6683,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
         if (!isUserPrincipal(principal)) {
           return yield* Effect.fail(fail("Unlinking a repository is a user action.", "forbidden"));
         }
-        const existingReceipt = yield* replayReceipt(
-          input.requestId,
-          input.projectId,
-          (json) => JSON.parse(json) as ProjectAgentOverview,
-        );
-        if (existingReceipt) return existingReceipt;
-        yield* resolveGroupCoordinatorProject(input.projectId);
-        const currentIds = yield* repository
-          .listLinkedProjectIds(input.projectId)
-          .pipe(Effect.mapError(toServiceError("Failed to list linked repositories.")));
-        if (currentIds.includes(input.linkedProjectId)) {
-          const linkedShell = yield* snapshotQuery
-            .getProjectShellById(input.linkedProjectId)
-            .pipe(Effect.mapError(toServiceError("Failed to load linked project.")));
-          const title = Option.isSome(linkedShell)
-            ? linkedShell.value.title
-            : String(input.linkedProjectId);
-          yield* repository
-            .unlinkProject({
-              projectId: input.projectId,
-              linkedProjectId: input.linkedProjectId,
-            })
-            .pipe(Effect.mapError(toServiceError("Failed to unlink repository.")));
-          yield* appendActivity({
-            projectId: input.projectId,
-            kind: "config-updated",
-            actorKind: "user",
-            actorThreadId: null,
-            goalId: null,
-            taskId: null,
-            source: null,
-            summary: `Unlinked repository ${title}`,
-            createdAt: isoNow(),
-          });
-        }
-        const config = yield* requireConfig(input.projectId);
-        yield* publish({ type: "config-upserted", config });
-        const overview = yield* buildOverview(input.projectId);
-        yield* storeReceipt(input.requestId, input.projectId, "unlinkProject", overview);
-        return overview;
+        return yield* unlinkProjectFromGroup(input);
       }),
 
     startGoal: (input, principal) =>

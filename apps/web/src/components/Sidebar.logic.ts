@@ -936,6 +936,12 @@ export function isThreadActivelyWorking(thread: {
     return true;
   }
   const session = thread.session ?? null;
+  if (session?.status === "connecting") {
+    // "connecting" is the legacy name for a session still "starting". Once its turn
+    // has started and not settled, the session row is lagging (a mid-turn provider
+    // "starting" notice), so the turn is working rather than a start in progress.
+    return thread.latestTurn?.state === "running" && hasLiveLatestTurn(thread.latestTurn, null);
+  }
   return (
     session?.status === "running" &&
     (thread.latestTurn == null || hasLiveLatestTurn(thread.latestTurn, session))

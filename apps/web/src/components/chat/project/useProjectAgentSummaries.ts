@@ -1,15 +1,22 @@
 import {
+  WS_CHANNELS,
   type ProjectAgentOverview,
   type ProjectAgentStreamEvent,
   type ProjectAgentSummary,
   type ProjectId,
 } from "@synara/contracts";
-import { useEffect } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { create } from "zustand";
 
 import { subscribeToWindowReturn } from "~/hooks/useRefreshOnWindowReturn";
 import { startVisibleInterval } from "~/lib/visibleInterval";
 import { readNativeApi } from "~/nativeApi";
+import { useEnvironmentApi } from "~/lib/peers/EnvironmentApiProvider";
+import type { EnvironmentApi } from "~/lib/peers/environmentApi";
+import {
+  PEER_HUB_SUMMARIES_POLL_MS,
+  fetchPeerHubSummariesFrom,
+} from "~/lib/peers/peerHubSummaries";
 import { projectAgentOverviewConfigured } from "./projectAgentOverview.logic";
 
 type ProjectAgentSummariesState = {
@@ -328,14 +335,83 @@ export async function loadProjectAgentSummaries(): Promise<void> {
   return summariesLoadPromise;
 }
 
+const NO_PEER_SUMMARIES: ReadonlyMap<ProjectId, ProjectAgentSummary> = new Map();
+
+/**
+ * A paired computer's Hub summaries, read through its relay: loaded once, kept fresh by a
+ * visible poll and by the Hub events its server streams. Read-only; null while this chat is on
+ * this window's own computer (whose store the local path above keeps).
+ */
+function usePeerProjectAgentSummaries(environmentApi: EnvironmentApi): {
+  readonly summaries: ReadonlyMap<ProjectId, ProjectAgentSummary>;
+  readonly loaded: boolean;
+  readonly refresh: () => Promise<void>;
+} | null {
+  const isPeer = environmentApi.kind === "peer";
+  const [state, setState] = useState<{
+    readonly environmentApi: EnvironmentApi | null;
+    readonly summaries: ReadonlyMap<ProjectId, ProjectAgentSummary>;
+  }>({ environmentApi: null, summaries: NO_PEER_SUMMARIES });
+  const refresh = useMemo(
+    () => async () => {
+      if (!isPeer) return;
+      try {
+        const summaries = await fetchPeerHubSummariesFrom(environmentApi);
+        setState({
+          environmentApi,
+          summaries: new Map(summaries.map((summary) => [summary.projectId, summary] as const)),
+        });
+      } catch {
+        // A dropped read keeps the last list; the next poll or event retries.
+      }
+    },
+    [environmentApi, isPeer],
+  );
+  useEffect(() => {
+    if (!isPeer) return;
+    void refresh();
+    const stopInterval = startVisibleInterval(() => void refresh(), PEER_HUB_SUMMARIES_POLL_MS);
+    const stopWindowReturn = subscribeToWindowReturn(() => void refresh());
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    // A Hub event can change a summary (status, members, needs-you): one coalesced re-list.
+    const stopEvents = environmentApi.subscribe(WS_CHANNELS.projectAgentEvent, () => {
+      if (timer !== null) return;
+      timer = setTimeout(() => {
+        timer = null;
+        void refresh();
+      }, SUMMARIES_REFRESH_DEBOUNCE_MS);
+    });
+    return () => {
+      stopInterval();
+      stopWindowReturn();
+      stopEvents();
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [environmentApi, isPeer, refresh]);
+  if (!isPeer) return null;
+  const current = state.environmentApi === environmentApi;
+  return {
+    summaries: current ? state.summaries : NO_PEER_SUMMARIES,
+    loaded: current,
+    refresh,
+  };
+}
+
 export function useProjectAgentSummaries() {
-  const summariesByProjectId = useProjectAgentSummariesStore((state) => state.summariesByProjectId);
-  const loaded = useProjectAgentSummariesStore((state) => state.loaded);
-  const membersLoaded = useProjectAgentSummariesStore((state) => state.membersLoaded);
+  const environmentApi = useEnvironmentApi();
+  const peer = usePeerProjectAgentSummaries(environmentApi);
+  const isPeer = peer !== null;
+  const localSummariesByProjectId = useProjectAgentSummariesStore(
+    (state) => state.summariesByProjectId,
+  );
+  const localLoaded = useProjectAgentSummariesStore((state) => state.loaded);
+  const localMembersLoaded = useProjectAgentSummariesStore((state) => state.membersLoaded);
   const applyOverview = useProjectAgentSummariesStore((state) => state.applyOverview);
   const applyEvent = useProjectAgentSummariesStore((state) => state.applyEvent);
 
   useEffect(() => {
+    // A paired computer's Hubs never enter this computer's store (their ids are not ours).
+    if (isPeer) return;
     const releaseRefresh = retainSummariesRefresh();
     void loadProjectAgentSummaries();
     const api = readNativeApi();
@@ -358,16 +434,21 @@ export function useProjectAgentSummaries() {
       unsubscribe();
       unsubscribeAutomation();
     };
-  }, [applyEvent]);
+  }, [applyEvent, isPeer]);
 
+  const summariesByProjectId = peer ? peer.summaries : localSummariesByProjectId;
   return {
     summariesByProjectId,
-    loaded,
-    membersLoaded,
-    applyOverview,
-    refresh: loadProjectAgentSummaries,
+    loaded: peer ? peer.loaded : localLoaded,
+    membersLoaded: peer ? peer.loaded : localMembersLoaded,
+    // Hub changes made through the panel land in this computer's store; a paired computer's
+    // Hub is read-only here and refreshes from its own events.
+    applyOverview: peer ? NOOP_APPLY_OVERVIEW : applyOverview,
+    refresh: peer ? peer.refresh : loadProjectAgentSummaries,
     summaryFor: (projectId: ProjectId | null | undefined) =>
       projectId ? (summariesByProjectId.get(projectId) ?? null) : null,
     coordinatorThreadIds: cachedCoordinatorThreadIdSet(summariesByProjectId),
   };
 }
+
+const NOOP_APPLY_OVERVIEW = (_overview: ProjectAgentOverview): void => {};

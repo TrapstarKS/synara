@@ -1,7 +1,8 @@
 // FILE: SidebarAllDevicesView.browser.tsx
 // Purpose: Browser coverage for the sidebar's All devices view: sections across computers,
 //          the three-line row, a paired computer's row (opens its route, dimmed while away),
-//          the per-computer filter, folding Settled, and the visible ids it publishes.
+//          the per-computer filter, folding Settled, the visible ids it publishes, and a Hub as
+//          one row (running count, or its unseen result) with its members left out.
 // Layer: Sidebar UI test
 
 import "../index.css";
@@ -16,6 +17,7 @@ import type { PeerConnectionState } from "../lib/peers/peerConnectionState";
 import { resolveThreadStatusPill, type ThreadStatusPill } from "./Sidebar.logic";
 import type { ExternalActivityRow } from "./SidebarActivityView";
 import { SidebarAllDevicesButton, SidebarAllDevicesView } from "./SidebarAllDevicesView";
+import type { AllDevicesHubInput } from "./SidebarAllDevicesView.logic";
 
 const PROJECT = ProjectId.makeUnsafe("all-devices-project");
 const PEER_PROJECT = ProjectId.makeUnsafe("peer:[env-studio,project-1]");
@@ -118,10 +120,12 @@ async function renderView(input: {
   externalRows?: ReadonlyMap<ThreadId, ExternalActivityRow>;
   onOpenThread?: (threadId: ThreadId) => void;
   onVisibleThreadIdsChange?: (threadIds: readonly ThreadId[]) => void;
+  hubs?: readonly AllDevicesHubInput[];
 }) {
   mounted = await render(
     <SidebarAllDevicesView
       threads={input.threads}
+      {...(input.hubs ? { hubs: input.hubs } : {})}
       projectById={
         new Map([
           [PROJECT, project(PROJECT, "synara")],
@@ -152,15 +156,34 @@ async function renderView(input: {
 function layout(): string[] {
   return [
     ...document.querySelectorAll(
-      '[data-slot="activity-section-label"], [data-slot="section-toggle"], [data-testid^="all-devices-thread-"]',
+      '[data-slot="activity-section-label"], [data-slot="section-toggle"], [data-testid^="all-devices-thread-"], [data-testid^="all-devices-hub-"]',
     ),
   ]
     .filter((element) => !element.closest('[aria-hidden="true"], [inert]'))
-    .map((element) =>
-      element.hasAttribute("data-testid")
-        ? element.getAttribute("data-testid")!.replace("all-devices-thread-", "")
-        : `# ${element.textContent}`,
-    );
+    .map((element) => {
+      const testId = element.getAttribute("data-testid");
+      if (testId?.startsWith("all-devices-hub-"))
+        return `hub:${testId.replace("all-devices-hub-", "")}`;
+      if (testId) return testId.replace("all-devices-thread-", "");
+      return `# ${element.textContent}`;
+    });
+}
+
+function hubInput(
+  key: string,
+  members: readonly SidebarThreadSummary[],
+  onOpen: () => void,
+): AllDevicesHubInput {
+  return {
+    key,
+    name: `Hub ${key}`,
+    computerKey: "computer:local",
+    hostName: null,
+    coordinatorThreadId: members[0]!.id,
+    statusThreads: members,
+    summary: null,
+    onOpen,
+  };
 }
 
 beforeEach(() => {
@@ -320,6 +343,45 @@ describe("SidebarAllDevicesView", () => {
 
     await page.getByRole("button", { name: /Settled/ }).click();
     await vi.waitFor(() => expect(visible).toHaveBeenLastCalledWith(["recent", "done"]));
+  });
+
+  it("lists a working Hub as one row with its running count and without its members", async () => {
+    const openHub = vi.fn();
+    const coordinator = thread("hub-coord", "read", 9);
+    const runningA = thread("hub-run-a", "working", 4);
+    const runningB = thread("hub-run-b", "working", 2);
+    await renderView({
+      threads: [coordinator, runningA, runningB, thread("local-work", "working", 3)],
+      hubs: [hubInput("live", [coordinator, runningA, runningB], openHub)],
+    });
+
+    await expect.element(page.getByTestId("all-devices-hub-live")).toBeVisible();
+    expect(layout()).toEqual(["# Working2", "hub:live", "local-work"]);
+    const hubRow = page.getByTestId("all-devices-hub-live").element();
+    expect(hubRow.textContent).toContain("Hub live");
+    expect(hubRow.querySelector('[data-slot="all-devices-status"]')?.textContent).toBe("2 running");
+    expect(hubRow.querySelector('[data-slot="all-devices-computer"]')?.textContent).toBe("MacBook");
+    await expect.element(page.getByTestId("all-devices-thread-hub-run-a")).not.toBeInTheDocument();
+
+    await page.getByTestId("all-devices-hub-live").getByRole("button").click();
+    expect(openHub).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a finished Hub in Recent with the unread dot and its age", async () => {
+    const coordinator = thread("hub-done-coord", "unread", 7);
+    await renderView({
+      threads: [coordinator, thread("recent-read", "read", 2)],
+      hubs: [hubInput("finished", [coordinator], () => {})],
+    });
+
+    expect(layout()).toEqual(["# Recent", "hub:finished", "recent-read"]);
+    const status = page
+      .getByTestId("all-devices-hub-finished")
+      .element()
+      .querySelector('[data-slot="all-devices-status"]')!;
+    expect(status.getAttribute("data-status")).toBe("Completed");
+    expect(status.querySelector('[role="img"]')).not.toBeNull();
+    expect(status.textContent).toBe("7m");
   });
 
   it("says when there is nothing yet", async () => {

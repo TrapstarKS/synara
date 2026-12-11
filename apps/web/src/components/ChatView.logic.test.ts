@@ -25,7 +25,9 @@ import { updateEnvironmentState } from "../storeState";
 import { makeReadModelThread, makeState, makeThread } from "../storeTestFixtures";
 
 import {
+  buildRemoteEditAndResendCommand,
   buildRemoteFollowUpTurnStart,
+  resolveRemoteComposerSendRoute,
   withPeerAttachmentPreviews,
   buildThreadApprovalRespondCommand,
   buildThreadUserInputRespondCommand,
@@ -3813,6 +3815,97 @@ describe("buildRemoteFollowUpTurnStart", () => {
 
   it("sends nothing for blank text", () => {
     expect(buildRemoteFollowUpTurnStart({ ...base, text: "  \n " })).toBeNull();
+  });
+
+  it("carries the plan an implementation turn starts from", () => {
+    const sourceProposedPlan = { threadId: base.threadId, planId: "plan-1" };
+    expect(
+      buildRemoteFollowUpTurnStart({ ...base, text: "Implement", sourceProposedPlan }),
+    ).toMatchObject({ type: "thread.turn.start", sourceProposedPlan });
+  });
+});
+
+describe("resolveRemoteComposerSendRoute", () => {
+  // Regression: a peer chat's custom answer to an open question went out as a normal
+  // thread.turn.start, so the question stayed pending on the owning computer.
+  it("answers an open question with the composer text instead of sending a message", () => {
+    expect(
+      resolveRemoteComposerSendRoute({
+        text: "Use the second option, but keep the cache",
+        hasOpenQuestion: true,
+        settledPlanMarkdown: "# Plan",
+      }),
+    ).toEqual({ kind: "answer-question", text: "Use the second option, but keep the cache" });
+    // Blank text still answers: the selected options are the answer.
+    expect(
+      resolveRemoteComposerSendRoute({
+        text: "",
+        hasOpenQuestion: true,
+        settledPlanMarkdown: null,
+      }),
+    ).toEqual({ kind: "answer-question", text: "" });
+  });
+
+  it("implements a settled plan on blank text and refines it with words", () => {
+    const implement = resolveRemoteComposerSendRoute({
+      text: "  ",
+      hasOpenQuestion: false,
+      settledPlanMarkdown: "# Ship it\n\n- step",
+    });
+    expect(implement).toMatchObject({
+      kind: "message",
+      planFollowUp: { interactionMode: "default" },
+    });
+    expect(implement.text.trim().length).toBeGreaterThan(0);
+    expect(
+      resolveRemoteComposerSendRoute({
+        text: "Also cover Windows",
+        hasOpenQuestion: false,
+        settledPlanMarkdown: "# Ship it",
+      }),
+    ).toEqual({
+      kind: "message",
+      text: "Also cover Windows",
+      planFollowUp: { interactionMode: "plan" },
+    });
+  });
+
+  it("sends anything else as a plain follow-up message", () => {
+    expect(
+      resolveRemoteComposerSendRoute({
+        text: "keep going",
+        hasOpenQuestion: false,
+        settledPlanMarkdown: null,
+      }),
+    ).toEqual({ kind: "message", text: "keep going" });
+  });
+});
+
+describe("buildRemoteEditAndResendCommand", () => {
+  const base = {
+    threadId: ThreadId.makeUnsafe("thread-peer"),
+    messageId: MessageId.makeUnsafe("msg-1"),
+    runtimeMode: "auto" as RuntimeMode,
+    interactionMode: "default" as const,
+    commandId: CommandId.makeUnsafe("cmd-edit"),
+    createdAt: "2026-12-10T00:00:00.000Z",
+  };
+
+  it("sends only the edited text with the thread's own modes", () => {
+    expect(buildRemoteEditAndResendCommand({ ...base, text: "  edited \n" })).toEqual({
+      type: "thread.message.edit-and-resend",
+      commandId: base.commandId,
+      threadId: base.threadId,
+      messageId: base.messageId,
+      text: "edited",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      createdAt: base.createdAt,
+    });
+  });
+
+  it("sends nothing for blank text", () => {
+    expect(buildRemoteEditAndResendCommand({ ...base, text: " " })).toBeNull();
   });
 });
 

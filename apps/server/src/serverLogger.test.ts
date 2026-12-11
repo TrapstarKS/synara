@@ -8,7 +8,7 @@ import { Effect, Exit, Layer, Logger, Scope } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ServerConfig } from "./config";
-import { makeOnDemandFileLogger, ServerLoggerLive } from "./serverLogger";
+import { makeOnDemandFileLogger, makeSafeLogger, ServerLoggerLive } from "./serverLogger";
 
 const MAX_LOG_BYTES = 10 * 1024 * 1024;
 const tempRoots: string[] = [];
@@ -177,5 +177,67 @@ describe("makeOnDemandFileLogger", () => {
     expect(content).toContain("first line");
     expect(content).toContain("second line");
     expect(content).toContain("final line");
+  });
+
+  it("keeps logging when a sink throws a RangeError while formatting a deep cause", () => {
+    const writes: string[] = [];
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation((chunk: unknown) => {
+      writes.push(String(chunk));
+      return true;
+    });
+    try {
+      const throwing = Logger.make<unknown, void>(() => {
+        throw new RangeError("Maximum call stack size exceeded");
+      });
+      const safe = makeSafeLogger(throwing);
+      const cyclic: Record<string, unknown> = { message: "cause" };
+      cyclic.self = cyclic;
+      const logOptions = {
+        logLevel: "Warn",
+        message: ["provider failed", cyclic],
+        date: new Date(),
+        annotations: {},
+        spans: {},
+        fiberId: undefined,
+      } as unknown as Parameters<typeof throwing.log>[0];
+      expect(() => safe.log(logOptions)).not.toThrow();
+      expect(stderr).toHaveBeenCalledTimes(1);
+      expect(writes[0]).toContain("provider failed");
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it("truncates an oversized fallback record instead of writing it whole", () => {
+    const writes: string[] = [];
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation((chunk: unknown) => {
+      writes.push(String(chunk));
+      return true;
+    });
+    try {
+      const safe = makeSafeLogger(
+        Logger.make<unknown, void>(() => {
+          throw new RangeError("Maximum call stack size exceeded");
+        }),
+      );
+      const huge = "y".repeat(50_000);
+      expect(() =>
+        safe.log({
+          logLevel: "Warn",
+          message: [huge],
+          date: new Date(),
+          annotations: {},
+          spans: {},
+          fiberId: undefined,
+        } as unknown as Parameters<typeof safe.log>[0]),
+      ).not.toThrow();
+      expect(writes[0]!.length).toBeLessThan(10_000);
+      expect(writes[0]).toContain("[unformattable log record] yyy");
+      expect(writes[0]).toContain("...[truncated]");
+      // The caller's frames name the call site that produced the record.
+      expect(writes[0]).toContain("caller: ");
+    } finally {
+      stderr.mockRestore();
+    }
   });
 });

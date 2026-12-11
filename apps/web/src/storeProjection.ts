@@ -646,6 +646,7 @@ function rebuildThreadShellRecords(
   state: AppState,
   snapshotThreads: readonly OrchestrationShellSnapshot["threads"][number][],
   snapshotSequence: number,
+  keepDetailTurnStateThreadIds?: ReadonlySet<ThreadId>,
 ): {
   threadShellById: Record<ThreadId, ThreadShell>;
   threadSessionById: Record<ThreadId, ThreadSession | null>;
@@ -661,7 +662,7 @@ function rebuildThreadShellRecords(
 
   for (const thread of snapshotThreads) {
     const previousThread = getThreadFromState(state, thread.id);
-    const next = normalizeThreadShellSnapshot(
+    const normalized = normalizeThreadShellSnapshot(
       thread,
       previousThread,
       thread.claudeCacheReview != null ||
@@ -673,6 +674,9 @@ function rebuildThreadShellRecords(
         : undefined,
       { restoringSession: true },
     );
+    const next = keepDetailTurnStateThreadIds?.has(thread.id)
+      ? keepDetailOwnedTurnState(normalized, previousThread)
+      : normalized;
     const threadId = next.shell.id;
 
     threadShellById[threadId] = resolveShellEntry(previousShellById[threadId], next.shell);
@@ -1354,6 +1358,36 @@ export interface SyncShellSnapshotOptions {
    * environment owns that state; a peer computer's snapshot passes `false`.
    */
   readonly updateLocalState?: boolean;
+  /**
+   * Threads whose live detail stream has already applied everything this snapshot
+   * covers. A shell snapshot can reach the window after that detail (the two streams
+   * are not ordered against each other), so the session and latest turn the detail
+   * events built stay in place instead of reverting to the older shell values.
+   */
+  readonly keepDetailTurnStateThreadIds?: ReadonlySet<ThreadId>;
+}
+
+export interface ApplyShellEventOptions {
+  /** See `SyncShellSnapshotOptions.keepDetailTurnStateThreadIds`; here for one upserted thread. */
+  readonly keepDetailTurnState?: boolean;
+}
+
+/**
+ * Keeps the session and latest turn the thread's detail events already established.
+ * Shell values this window receives later than the detail events past them describe an
+ * older moment, and replacing a running turn with them hides its work log and restarts
+ * its timer on a turn that already ended.
+ */
+function keepDetailOwnedTurnState<
+  T extends { shell: ThreadShell; session: ThreadSession | null; turnState: ThreadTurnState },
+>(next: T, previousThread: Thread | undefined): T {
+  if (previousThread === undefined) return next;
+  return {
+    ...next,
+    shell: { ...next.shell, error: previousThread.error },
+    session: previousThread.session ?? null,
+    turnState: { ...next.turnState, latestTurn: previousThread.latestTurn },
+  };
 }
 
 export function syncServerShellSnapshot(
@@ -1395,7 +1429,12 @@ export function syncServerShellSnapshot(
   const normalizedState: AppState = {
     ...state,
     threadIds: reuseThreadIdRegistry(state.threadIds, nextThreadIds),
-    ...rebuildThreadShellRecords(state, snapshotThreads, snapshot.snapshotSequence),
+    ...rebuildThreadShellRecords(
+      state,
+      snapshotThreads,
+      snapshot.snapshotSequence,
+      options.keepDetailTurnStateThreadIds,
+    ),
     messageIdsByThreadId: retainThreadScopedRecord(state.messageIdsByThreadId, nextThreadIds),
     messageByThreadId: retainThreadScopedRecord(state.messageByThreadId, nextThreadIds),
     activityIdsByThreadId: retainThreadScopedRecord(state.activityIdsByThreadId, nextThreadIds),
@@ -1526,7 +1565,11 @@ export function syncServerThreadDetailHotPath(
   };
 }
 
-export function applyShellEvent(state: AppState, event: OrchestrationShellStreamEvent): AppState {
+export function applyShellEvent(
+  state: AppState,
+  event: OrchestrationShellStreamEvent,
+  options: ApplyShellEventOptions = {},
+): AppState {
   switch (event.kind) {
     case "space-upserted":
       return upsertSpace(state, event.space);
@@ -1545,14 +1588,18 @@ export function applyShellEvent(state: AppState, event: OrchestrationShellStream
       ) {
         return removeThreadState(state, event.thread.id);
       }
+      const previousThread = getThreadFromState(state, event.thread.id);
+      const normalized = normalizeThreadShellSnapshot(
+        event.thread,
+        previousThread,
+        event.sequence,
+        { restoringSession: !state.threadsHydrated },
+      );
       const nextState = writeThreadShellProjection(
         state,
-        normalizeThreadShellSnapshot(
-          event.thread,
-          getThreadFromState(state, event.thread.id),
-          event.sequence,
-          { restoringSession: !state.threadsHydrated },
-        ),
+        options.keepDetailTurnState
+          ? keepDetailOwnedTurnState(normalized, previousThread)
+          : normalized,
       );
       return commitThreadProjection(nextState, event.thread.id);
     }

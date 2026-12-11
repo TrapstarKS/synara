@@ -29,6 +29,7 @@ import {
 } from "@synara/contracts";
 import { SIDECHAT_INACTIVITY_EXPIRY_MS } from "@synara/shared/sidechatExpiry";
 import { Effect, Exit, Layer, ManagedRuntime, Option, Scope, ServiceMap, Stream } from "effect";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ComputerManager } from "../../computer/ComputerManager.ts";
 import { FakeComputerBackend } from "../../computer/FakeComputerBackend.ts";
@@ -74,6 +75,7 @@ import {
   createRetainingRestartProviderServiceLayer,
   useProviderCommandReactorHarness,
 } from "../testing/providerCommandReactorHarness.ts";
+import { makeThreadAwaitGuard } from "../threadAwaitGuard.ts";
 
 describe("ProviderCommandReactor", () => {
   const {
@@ -451,6 +453,37 @@ describe("ProviderCommandReactor", () => {
     expect((await userMessages(harness)).map((message) => message.id)).toEqual([
       "resume-delivered",
     ]);
+  });
+
+  it("resumes an interrupted coordinator whose delegated-work wait is still pending", async () => {
+    const harness = await createHarness();
+    await sendUserTurn(harness, "resume-awaiting", "Delegate the update to a worker");
+    await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+    await harness.drain();
+    await runThenSettleTurn(harness, "cmd-resume-awaiting-session");
+
+    // The interrupted turn registered a wait that a restart cut before its worker finished.
+    const threadId = ThreadId.makeUnsafe("thread-1");
+    const registeredSequence = await Effect.runPromise(harness.engine.getEventHighWaterSequence);
+    await Effect.runPromise(harness.sql`INSERT INTO agent_gateway_waits
+      (wait_id, caller_thread_id, caller_turn_id, request_json, targets_json,
+        registered_sequence, created_at, state)
+      VALUES ('resume-awaiting-wait', ${threadId}, 'turn-1', '{}', '[]',
+        ${registeredSequence}, ${new Date().toISOString()}, 'waiting')`);
+    const guard = await Effect.runPromise(
+      makeThreadAwaitGuard.pipe(Effect.provideService(SqlClient.SqlClient, harness.sql)),
+    );
+    expect(await Effect.runPromise(guard.hasPending(threadId))).toBe(true);
+
+    await resumeThread(harness, "cmd-resume-awaiting");
+    await waitFor(() => harness.sendTurn.mock.calls.length === 2);
+    await harness.drain();
+
+    expect(harness.sendTurn.mock.calls[1]?.[0].input).toContain("Continue the interrupted task");
+    const failures = ((await readHarnessThread(harness))?.activities ?? []).filter(
+      (activity) => activity.kind === "provider.turn.start.failed",
+    );
+    expect(failures).toEqual([]);
   });
 
   it("quarantines a resume whose provider acknowledgement was lost", async () => {

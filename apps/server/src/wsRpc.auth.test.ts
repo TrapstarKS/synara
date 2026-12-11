@@ -78,7 +78,7 @@ it.effect("saves a Mind memory only for the owner, as the user, within the proje
   }),
 );
 
-it.effect("resolveProposal applies as the user", () =>
+it.effect("resolveProposal applies as the user for the owner and paired computers", () =>
   Effect.gen(function* () {
     const applied = {
       proposalId: "proposal-1",
@@ -98,7 +98,8 @@ it.effect("resolveProposal applies as the user", () =>
     );
     const input = { proposalId: "proposal-1" as never, resolution: "accepted" as const };
 
-    for (const role of ["peer", "client"] as const) {
+    // Paired computers may resolve hub proposals (owner decision); other clients may not.
+    for (const role of ["client"] as const) {
       const denied = yield* resolveHubProposalAsOwner({ resolveHubProposal }, input).pipe(
         Effect.provideService(CurrentWsSessionRole, role),
         Effect.flip,
@@ -124,6 +125,12 @@ it.effect("resolveProposal applies as the user", () =>
       Effect.provideService(CurrentWsSessionRole, "owner"),
     );
     assert.deepEqual(listHubProposals.mock.calls[0], [filter, { kind: "user" }]);
+
+    const peerResolved = yield* resolveHubProposalAsOwner({ resolveHubProposal }, input).pipe(
+      Effect.provideService(CurrentWsSessionRole, "peer"),
+    );
+    assert.strictEqual(peerResolved, applied);
+    assert.deepEqual(resolveHubProposal.mock.calls[1], [input, { kind: "user" }]);
   }),
 );
 

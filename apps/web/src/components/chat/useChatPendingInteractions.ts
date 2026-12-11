@@ -29,6 +29,7 @@ import {
   derivePendingUserInputProgress,
   hasCompletePendingUserInputAnswers,
   omitNullPendingUserInputAnswers,
+  resolvePendingUserInputComposerAnswerOverrides,
   setPendingUserInputCustomAnswer,
   togglePendingUserInputOptionSelection,
   type PendingUserInputDraftAnswer,
@@ -545,6 +546,32 @@ export function useChatPendingInteractions({
     ],
   );
 
+  /**
+   * Send with a question open: the composer text is the custom answer to the active question,
+   * never a chat message. Local and remote (peer) chats both answer through here, so a remote
+   * answer reaches that computer as `thread.user-input.respond` like a click on an option.
+   */
+  const onSubmitActivePendingUserInputText = useCallback(
+    (text: string): boolean => {
+      if (!activePendingProgress) return false;
+      return onAdvanceActivePendingUserInput(
+        resolvePendingUserInputComposerAnswerOverrides({
+          activeQuestionId: activePendingProgress.activeQuestion?.id ?? null,
+          currentDraftAnswers: activePendingUserInputKey
+            ? pendingUserInputAnswersByRequestIdRef.current[activePendingUserInputKey]
+            : undefined,
+          text,
+        }),
+      );
+    },
+    [
+      activePendingProgress,
+      activePendingUserInputKey,
+      onAdvanceActivePendingUserInput,
+      pendingUserInputAnswersByRequestIdRef,
+    ],
+  );
+
   const onPreviousActivePendingUserInputQuestion = useCallback(() => {
     if (!activePendingProgress) {
       return;
@@ -573,6 +600,7 @@ export function useChatPendingInteractions({
     onToggleActivePendingUserInputOption,
     onChangeActivePendingUserInputCustomAnswer,
     onAdvanceActivePendingUserInput,
+    onSubmitActivePendingUserInputText,
     onPreviousActivePendingUserInputQuestion,
   };
 }

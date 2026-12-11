@@ -754,7 +754,10 @@ export function deriveRunningSubagentTasks(input: {
 // Keeps the UI "working" while the provider still has visible assistant text or
 // background-task updates to finish for the latest turn.
 export function hasLiveTurnTailWork(input: {
-  latestTurn: Pick<OrchestrationLatestTurn, "turnId" | "completedAt"> | null;
+  latestTurn:
+    | (Pick<OrchestrationLatestTurn, "turnId" | "completedAt"> &
+        Partial<Pick<OrchestrationLatestTurn, "startedAt">>)
+    | null;
   messages: ReadonlyArray<Pick<ChatMessage, "role" | "streaming" | "turnId">>;
   activities: ReadonlyArray<OrchestrationThreadActivity>;
   session?: Pick<ThreadSession, "orchestrationStatus"> | null;
@@ -777,7 +780,14 @@ export function hasLiveTurnTailWork(input: {
   // Some providers can leave task lifecycle bookkeeping behind after the turn
   // has already closed. Once the session is no longer running, those stale
   // task rows should not keep the whole chat in a live state.
-  if (input.session?.orchestrationStatus !== "running") {
+  // A session row can still read "starting" after its turn has started (a
+  // mid-turn provider "starting" notice); a started, unfinished turn owns its
+  // tool and task activity, so it counts as live here too.
+  const sessionStatus = input.session?.orchestrationStatus;
+  const sessionOwnsLiveTurn =
+    sessionStatus === "running" ||
+    (sessionStatus === "starting" && input.latestTurn?.startedAt != null);
+  if (!sessionOwnsLiveTurn) {
     return false;
   }
 

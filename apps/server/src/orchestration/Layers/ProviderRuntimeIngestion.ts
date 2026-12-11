@@ -247,6 +247,24 @@ const BUFFERED_TEXT_TRUNCATION_MARKER = "... [truncated]";
 const STRICT_PROVIDER_LIFECYCLE_GUARD = process.env.SYNARA_STRICT_PROVIDER_LIFECYCLE_GUARD !== "0";
 
 /**
+ * Session status for a `session.state.changed` event. A "starting" state (a
+ * provider reconnect/connecting notice, or a background task still pending)
+ * arriving while a turn is already in flight must not demote the session back
+ * to "starting": nothing in the stream promotes it again except a turn start,
+ * a "running"/"waiting" state, or session start, so tool and output events
+ * would leave the sidebar and the task list labelled "Starting" until the turn
+ * ends. Without an active turn, "starting" is kept as-is.
+ */
+export function sessionStatusForStateChange(
+  state: "starting" | "ready" | "running" | "waiting" | "stopped" | "error",
+  activeTurnId: TurnId | null,
+): "starting" | "ready" | "running" | "stopped" | "error" {
+  if (state === "waiting") return "running";
+  if (state === "starting" && activeTurnId !== null) return "running";
+  return state;
+}
+
+/**
  * Back off the durable-journal safety poll while the live persisted-event
  * stream is healthy and the consumer is caught up. Live events still drain
  * immediately; this poll only recovers rows whose notification was missed.
@@ -1438,17 +1456,32 @@ const make = Effect.gen(function* () {
       activity = { ...activity, payload: withLastActivityAt(activity.payload, updatedAt) };
     }
 
-    yield* orchestrationEngine.dispatch({
-      type: "thread.activity.append",
-      commandId: providerCommandId(
-        event,
-        "thread-activity-append",
-        `${threadId}:${activity.kind}:${activity.id}`,
-      ),
-      threadId,
-      activity,
-      createdAt: activity.createdAt,
-    });
+    const dispatched = yield* orchestrationEngine
+      .dispatch({
+        type: "thread.activity.append",
+        commandId: providerCommandId(
+          event,
+          "thread-activity-append",
+          `${threadId}:${activity.kind}:${activity.id}`,
+        ),
+        threadId,
+        activity,
+        createdAt: activity.createdAt,
+      })
+      .pipe(
+        Effect.as(true),
+        // A live command-output snapshot is keyed by the runtime event id. A replay
+        // rebuilds its text from the buffer, which can differ from the first run, so
+        // the same command id arrives with new content. The durable snapshot already
+        // exists and a later snapshot supersedes it; treat the replay as already applied
+        // instead of failing the open-turn rebuild after every restart.
+        Effect.catchTag("OrchestrationCommandIdentityCollisionError", (error) =>
+          isAlreadyAppliedLiveCommandOutput(event.eventId, error.commandId)
+            ? Effect.succeed(false)
+            : Effect.fail(error),
+        ),
+      );
+    if (!dispatched) return;
     if (hasStableActivity) {
       yield* Cache.set(stableActivityById, activity.id, stableActivityState(activity));
     }
@@ -3411,7 +3444,7 @@ const make = Effect.gen(function* () {
         const status = (() => {
           switch (event.type) {
             case "session.state.changed":
-              return event.payload.state === "waiting" ? "running" : event.payload.state;
+              return sessionStatusForStateChange(event.payload.state, activeTurnId);
             case "turn.started":
               return "running";
             case "session.exited":
@@ -5211,6 +5244,15 @@ const make = Effect.gen(function* () {
       Effect.sync(() => repeatedFailureByThread.get(threadId)?.suspicion ?? null),
   } satisfies ProviderRuntimeIngestionShape;
 });
+
+/**
+ * A live command-output snapshot's append command is keyed by its runtime event id
+ * (`<eventId>:live-command-output`). A replay can rebuild different text for the same
+ * id, so a collision on that command means the durable snapshot already exists.
+ */
+export function isAlreadyAppliedLiveCommandOutput(eventId: string, commandId: string): boolean {
+  return eventId.endsWith(":live-command-output") && commandId.includes(":live-command-output:");
+}
 
 export const ProviderRuntimeIngestionLive = Layer.effect(
   ProviderRuntimeIngestionService,

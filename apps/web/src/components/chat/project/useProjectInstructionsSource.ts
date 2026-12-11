@@ -1,10 +1,11 @@
 import type { ProjectId } from "@synara/contracts";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { readNativeApi } from "~/nativeApi";
+import { useProjectAgentApiReader } from "./useProjectAgentApi";
 import { useProjectInstructionsStore } from "~/projectInstructionsStore";
 
 export function useProjectInstructionsSource(projectId: ProjectId | null) {
+  const readNativeApi = useProjectAgentApiReader();
   const localInstructions = useProjectInstructionsStore((state) =>
     projectId ? (state.instructionsByProjectId[projectId] ?? "") : "",
   );
@@ -58,7 +59,7 @@ export function useProjectInstructionsSource(projectId: ProjectId | null) {
     return () => {
       cancelled = true;
     };
-  }, [projectId]);
+  }, [projectId, readNativeApi]);
 
   const onChange = useCallback(
     (nextProjectId: ProjectId, instructions: string) => {
@@ -88,7 +89,7 @@ export function useProjectInstructionsSource(projectId: ProjectId | null) {
       }
       setLocalInstructions(nextProjectId, instructions);
     },
-    [revision, serverBacked, setLocalInstructions],
+    [readNativeApi, revision, serverBacked, setLocalInstructions],
   );
 
   return {

@@ -88,7 +88,12 @@ export type ProposeHubChangeInput = {
   readonly callerThreadId?: ThreadId;
   readonly remoteCaller?: boolean;
 } & (
-  | { readonly kind: "create"; readonly spec: HubSpec }
+  | {
+      readonly kind: "create";
+      readonly spec: HubSpec;
+      /** Create even when a hub with the same name or a linked repository already exists. */
+      readonly allowDuplicate?: boolean;
+    }
   | { readonly kind: "update"; readonly projectId: ProjectId; readonly patch: HubConfigPatch }
   | { readonly kind: "move"; readonly move: HubMoveRequest }
 );
@@ -112,7 +117,12 @@ export type ApplyHubChangeInput = {
   readonly requestId: string;
   readonly origin?: HubChangeBotOrigin;
 } & (
-  | { readonly kind: "create"; readonly spec: HubSpec }
+  | {
+      readonly kind: "create";
+      readonly spec: HubSpec;
+      /** Create even when a hub with the same name or a linked repository already exists. */
+      readonly allowDuplicate?: boolean;
+    }
   | { readonly kind: "update"; readonly projectId: ProjectId; readonly patch: HubConfigPatch }
 );
 
@@ -155,6 +165,15 @@ export interface ProjectAgentServiceShape {
   readonly listHubs: (
     principal: ProjectAgentPrincipal,
   ) => Effect.Effect<ProjectAgentListHubsResult, ProjectAgentServiceError>;
+  /**
+   * Resolves typed repository folders to the Synara projects that own them
+   * (Windows and POSIX spellings both match). Fails for a folder that is not
+   * an existing ordinary project.
+   */
+  readonly resolveRepositoryPaths: (
+    workspacePaths: ReadonlyArray<string>,
+    principal: ProjectAgentPrincipal,
+  ) => Effect.Effect<ReadonlyArray<ProjectId>, ProjectAgentServiceError>;
   readonly listSummaries: (
     input: ProjectAgentListSummariesInput,
     principal: ProjectAgentPrincipal,

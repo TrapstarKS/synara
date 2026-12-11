@@ -70,6 +70,42 @@ interface ProjectAgentToolDependencies {
   readonly projectAgent: ProjectAgentServiceShape;
 }
 
+// Repositories are named by project id or by folder. Folders resolve to the
+// existing Synara project that owns them (Windows and POSIX spellings match)
+// and merge into the ids the schema validates; the path keys never reach it.
+const splitRepositoryPaths = (
+  args: Record<string, unknown>,
+  keys: ReadonlyArray<string>,
+): Effect.Effect<
+  { readonly rest: Record<string, unknown>; readonly paths: Record<string, string[]> },
+  ToolInputError
+> =>
+  Effect.gen(function* () {
+    const rest = { ...args };
+    const paths: Record<string, string[]> = {};
+    for (const key of keys) {
+      const value = rest[key];
+      delete rest[key];
+      if (value === undefined) continue;
+      if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+        return yield* Effect.fail(new ToolInputError(`${key} must be an array of folder paths.`));
+      }
+      paths[key] = value as string[];
+    }
+    return { rest, paths };
+  });
+
+const mergeResolvedIds = (
+  ids: ReadonlyArray<string> | undefined,
+  resolved: ReadonlyArray<string>,
+): string[] | undefined =>
+  ids === undefined && resolved.length === 0
+    ? undefined
+    : [...new Set([...(ids ?? []), ...resolved])];
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
 export function makeProjectAgentTools(
   dependencies: ProjectAgentToolDependencies,
 ): ReadonlyArray<ToolEntry> {
@@ -90,6 +126,67 @@ export function makeProjectAgentTools(
     Effect.try({
       try: () => Schema.decodeUnknownSync(schema)(args),
       catch: (error) => new ToolInputError(`Invalid tool input: ${errorText(error)}`),
+    });
+
+  const prepareCreateArgs = (
+    args: Record<string, unknown>,
+    principal: Parameters<typeof projectAgent.resolveRepositoryPaths>[1],
+  ) =>
+    Effect.gen(function* () {
+      const { allowDuplicate, ...top } = args;
+      if (allowDuplicate !== undefined && typeof allowDuplicate !== "boolean") {
+        return yield* Effect.fail(new ToolInputError("allowDuplicate must be a boolean."));
+      }
+      if (!isRecord(top.spec)) return { args: top, allowDuplicate: allowDuplicate === true };
+      const { rest, paths } = yield* splitRepositoryPaths(top.spec, ["linkedWorkspacePaths"]);
+      const wanted = paths.linkedWorkspacePaths ?? [];
+      const resolved =
+        wanted.length === 0
+          ? []
+          : yield* projectAgent
+              .resolveRepositoryPaths(wanted, principal)
+              .pipe(Effect.mapError((error) => new ToolInputError(error.message)));
+      const linked = mergeResolvedIds(
+        Array.isArray(rest.linkedProjectIds) ? (rest.linkedProjectIds as string[]) : undefined,
+        resolved,
+      );
+      return {
+        args: {
+          ...top,
+          spec: { ...rest, ...(linked !== undefined ? { linkedProjectIds: linked } : {}) },
+        },
+        allowDuplicate: allowDuplicate === true,
+      };
+    });
+
+  const prepareUpdateArgs = (
+    args: Record<string, unknown>,
+    principal: Parameters<typeof projectAgent.resolveRepositoryPaths>[1],
+  ) =>
+    Effect.gen(function* () {
+      const { rest, paths } = yield* splitRepositoryPaths(args, [
+        "linkedWorkspacePaths",
+        "unlinkedWorkspacePaths",
+      ]);
+      const resolve = (list: string[] | undefined) =>
+        list === undefined || list.length === 0
+          ? Effect.succeed([] as ReadonlyArray<string>)
+          : projectAgent
+              .resolveRepositoryPaths(list, principal)
+              .pipe(Effect.mapError((error) => new ToolInputError(error.message)));
+      const linked = mergeResolvedIds(
+        Array.isArray(rest.linkedProjectIds) ? (rest.linkedProjectIds as string[]) : undefined,
+        yield* resolve(paths.linkedWorkspacePaths),
+      );
+      const unlinked = mergeResolvedIds(
+        Array.isArray(rest.unlinkedProjectIds) ? (rest.unlinkedProjectIds as string[]) : undefined,
+        yield* resolve(paths.unlinkedWorkspacePaths),
+      );
+      return {
+        ...rest,
+        ...(linked !== undefined ? { linkedProjectIds: linked } : {}),
+        ...(unlinked !== undefined ? { unlinkedProjectIds: unlinked } : {}),
+      };
     });
 
   const getOverview: ToolEntry = {
@@ -334,7 +431,7 @@ export function makeProjectAgentTools(
     definition: {
       name: "synara_project_link_repository",
       description:
-        "Coordinator only. Link an existing ordinary Synara project to this hub, by linkedProjectId or by its workspacePath. New hub threads can then be started in that repository. Unlinking stays a user action.",
+        "Coordinator only. Link an existing ordinary Synara project to THIS hub by linkedProjectId or workspacePath (Windows or POSIX spelling both match). To link into another hub or to unlink, use synara_hub_update / synara_hub_propose_update. Unlinking needs the owner.",
       inputSchema: {
         type: "object",
         properties: {
@@ -453,7 +550,7 @@ export function makeProjectAgentTools(
     definition: {
       name: "synara_hub_list",
       description:
-        'Coordinator only. List every non-archived hub with its id, name, status and paused flag; current marks your own hub. Other hubs\' config is never included: read your own with synara_project_get_overview view "config". Mate hubs are left out.',
+        'Coordinator only. List non-archived hubs: id, name, status, paused; current marks yours. Call it before creating a hub: if one has the same purpose, name or repository, edit it (synara_hub_update or synara_hub_propose_update) instead of creating another. Own config: synara_project_get_overview view "config". Mate hubs are left out.',
       inputSchema: { type: "object", properties: {} },
       annotations: { title: "List hubs", ...READ_ONLY_TOOL_ANNOTATIONS },
     },
@@ -473,7 +570,7 @@ export function makeProjectAgentTools(
     definition: {
       name: "synara_hub_propose_create",
       description:
-        "Propose a new hub. Nothing is created until the owner accepts the proposal card in Synara. spec: name, coordinatorTarget (model selection), optional goal, instructions, linkedProjectIds, workerDefaults, maxConcurrentWorkers (1-8), autoMemoryEnabled, pickupThreadId. Retrying with the same requestId returns the same proposal. Workers cannot propose hubs.",
+        "Propose a NEW hub. Nothing is created until the owner accepts the card in Synara. Check synara_hub_list first: if one has the same purpose, name or repository, use synara_hub_propose_update; a similar hub fails this call unless allowDuplicate. spec: name, coordinatorTarget, goal, instructions, linkedProjectIds or linkedWorkspacePaths, workerDefaults, maxConcurrentWorkers, autoMemoryEnabled, icon, colors, pickupThreadId. Same requestId replays.",
       inputSchema: {
         type: "object",
         properties: {
@@ -485,6 +582,15 @@ export function makeProjectAgentTools(
               goal: { type: "string" },
               instructions: { type: "string" },
               linkedProjectIds: { type: "array", items: { type: "string" } },
+              linkedWorkspacePaths: {
+                type: "array",
+                items: { type: "string" },
+                description:
+                  "Folders of existing Synara projects to link as repositories (same as the Add repository picker). Accepts D:\\Projects\\app or D:/Projects/app.",
+              },
+              icon: { type: ["string", "null"] },
+              coordinatorIcon: { type: ["string", "null"] },
+              coordinatorColor: { type: ["string", "null"] },
               coordinatorTarget: { type: "object" },
               workerDefaults: { type: "object" },
               maxConcurrentWorkers: { type: "integer", minimum: 1, maximum: 8 },
@@ -492,6 +598,11 @@ export function makeProjectAgentTools(
               pickupThreadId: { type: "string" },
             },
             required: ["name", "coordinatorTarget"],
+          },
+          allowDuplicate: {
+            type: "boolean",
+            description:
+              "Only when the owner explicitly wants a separate hub although one with the same name or repository exists.",
           },
         },
         required: ["requestId", "spec"],
@@ -501,13 +612,15 @@ export function makeProjectAgentTools(
     handler: (args, context) =>
       Effect.gen(function* () {
         const principal = yield* resolvePrincipal(context.callerThreadId);
-        const input = yield* decodeInput(HubProposeCreateInput, args);
+        const prepared = yield* prepareCreateArgs(args, principal);
+        const input = yield* decodeInput(HubProposeCreateInput, prepared.args);
         const result = yield* projectAgent
           .proposeHubChange(
             {
               kind: "create",
               requestId: input.requestId,
               spec: input.spec,
+              ...(prepared.allowDuplicate ? { allowDuplicate: true } : {}),
               ...(context.remoteCaller !== undefined ? { remoteCaller: true } : {}),
             },
             principal,
@@ -532,7 +645,7 @@ export function makeProjectAgentTools(
     definition: {
       name: "synara_hub_propose_update",
       description:
-        "Change a hub's settings or lifecycle (pause, resume, archive, unarchive). Only name on your own hub applies now; every other field becomes a proposal the owner accepts in Synara. A stale expectedRevision fails without saving: reload the config and retry. Deleting a hub is not supported.",
+        'Edit an EXISTING hub (preferred over creating one): name, goal, instructions, models, workers, parallel limit, icon, colors, add repos (linkedProjectIds or linkedWorkspacePaths), remove repos (unlinkedProjectIds or unlinkedWorkspacePaths), lifecycle. Own-hub name, icon and colors apply now; the rest is a proposal the owner accepts. expectedRevision comes from synara_project_get_overview view "config"; stale fails. Deleting a hub is not supported.',
       inputSchema: {
         type: "object",
         properties: {
@@ -543,6 +656,22 @@ export function makeProjectAgentTools(
           goal: { type: "string" },
           instructions: { type: "string" },
           linkedProjectIds: { type: "array", items: { type: "string" } },
+          linkedWorkspacePaths: {
+            type: "array",
+            items: { type: "string" },
+            description:
+              "Folders of existing Synara projects to ADD as linked repositories (same as Add repository). Accepts D:\\Projects\\app or D:/Projects/app.",
+          },
+          unlinkedProjectIds: {
+            type: "array",
+            items: { type: "string" },
+            description:
+              "Repositories to REMOVE from the hub. Always needs the owner (propose only).",
+          },
+          unlinkedWorkspacePaths: { type: "array", items: { type: "string" } },
+          icon: { type: ["string", "null"] },
+          coordinatorIcon: { type: ["string", "null"] },
+          coordinatorColor: { type: ["string", "null"] },
           coordinatorTarget: { type: "object" },
           workerDefaults: { type: "object" },
           maxConcurrentWorkers: { type: "number" },
@@ -556,9 +685,12 @@ export function makeProjectAgentTools(
     handler: (args, context) =>
       Effect.gen(function* () {
         const principal = yield* resolvePrincipal(context.callerThreadId);
+        const updateArgs = yield* prepareUpdateArgs(args, principal);
         const { requestId, projectId, ...patch } = yield* Effect.try({
           try: () =>
-            Schema.decodeUnknownSync(HubProposeUpdateInput)(args, { onExcessProperty: "error" }),
+            Schema.decodeUnknownSync(HubProposeUpdateInput)(updateArgs, {
+              onExcessProperty: "error",
+            }),
           catch: (error) => new ToolInputError(`Invalid tool input: ${errorText(error)}`),
         });
         const result = yield* projectAgent
@@ -648,7 +780,7 @@ export function makeProjectAgentTools(
     definition: {
       name: "synara_hub_create",
       description:
-        "Coordinator only. Create a hub now, no proposal; the log names you. Same spec as synara_hub_propose_create. goal and instructions are saved as agent-set context, not the owner's. Worker runtime and environment, links and pickupThreadId stay within your own hub. Limited to 3 hubs per day. Retrying with the same requestId returns the same hub.",
+        "Coordinator only. Create a NEW hub now; the log names you. Same spec as synara_hub_propose_create. A hub with the same name or repository fails, naming it: edit it with synara_hub_update, unless allowDuplicate. goal and instructions save as agent-set context. Linked repos, worker runtime and pickup stay within your hub scope; else propose. 3 hubs a day.",
       inputSchema: {
         type: "object",
         properties: {
@@ -660,6 +792,15 @@ export function makeProjectAgentTools(
               goal: { type: "string" },
               instructions: { type: "string" },
               linkedProjectIds: { type: "array", items: { type: "string" } },
+              linkedWorkspacePaths: {
+                type: "array",
+                items: { type: "string" },
+                description:
+                  "Folders of existing Synara projects to link as repositories (same as the Add repository picker). Accepts D:\\Projects\\app or D:/Projects/app.",
+              },
+              icon: { type: ["string", "null"] },
+              coordinatorIcon: { type: ["string", "null"] },
+              coordinatorColor: { type: ["string", "null"] },
               coordinatorTarget: { type: "object" },
               workerDefaults: { type: "object" },
               maxConcurrentWorkers: { type: "integer", minimum: 1, maximum: 8 },
@@ -667,6 +808,11 @@ export function makeProjectAgentTools(
               pickupThreadId: { type: "string" },
             },
             required: ["name", "coordinatorTarget"],
+          },
+          allowDuplicate: {
+            type: "boolean",
+            description:
+              "Only when the owner explicitly wants a separate hub although one with the same name or repository exists.",
           },
         },
         required: ["requestId", "spec"],
@@ -676,10 +822,16 @@ export function makeProjectAgentTools(
     handler: (args, context) =>
       Effect.gen(function* () {
         const principal = yield* resolvePrincipal(context.callerThreadId);
-        const input = yield* decodeInput(HubCreateInput, args);
+        const prepared = yield* prepareCreateArgs(args, principal);
+        const input = yield* decodeInput(HubCreateInput, prepared.args);
         const result = yield* projectAgent
           .applyHubChange(
-            { kind: "create", requestId: input.requestId, spec: input.spec },
+            {
+              kind: "create",
+              requestId: input.requestId,
+              spec: input.spec,
+              ...(prepared.allowDuplicate ? { allowDuplicate: true } : {}),
+            },
             principal,
           )
           .pipe(Effect.mapError((error) => new ToolInputError(error.message)));
@@ -693,7 +845,7 @@ export function makeProjectAgentTools(
     definition: {
       name: "synara_hub_update",
       description:
-        "Coordinator only. Change a hub's settings or lifecycle now, no proposal; the log names you. Same fields as synara_hub_propose_update. goal and instructions are saved as agent-set context; worker runtime, environment and links stay within your own hub. A stale expectedRevision fails: reload and retry. Deleting a hub is not supported. Mate hubs are refused.",
+        "Coordinator only. Edit an EXISTING hub now (preferred over creating one); the log names you. Fields as synara_hub_propose_update. goal and instructions save as agent-set context. Added repos and worker runtime stay within your hub scope; otherwise propose. Removing repos is refused here: propose it. Stale expectedRevision fails. Deleting a hub is not supported. Mate hubs are refused.",
       inputSchema: {
         type: "object",
         properties: {
@@ -704,6 +856,22 @@ export function makeProjectAgentTools(
           goal: { type: "string" },
           instructions: { type: "string" },
           linkedProjectIds: { type: "array", items: { type: "string" } },
+          linkedWorkspacePaths: {
+            type: "array",
+            items: { type: "string" },
+            description:
+              "Folders of existing Synara projects to ADD as linked repositories (same as Add repository). Accepts D:\\Projects\\app or D:/Projects/app.",
+          },
+          unlinkedProjectIds: {
+            type: "array",
+            items: { type: "string" },
+            description:
+              "Repositories to REMOVE from the hub. Always needs the owner (propose only).",
+          },
+          unlinkedWorkspacePaths: { type: "array", items: { type: "string" } },
+          icon: { type: ["string", "null"] },
+          coordinatorIcon: { type: ["string", "null"] },
+          coordinatorColor: { type: ["string", "null"] },
           coordinatorTarget: { type: "object" },
           workerDefaults: { type: "object" },
           maxConcurrentWorkers: { type: "number" },
@@ -717,9 +885,12 @@ export function makeProjectAgentTools(
     handler: (args, context) =>
       Effect.gen(function* () {
         const principal = yield* resolvePrincipal(context.callerThreadId);
+        const updateArgs = yield* prepareUpdateArgs(args, principal);
         const { requestId, projectId, ...patch } = yield* Effect.try({
           try: () =>
-            Schema.decodeUnknownSync(HubProposeUpdateInput)(args, { onExcessProperty: "error" }),
+            Schema.decodeUnknownSync(HubProposeUpdateInput)(updateArgs, {
+              onExcessProperty: "error",
+            }),
           catch: (error) => new ToolInputError(`Invalid tool input: ${errorText(error)}`),
         });
         const result = yield* projectAgent

@@ -15,7 +15,7 @@ import {
 import { useMemo } from "react";
 
 import type { PeerEnvironment } from "./environmentRegistry";
-import { getSharedPeerEnvironmentApi } from "./environmentApi";
+import { getSharedPeerEnvironmentApi, type EnvironmentApi } from "./environmentApi";
 import type { PeerConnectionState } from "./peerConnectionState";
 
 /** Same cadence as this computer's own Hub summaries poll. */
@@ -25,13 +25,20 @@ export function peerHubSummariesQueryKey(environmentId: EnvironmentId) {
   return ["peer-project-agent-summaries", environmentId] as const;
 }
 
+export async function fetchPeerHubSummariesFrom(
+  api: Pick<EnvironmentApi, "request">,
+): Promise<readonly ProjectAgentSummary[]> {
+  const result = await api.request<ProjectAgentListSummariesResult>(
+    WS_METHODS.projectAgentListSummaries,
+    {},
+  );
+  return result.summaries;
+}
+
 export async function fetchPeerHubSummaries(
   environmentId: EnvironmentId,
 ): Promise<readonly ProjectAgentSummary[]> {
-  const result = await getSharedPeerEnvironmentApi(
-    environmentId,
-  ).request<ProjectAgentListSummariesResult>(WS_METHODS.projectAgentListSummaries, {});
-  return result.summaries;
+  return fetchPeerHubSummariesFrom(getSharedPeerEnvironmentApi(environmentId));
 }
 
 const NO_SUMMARIES: ReadonlyMap<EnvironmentId, readonly ProjectAgentSummary[]> = new Map();

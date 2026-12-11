@@ -572,6 +572,8 @@
   "allDevices_working": "进行中",
   "allDevices_recent": "最近",
   "allDevices_settled": "已完成",
+  "allDevices_hubRunning_one": "{{count}} 个进行中",
+  "allDevices_hubRunning_other": "{{count}} 个进行中",
   "checkingEffortSupport": "正在检查推理强度支持…",
   "couldNotSaveTheNote": "无法保存笔记。",
   "discardUnsavedChanges": "放弃未保存的更改？",

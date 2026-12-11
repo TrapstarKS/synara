@@ -6,7 +6,6 @@ import type { gitCreateDetachedWorktreeMutationOptions } from "~/lib/gitReactQue
 import type { AppSettings } from "../../appSettings";
 import type { QueuedComposerChatTurn, QueuedComposerPlanFollowUp } from "../../composerDraftStore";
 import type { useComposerImageIntake } from "../../hooks/useComposerImageIntake";
-import type { PendingUserInputDraftAnswer } from "../../pendingUserInput";
 import type { LatestProposedPlanState } from "../../session-logic";
 import type { useStore } from "../../store";
 import type { Project, Thread } from "../../types";
@@ -54,9 +53,8 @@ export interface LateComposerSendHandlers {
     queuedTurn?: QueuedComposerChatTurn,
   ) => Promise<boolean>;
   readonly submitPlanFollowUp: (submission: PlanFollowUpSubmission) => Promise<boolean>;
-  readonly advanceActivePendingUserInput: (
-    answerOverrides?: Record<string, PendingUserInputDraftAnswer>,
-  ) => boolean;
+  /** Answers the open question with the composer text (blank: the selected options). */
+  readonly submitActivePendingUserInputText: (text: string) => boolean;
   // Draft-thread /goal returns `{ prompt }`: the goal's first user turn after the
   // draft has been promoted.
   readonly handleStandaloneSlashCommand: (
@@ -172,15 +170,6 @@ export interface ChatTurnSubmissionInput {
   isVoiceTranscribing: ReturnType<typeof useComposerVoiceController>["isVoiceTranscribing"];
   waitForPendingComposerImages: ReturnType<typeof useComposerImageIntake>["waitForPending"];
   activePendingProgress: ReturnType<typeof useChatPendingInteractions>["activePendingProgress"];
-  activePendingUserInputKey: ReturnType<
-    typeof useChatPendingInteractions
-  >["activePendingUserInputKey"];
-  pendingUserInputAnswersByRequestIdRef: ReturnType<
-    typeof useChatPendingInteractions
-  >["pendingUserInputAnswersByRequestIdRef"];
-  setPendingUserInputAnswersByRequestId: ReturnType<
-    typeof useChatPendingInteractions
-  >["setPendingUserInputAnswersByRequestId"];
   composerEditorRef: ReturnType<typeof useChatComposerDraft>["composerEditorRef"];
   promptRef: ReturnType<typeof useChatComposerDraft>["promptRef"];
   composerImages: ReturnType<typeof useChatComposerDraft>["composerImages"];

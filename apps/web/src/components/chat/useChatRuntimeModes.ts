@@ -9,7 +9,7 @@ import {
 } from "@synara/contracts";
 import { useCallback, useEffect, useRef } from "react";
 import { newCommandId } from "~/lib/utils";
-import { readNativeApi } from "~/nativeApi";
+import { readEnvironmentDispatchCommand, type EnvironmentApi } from "~/lib/peers/environmentApi";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { providerSupportsAutoRuntimeMode } from "../../lib/runtimeMode";
 import { type Thread } from "../../types";
@@ -35,6 +35,11 @@ interface ChatRuntimeModesInput {
   selectedModelSelection: ModelSelection;
   activeProviderStatus: ServerProviderStatus | null;
   scheduleComposerFocus: () => void;
+  /**
+   * The environment that owns the thread: its commands go there, never to this window's own
+   * server (a paired computer's thread does not exist on it).
+   */
+  environmentApi: EnvironmentApi;
 }
 
 export function useChatRuntimeModes({
@@ -50,6 +55,7 @@ export function useChatRuntimeModes({
   selectedModelSelection,
   activeProviderStatus,
   scheduleComposerFocus,
+  environmentApi,
 }: ChatRuntimeModesInput) {
   const setComposerDraftRuntimeMode = useComposerDraftStore((state) => state.setRuntimeMode);
   const setStickyRuntimeMode = useComposerDraftStore((state) => state.setStickyRuntimeMode);
@@ -81,8 +87,8 @@ export function useChatRuntimeModes({
       }
       return queue.persist(mode, async (currentMode, nextMode) => {
         if (serverThread) {
-          const api = readNativeApi();
-          if (!api) {
+          const dispatchCommand = readEnvironmentDispatchCommand(environmentApi);
+          if (!dispatchCommand) {
             toastManager.add({
               type: "error",
               title: "Could not update access mode",
@@ -118,14 +124,14 @@ export function useChatRuntimeModes({
             currentRuntimeMode: currentMode,
             nextRuntimeMode: nextMode,
             persistModelSelection: (modelSelection: ModelSelection) =>
-              api.orchestration.dispatchCommand({
+              dispatchCommand({
                 type: "thread.meta.update",
                 commandId: newCommandId(),
                 threadId,
                 modelSelection,
               }),
             persistRuntimeMode: (runtimeMode: RuntimeMode) =>
-              api.orchestration.dispatchCommand({
+              dispatchCommand({
                 type: "thread.runtime-mode.set",
                 commandId: newCommandId(),
                 threadId,
@@ -157,6 +163,7 @@ export function useChatRuntimeModes({
       });
     },
     [
+      environmentApi,
       isLocalDraftThread,
       onRuntimeModePersisted,
       runtimeMode,
@@ -209,29 +216,27 @@ export function useChatRuntimeModes({
         setDraftThreadContext(threadId, { interactionMode: mode });
       }
       if (serverThread) {
-        const api = readNativeApi();
-        if (api) {
-          void api.orchestration
-            .dispatchCommand({
-              type: "thread.interaction-mode.set",
-              commandId: newCommandId(),
-              threadId,
-              interactionMode: mode,
-              createdAt: new Date().toISOString(),
-            })
-            .catch((error) => {
-              toastManager.add({
-                type: "error",
-                title: "Could not update interaction mode",
-                description:
-                  error instanceof Error ? error.message : "An unexpected error occurred.",
-              });
+        const dispatchCommand = readEnvironmentDispatchCommand(environmentApi);
+        if (dispatchCommand) {
+          void dispatchCommand({
+            type: "thread.interaction-mode.set",
+            commandId: newCommandId(),
+            threadId,
+            interactionMode: mode,
+            createdAt: new Date().toISOString(),
+          }).catch((error) => {
+            toastManager.add({
+              type: "error",
+              title: "Could not update interaction mode",
+              description: error instanceof Error ? error.message : "An unexpected error occurred.",
             });
+          });
         }
       }
       scheduleComposerFocus();
     },
     [
+      environmentApi,
       interactionMode,
       isLocalDraftThread,
       scheduleComposerFocus,
@@ -259,8 +264,8 @@ export function useChatRuntimeModes({
       if (!serverThread) {
         return;
       }
-      const api = readNativeApi();
-      if (!api) {
+      const dispatchCommand = readEnvironmentDispatchCommand(environmentApi);
+      if (!dispatchCommand) {
         return;
       }
 
@@ -270,14 +275,14 @@ export function useChatRuntimeModes({
         currentRuntimeMode: serverThread.runtimeMode,
         nextRuntimeMode: input.runtimeMode,
         persistModelSelection: (modelSelection) =>
-          api.orchestration.dispatchCommand({
+          dispatchCommand({
             type: "thread.meta.update",
             commandId: newCommandId(),
             threadId: input.threadId,
             modelSelection,
           }),
         persistRuntimeMode: (runtimeMode) =>
-          api.orchestration.dispatchCommand({
+          dispatchCommand({
             type: "thread.runtime-mode.set",
             commandId: newCommandId(),
             threadId: input.threadId,
@@ -287,7 +292,7 @@ export function useChatRuntimeModes({
       });
 
       if (input.interactionMode !== serverThread.interactionMode) {
-        await api.orchestration.dispatchCommand({
+        await dispatchCommand({
           type: "thread.interaction-mode.set",
           commandId: newCommandId(),
           threadId: input.threadId,
@@ -296,7 +301,7 @@ export function useChatRuntimeModes({
         });
       }
     },
-    [serverThread],
+    [environmentApi, serverThread],
   );
   return {
     persistRuntimeModeChange,

@@ -66,6 +66,30 @@ describe("keepPeerTurnRuntimeMode", () => {
     expect(await run("peer", interrupt, Option.some("full-access"))).toEqual(interrupt);
   });
 
+  it("keeps an edit-and-resend on the thread's mode and strips its provider options", async () => {
+    const edit = {
+      type: "thread.message.edit-and-resend",
+      commandId: CommandId.makeUnsafe("cmd-edit"),
+      threadId,
+      messageId: MessageId.makeUnsafe("msg-1"),
+      text: "edited",
+      providerOptions: { claudeAgent: { permissionMode: "bypassPermissions" } },
+      enableComputerControl: true,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      createdAt: "2026-12-10T00:00:00.000Z",
+    } satisfies ClientOrchestrationCommand;
+    const kept = await run("peer", edit, Option.some("auto"));
+    expect(kept).toMatchObject({ type: "thread.message.edit-and-resend", runtimeMode: "auto" });
+    expect("providerOptions" in kept).toBe(false);
+    expect("enableComputerControl" in kept).toBe(false);
+    // Fail closed: an unreadable thread leaves the forced approval-required.
+    expect(await run("peer", edit, Option.none())).toMatchObject({
+      runtimeMode: "approval-required",
+    });
+    expect(await run("owner", edit, Option.some("auto"))).toBe(edit);
+  });
+
   it("gives a send and its settlement the same limited command", async () => {
     const sent = await run("peer", turnStart, Option.some("full-access"));
     const settled = await run("peer", turnStart, Option.some("full-access"));

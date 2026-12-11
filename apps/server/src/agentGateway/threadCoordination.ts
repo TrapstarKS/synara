@@ -189,7 +189,11 @@ export const makeThreadCoordination = (input: {
       Effect.gen(function* () {
         const changed = yield* sql.withTransaction(
           Effect.gen(function* () {
-            const rows = yield* sql<{ waitId: string }>`
+            const previous = (yield* sql<{ state: string }>`
+        SELECT state FROM agent_gateway_waits
+        WHERE wait_id = ${request.waitId} AND caller_thread_id = ${request.threadId}
+      `)[0];
+            const rows = yield* sql<{ waitId: string; createdAt: string; targetsJson: string }>`
         UPDATE agent_gateway_waits SET state = 'cancelled', settled_at = ${new Date().toISOString()}
         WHERE wait_id = ${request.waitId} AND caller_thread_id = ${request.threadId}
           AND state IN ('waiting', 'dispatching', 'dispatched')
@@ -197,21 +201,62 @@ export const makeThreadCoordination = (input: {
           AND NOT EXISTS (SELECT 1 FROM projection_turns AS own
             WHERE own.thread_id = caller_thread_id AND own.turn_id IS NOT NULL
               AND own.pending_message_id = json_extract(dispatch_json, '$.message.messageId'))
-        RETURNING wait_id AS "waitId"
+        RETURNING wait_id AS "waitId", created_at AS "createdAt", targets_json AS "targetsJson"
       `;
-            if (rows.length === 0) return false;
-            yield* input.questions.cancelForWait(request);
-            yield* notices.insert({
-              scope: "wait",
-              scopeId: request.waitId,
-              threadId: request.threadId,
-              kind: "wait.cancelled",
-              dedupeKey: `wait:${request.waitId}:cancelled`,
-              payload: {
-                waitId: request.waitId,
-                reason: "the user cancelled the wait from the coordination panel",
-              },
-            });
+            const cancelled = rows[0];
+            if (!cancelled) return false;
+            const cancelOne = (waitId: string) =>
+              Effect.gen(function* () {
+                yield* input.questions.cancelForWait({ threadId: request.threadId, waitId });
+                yield* notices.insert({
+                  scope: "wait",
+                  scopeId: waitId,
+                  threadId: request.threadId,
+                  kind: "wait.cancelled",
+                  dedupeKey: `wait:${waitId}:cancelled`,
+                  payload: {
+                    waitId,
+                    reason: "the user cancelled the wait from the coordination panel",
+                  },
+                });
+              });
+            yield* cancelOne(request.waitId);
+            if (previous?.state === "waiting") {
+              // The panel shows an unfinished thread only on the newest wait still waiting for it,
+              // so older waits whose every target is such a thread render nothing. They are part of
+              // the card the user cancelled; left armed they would keep the thread waiting.
+              const covered = new Set(
+                (yield* decodeTargets(cancelled.targetsJson)).map((target) => target.pin.threadId),
+              );
+              const hidden = yield* sql<{ waitId: string; targetsJson: string }>`
+          SELECT wait_id AS "waitId", targets_json AS "targetsJson" FROM agent_gateway_waits
+          WHERE caller_thread_id = ${request.threadId} AND state = 'waiting'
+            AND wait_id <> ${request.waitId}
+            AND COALESCE(json_extract(request_json, '$.kind'), '') <> 'coordinator-answer'
+            AND (created_at < ${cancelled.createdAt}
+              OR (created_at = ${cancelled.createdAt} AND wait_id < ${request.waitId}))
+        `;
+              for (const sibling of hidden) {
+                const targets = yield* decodeTargets(sibling.targetsJson).pipe(
+                  Effect.catch(() => Effect.succeed(null)),
+                );
+                if (
+                  !targets ||
+                  targets.length === 0 ||
+                  !targets.every(
+                    (target) => target.result === null && covered.has(target.pin.threadId),
+                  )
+                ) {
+                  continue;
+                }
+                const swept = yield* sql<{ waitId: string }>`
+            UPDATE agent_gateway_waits SET state = 'cancelled', settled_at = ${new Date().toISOString()}
+            WHERE wait_id = ${sibling.waitId} AND state = 'waiting'
+            RETURNING wait_id AS "waitId"
+          `;
+                if (swept.length > 0) yield* cancelOne(sibling.waitId);
+              }
+            }
             return true;
           }),
         );

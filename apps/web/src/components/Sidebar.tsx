@@ -26,6 +26,7 @@ import { usePeerHubSummaries } from "../lib/peers/peerHubSummaries";
 import { usePeerSidebarActions } from "../hooks/usePeerSidebarActions";
 import { SidebarPeerHubItem } from "./SidebarPeerHubs";
 import {
+  isPeerHubThreadRoute,
   parsePeerThreadRoutePath,
   peerActivityRows,
   peerScopedThreadId,
@@ -346,6 +347,10 @@ import {
   SidebarSnoozedThreadsSection,
 } from "./SidebarActivityView";
 import { SidebarAllDevicesButton, SidebarAllDevicesView } from "./SidebarAllDevicesView";
+import {
+  ALL_DEVICES_LOCAL_COMPUTER_KEY,
+  type AllDevicesHubInput,
+} from "./SidebarAllDevicesView.logic";
 import { DesktopUpdateRailButton } from "./DesktopUpdateRailButton";
 import { SidebarIconButton, sidebarIconButtonSlotClass } from "./SidebarIconButton";
 import {
@@ -372,6 +377,7 @@ import {
   activateThreadWhenHydrated,
   isGroupThreadRoute,
   resolveGroupChatTargetProjectId,
+  resolveGroupCoordinatorRowLabel,
 } from "./SidebarGroupsSurface.logic";
 
 import { useProjectAgentSummaries } from "./chat/project/useProjectAgentSummaries";
@@ -1637,6 +1643,13 @@ export default function Sidebar() {
   );
   const pathname = useCommittedPathname();
   const isOnGroupsRoute = pathname.startsWith("/hubs") || pathname.startsWith("/groups");
+  // Paired peers (companion relay) add one computer group each, next to built-in hosts.
+  const registeredPeers = useEnvironmentRegistry((state) => state.peers);
+  const peerStateByEnvironmentId = useStore((store) => store.peerStateByEnvironmentId);
+  // A peer that is not online shows its link state on its group and rows (#46), live as it changes.
+  const peerConnectionStates = usePeerConnectionStates((state) => state.byEnvironmentId);
+  // Each peer's Hub summaries tell its Hub workers from ordinary chats, as they do locally.
+  const peerHubSummaries = usePeerHubSummaries(registeredPeers, peerConnectionStates);
   const activeWorkspaceSearch = useLocation({ select: (location) => location.searchStr });
   const workspaceSurfaceHref =
     pathname === "/remote" ? (new URLSearchParams(activeWorkspaceSearch).get("path") ?? "") : null;
@@ -2524,9 +2537,20 @@ export default function Sidebar() {
   }, [pathname, activeWorkspaceSearch, workspaceSessions]);
   // Use the list's validated containers and member index: a hub worker's projectId
   // points at its execution repo, which must not move its chat out of Hubs.
+  // A paired computer's Hub thread keeps the Hubs surface, like this computer's own.
+  const isOnPeerHubRoute = useMemo(
+    () =>
+      isPeerHubThreadRoute({
+        pathname,
+        peerStateByEnvironmentId,
+        summariesByEnvironmentId: peerHubSummaries,
+      }),
+    [pathname, peerHubSummaries, peerStateByEnvironmentId],
+  );
   const isOnGroups =
     remoteGroupActive ||
     isOnGroupsRoute ||
+    isOnPeerHubRoute ||
     isGroupThreadRoute({
       threadId: routeThreadId,
       projectId: activeRouteProjectId,
@@ -5529,13 +5553,6 @@ export default function Sidebar() {
     () => workspaceActivityRows(workspaceSessions),
     [workspaceSessions],
   );
-  // Paired peers (companion relay) add one computer group each, next to built-in hosts.
-  const registeredPeers = useEnvironmentRegistry((state) => state.peers);
-  const peerStateByEnvironmentId = useStore((store) => store.peerStateByEnvironmentId);
-  // A peer that is not online shows its link state on its group and rows (#46), live as it changes.
-  const peerConnectionStates = usePeerConnectionStates((state) => state.byEnvironmentId);
-  // Each peer's Hub summaries tell its Hub workers from ordinary chats, as they do locally.
-  const peerHubSummaries = usePeerHubSummaries(registeredPeers, peerConnectionStates);
   const peerActivity = useMemo(
     () =>
       peerActivityRows({
@@ -6049,6 +6066,72 @@ export default function Sidebar() {
     isOnGroups,
     resolveThreadStatusForSidebar,
     sidebarThreads,
+    summariesByProjectId,
+  ]);
+  // The All devices view lists each Hub of this computer and of paired computers as one row.
+  const allDevicesHubs = useMemo<readonly AllDevicesHubInput[]>(() => {
+    const hubs: AllDevicesHubInput[] = [];
+    const threadById = new Map<ThreadId, SidebarThreadSummary>();
+    for (const thread of sidebarThreads) {
+      if (thread.archivedAt == null) threadById.set(thread.id, thread);
+    }
+    for (const project of groupProjects) {
+      const summary = summariesByProjectId.get(project.id);
+      const coordinatorThreadId = summary?.configured ? summary.coordinatorThreadId : null;
+      if (!coordinatorThreadId || summary?.archivedAt != null) continue;
+      const statusThreads = new Map<ThreadId, SidebarThreadSummary>();
+      for (const thread of statusThreadsByProjectId.get(project.id) ?? []) {
+        statusThreads.set(thread.id, thread);
+      }
+      for (const id of [coordinatorThreadId, ...(summary?.memberThreadIds ?? [])]) {
+        const thread = threadById.get(id as ThreadId);
+        if (thread) statusThreads.set(thread.id, thread);
+      }
+      if (!statusThreads.has(coordinatorThreadId as ThreadId)) continue;
+      hubs.push({
+        key: `local:${project.id}`,
+        name: resolveSidebarProjectRowLabel(project),
+        computerKey: ALL_DEVICES_LOCAL_COMPUTER_KEY,
+        hostName: null,
+        coordinatorThreadId: coordinatorThreadId as ThreadId,
+        statusThreads: [...statusThreads.values()],
+        summary: summary ?? null,
+        onOpen: () => activateThreadFromSidebarIntent(coordinatorThreadId as ThreadId),
+      });
+    }
+    for (const hub of peerActivity.hubs) {
+      const coordinator = hub.coordinatorThread;
+      const peer = coordinator ? peerActivity.peerById.get(coordinator.id) : undefined;
+      if (!coordinator || !peer) continue;
+      hubs.push({
+        key: `peer:${hub.key}`,
+        name: resolveGroupCoordinatorRowLabel({
+          configured: hub.summary?.configured === true,
+          coordinatorName: hub.summary?.coordinatorName,
+          groupName: resolveSidebarProjectRowLabel(hub.project),
+          remoteName: hub.project.remoteName,
+          threadTitle: coordinator.title,
+        }),
+        computerKey: `peer:${peer.environmentId}`,
+        hostName: hub.hostName,
+        coordinatorThreadId: coordinator.id,
+        statusThreads: hub.statusThreads,
+        summary: hub.summary,
+        onOpen: () => {
+          void navigate({
+            href: peerThreadRoutePath(peer.environmentId, peer.threadId),
+          });
+        },
+      });
+    }
+    return hubs;
+  }, [
+    activateThreadFromSidebarIntent,
+    groupProjects,
+    navigate,
+    peerActivity,
+    sidebarThreads,
+    statusThreadsByProjectId,
     summariesByProjectId,
   ]);
   const surfaceProjectSidebarDataById = isOnGroups
@@ -9301,6 +9384,7 @@ export default function Sidebar() {
                       <SidebarAllDevicesView
                         localHostName={localHostName}
                         threads={activityThreads}
+                        hubs={allDevicesHubs}
                         projectById={activityProjectById}
                         externalRows={externalActivityRows}
                         activeThreadId={activityActiveThreadId}

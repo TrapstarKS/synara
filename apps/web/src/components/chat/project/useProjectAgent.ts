@@ -18,7 +18,8 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { mergeHubWorkItems } from "./hubWorkItems";
-import { readNativeApi } from "~/nativeApi";
+import { useEnvironmentApi } from "~/lib/peers/EnvironmentApiProvider";
+import { useProjectAgentApiReader } from "./useProjectAgentApi";
 import {
   projectAgentOverviewWithConfig,
   projectAgentOverviewConfigured,
@@ -51,6 +52,9 @@ export function useProjectAgent(input: {
   readonly projectId: ProjectId | null;
   readonly enabled: boolean;
 }) {
+  // The Hub API of the chat's own computer; a paired computer's Hub is read through its relay.
+  const readNativeApi = useProjectAgentApiReader();
+  const environmentApi = useEnvironmentApi();
   const [overview, setOverview] = useState<ProjectAgentOverview | null>(null);
   const workItemsRef = useRef<{ projectId: ProjectId | null; items: readonly HubWorkItem[] }>({
     projectId: null,
@@ -140,7 +144,7 @@ export function useProjectAgent(input: {
       if (!stillCurrent(projectId, generation)) return;
       reportError(cause instanceof Error ? cause.message : "Failed to load project coordinator.");
     }
-  }, [reportError, applyOverview]);
+  }, [readNativeApi, reportError, applyOverview]);
 
   // `thread-index-upserted` events patch membership directly; a full re-list
   // still runs when config links/unlinks or task upserts could change it.
@@ -171,7 +175,7 @@ export function useProjectAgent(input: {
       }
       return true;
     });
-  }, []);
+  }, [readNativeApi]);
 
   useEffect(() => {
     if (!input.enabled || !input.projectId) {
@@ -308,7 +312,16 @@ export function useProjectAgent(input: {
       unsubscribeEvents();
       void api.projectAgent.unsubscribe({ projectId: subscribedProjectId }).catch(() => undefined);
     };
-  }, [input.enabled, input.projectId, load, refreshThreadIndex, applyOverview, mergeWorkItems]);
+  }, [
+    environmentApi,
+    input.enabled,
+    input.projectId,
+    load,
+    readNativeApi,
+    refreshThreadIndex,
+    applyOverview,
+    mergeWorkItems,
+  ]);
 
   const runMutation = useCallback(
     async (
@@ -339,7 +352,7 @@ export function useProjectAgent(input: {
         },
       );
     },
-    [load, reportError],
+    [load, readNativeApi, reportError],
   );
 
   const configure = useCallback(
@@ -458,7 +471,7 @@ export function useProjectAgent(input: {
         },
       );
     },
-    [load],
+    [load, readNativeApi],
   );
 
   const pauseGroup = useCallback(
@@ -536,7 +549,7 @@ export function useProjectAgent(input: {
         },
       );
     },
-    [],
+    [readNativeApi],
   );
 
   const startGoal = useCallback(
@@ -649,13 +662,16 @@ export function useProjectAgent(input: {
     [runMutation],
   );
 
-  const loadEvidence = useCallback(async (taskId: ProjectTask["id"]) => {
-    const api = readNativeApi();
-    const projectId = projectIdRef.current;
-    if (!api?.projectAgent || !projectId) return [] as ReadonlyArray<ProjectEvidence>;
-    const listed = await api.projectAgent.listEvidence({ projectId, taskId });
-    return listed.evidence;
-  }, []);
+  const loadEvidence = useCallback(
+    async (taskId: ProjectTask["id"]) => {
+      const api = readNativeApi();
+      const projectId = projectIdRef.current;
+      if (!api?.projectAgent || !projectId) return [] as ReadonlyArray<ProjectEvidence>;
+      const listed = await api.projectAgent.listEvidence({ projectId, taskId });
+      return listed.evidence;
+    },
+    [readNativeApi],
+  );
 
   const loadMoreActivity = useCallback(async () => {
     const api = readNativeApi();
@@ -665,7 +681,7 @@ export function useProjectAgent(input: {
     if (projectIdRef.current !== projectId) return;
     setActivity((current) => [...current, ...page.activity]);
     setActivityCursor(page.nextCursor);
-  }, [activityCursor]);
+  }, [activityCursor, readNativeApi]);
 
   const excludeThread = useCallback(
     async (threadId: ThreadId, excluded: boolean) =>
@@ -702,16 +718,19 @@ export function useProjectAgent(input: {
     [runMutation],
   );
 
-  const readDocument = useCallback(async (logicalPath: string, revision?: number) => {
-    const api = readNativeApi();
-    const projectId = projectIdRef.current;
-    if (!api?.projectAgent || !projectId) return null;
-    return api.projectAgent.readDocument({
-      projectId,
-      logicalPath,
-      ...(revision ? { revision } : {}),
-    });
-  }, []);
+  const readDocument = useCallback(
+    async (logicalPath: string, revision?: number) => {
+      const api = readNativeApi();
+      const projectId = projectIdRef.current;
+      if (!api?.projectAgent || !projectId) return null;
+      return api.projectAgent.readDocument({
+        projectId,
+        logicalPath,
+        ...(revision ? { revision } : {}),
+      });
+    },
+    [readNativeApi],
+  );
 
   const writeDocument = useCallback(
     async (input: {
@@ -736,7 +755,7 @@ export function useProjectAgent(input: {
         ...(input.importExternal ? { importExternal: true } : {}),
       });
     },
-    [],
+    [readNativeApi],
   );
 
   const exportDocuments = useCallback(
@@ -751,7 +770,7 @@ export function useProjectAgent(input: {
         destinationDirectory,
       });
     },
-    [],
+    [readNativeApi],
   );
 
   return {

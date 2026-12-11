@@ -521,14 +521,14 @@ describe("stripPeerDispatchCommandPrivileges", () => {
     });
   });
 
-  it.each(["full-access", "auto"])(
-    "forces approval-required on a peer %s thread.create",
+  it.each(["approval-required", "full-access", "auto"])(
+    "keeps the access mode a peer chose for a new %s thread",
     (mode) => {
       const sanitized = stripPeerDispatchCommandPrivileges({
         ...threadCreate,
         runtimeMode: mode,
       } as ClientOrchestrationCommand);
-      expect(sanitized).toMatchObject({ type: "thread.create", runtimeMode: "approval-required" });
+      expect(sanitized).toMatchObject({ type: "thread.create", runtimeMode: mode });
     },
   );
 

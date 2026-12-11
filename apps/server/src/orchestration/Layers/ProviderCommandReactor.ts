@@ -229,8 +229,10 @@ import { listProviderUsage, providerUsageRecoveryBindingKey } from "../../provid
 import { resolveClaudeAutoPool, type ClaudeAutoPool } from "../../provider/claudeAutoPool.ts";
 import {
   classifyClaudeAutoDecision,
+  resolveClaudeAutoSlotWithDecision,
   type ClaudeAutoClassifiedDecision,
 } from "../../provider/claudeAutoClassifier.ts";
+import { DecisionResolution } from "../../decisions/Services/DecisionResolution.ts";
 import {
   routeClaudeAutoTurn,
   type ClaudeAutoPool as ClaudeAutoRouterPool,
@@ -1326,6 +1328,8 @@ const make = Effect.gen(function* () {
   const acceptedCompletionContexts = new Set<number>();
   const textGeneration = yield* TextGeneration;
   const serverSettings = yield* ServerSettingsService;
+  // Claude Auto's optional Decisions-resolver judge; captured at build like the services above.
+  const decisionResolution = Option.getOrUndefined(yield* Effect.serviceOption(DecisionResolution));
 
   // All children share one poll and warning for their creating operation. A
   // failed wait cannot authorize a rename; a short negative TTL deduplicates
@@ -1551,6 +1555,7 @@ const make = Effect.gen(function* () {
     readonly createdAt: string;
   }) {
     const settings = yield* serverSettings.getSettings;
+    const autoRouting = settings.providers.claudeAgent.autoRouting;
     const instanceId = input.selection.instanceId ?? "claudeAgent";
     const pool = yield* resolveClaudeAutoPool({
       instanceId,
@@ -1592,11 +1597,15 @@ const make = Effect.gen(function* () {
       readonly source: ModelAutoRoutedPayload["source"];
     } = ruled
       ? yield* classifyClaudeAutoDecision({
-          enabled: settings.providers.claudeAgent.autoRouting.classifier,
+          enabled: autoRouting.classifier,
           decision: ruled,
           pool: routerPool,
           text: input.messageText,
-          // Same instance and account as the thread, on the light slot at low effort.
+          judge:
+            autoRouting.judge === "resolver"
+              ? { kind: "resolver" }
+              : { kind: "model", slot: autoRouting.judgeSlot },
+          // Same instance and account as the thread, on the chosen judge slot at low effort.
           classify: (request) =>
             Effect.gen(function* () {
               const classifierInput = yield* resolveThreadTextGenerationInput({
@@ -1623,6 +1632,27 @@ const make = Effect.gen(function* () {
                   ? { providerOptions: classifierInput.providerOptions }
                   : {}),
               });
+            }),
+          // The owner picked this resolver in Settings, so its agent-role grant does not
+          // apply; the engine still enforces its cap, circuit and rate limit.
+          resolve: (request) =>
+            resolveClaudeAutoSlotWithDecision({
+              request,
+              resolverId: autoRouting.judgeResolverId,
+              decide: (decision) =>
+                decisionResolution
+                  ? decisionResolution.decide(
+                      {
+                        kind: "agent",
+                        projectId: input.thread.projectId,
+                        role: "solo",
+                        threadId: input.thread.id,
+                        humanReachable: false,
+                        ownerChosen: true,
+                      },
+                      decision,
+                    )
+                  : Effect.fail(new Error("Decisions are unavailable.")),
             }),
         })
       : {
@@ -1658,6 +1688,7 @@ const make = Effect.gen(function* () {
       ...(decision.classifierLatencyMs !== undefined
         ? { classifierLatencyMs: Math.round(decision.classifierLatencyMs) }
         : {}),
+      ...(decision.judge !== undefined ? { judge: decision.judge } : {}),
       usage: pool.usage,
     };
     yield* orchestrationEngine.dispatch({
@@ -4331,6 +4362,13 @@ const make = Effect.gen(function* () {
     readonly dispatchMode?: "queue" | "steer";
     readonly antigravitySteeringSession?: ProviderSession;
     readonly turnKind?: "user" | "goal-continuation";
+    /**
+     * Set only by an autonomous goal iteration. Resume, restart continuation,
+     * usage-limit recovery and a user's `/goal` start share the goal turn's
+     * transcript handling but must still run while a wait is pending: a wait
+     * anchored on an interrupted turn only delivers after the next completed one.
+     */
+    readonly refuseWhileAwaitingDelegatedWork?: true;
     readonly usageLimitRecovery?: NonNullable<OrchestrationThreadShell["usageLimitRecovery"]>;
     readonly createdAt: string;
     readonly cacheReviewSource?: Extract<
@@ -4367,7 +4405,7 @@ const make = Effect.gen(function* () {
         }
       }
       if (
-        input.turnKind === "goal-continuation" &&
+        input.refuseWhileAwaitingDelegatedWork === true &&
         (yield* threadAwaitGuard.hasPending(input.threadId))
       ) {
         return yield* new ProviderAdapterValidationError({
@@ -8535,6 +8573,7 @@ const make = Effect.gen(function* () {
           interactionMode: thread.interactionMode,
           dispatchMode: "queue",
           turnKind: "goal-continuation",
+          refuseWhileAwaitingDelegatedWork: true,
           createdAt,
         }).pipe(
           Effect.catchCause((cause) =>

@@ -43,7 +43,6 @@ import {
   IMAGE_ONLY_BOOTSTRAP_PROMPT,
   appendTerminalContextsToPrompt,
 } from "../../lib/terminalContext";
-import { setPendingUserInputCustomAnswer } from "../../pendingUserInput";
 import { resolvePlanFollowUpSubmission } from "../../proposedPlan";
 import { buildSourceProposedPlanReference } from "../../session-logic";
 import {
@@ -160,9 +159,6 @@ export function useChatTurnSubmission({
   isVoiceTranscribing,
   waitForPendingComposerImages,
   activePendingProgress,
-  activePendingUserInputKey,
-  pendingUserInputAnswersByRequestIdRef,
-  setPendingUserInputAnswersByRequestId,
   composerEditorRef,
   promptRef,
   composerImages,
@@ -381,39 +377,10 @@ export function useChatTurnSubmission({
       }
       if (hasPendingCacheReview()) return false;
       if (activePendingProgress) {
-        const activeQuestion = activePendingProgress.activeQuestion;
-        const liveComposerSnapshot = composerEditorRef.current?.readSnapshot() ?? null;
-        const livePendingAnswerText = liveComposerSnapshot?.value ?? promptRef.current;
-        const currentDraftAnswer =
-          activePendingUserInputKey && activeQuestion
-            ? pendingUserInputAnswersByRequestIdRef.current[activePendingUserInputKey]?.[
-                activeQuestion.id
-              ]
-            : undefined;
-        const answerOverrides =
-          activeQuestion && livePendingAnswerText.trim().length > 0
-            ? {
-                [activeQuestion.id]: setPendingUserInputCustomAnswer(
-                  currentDraftAnswer,
-                  livePendingAnswerText,
-                ),
-              }
-            : undefined;
-        if (activePendingUserInputKey && answerOverrides) {
-          const nextRequestAnswers = {
-            ...pendingUserInputAnswersByRequestIdRef.current[activePendingUserInputKey],
-            ...answerOverrides,
-          };
-          pendingUserInputAnswersByRequestIdRef.current = {
-            ...pendingUserInputAnswersByRequestIdRef.current,
-            [activePendingUserInputKey]: nextRequestAnswers,
-          };
-          setPendingUserInputAnswersByRequestId((existing) => ({
-            ...existing,
-            [activePendingUserInputKey]: nextRequestAnswers,
-          }));
-        }
-        return lateSendHandlers.advanceActivePendingUserInput(answerOverrides);
+        // A question is open: the composer text answers it (see `submitActivePendingUserInputText`).
+        return lateSendHandlers.submitActivePendingUserInputText(
+          composerEditorRef.current?.readSnapshot().value ?? promptRef.current,
+        );
       }
       const queuedChatTurn = queuedTurn ?? null;
       let dispatchSettings = resolveQueuedTurnDispatchSettings(
@@ -1155,9 +1122,6 @@ export function useChatTurnSubmission({
       isVoiceTranscribing,
       waitForPendingComposerImages,
       activePendingProgress,
-      activePendingUserInputKey,
-      pendingUserInputAnswersByRequestIdRef,
-      setPendingUserInputAnswersByRequestId,
       composerEditorRef,
       promptRef,
       composerImages,

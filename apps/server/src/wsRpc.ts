@@ -519,7 +519,7 @@ export function resolveHubProposalAsOwner(
   service: Pick<ProjectAgentServiceShape, "resolveHubProposal">,
   input: ProjectAgentResolveProposalInput,
 ) {
-  return requireWsOwnerSession.pipe(
+  return requireWsOwnerOrPeerSession.pipe(
     Effect.andThen(() => service.resolveHubProposal(input, { kind: "user" })),
     Effect.mapError((cause) => toWsRpcError(cause, "Failed to resolve hub proposal")),
   );
@@ -529,7 +529,7 @@ export function listHubProposalsAsOwner(
   service: Pick<ProjectAgentServiceShape, "listHubProposals">,
   input: ProjectAgentListProposalsInput,
 ) {
-  return requireWsOwnerSession.pipe(
+  return requireWsOwnerOrPeerSession.pipe(
     Effect.andThen(() => service.listHubProposals(input, { kind: "user" })),
     Effect.mapError((cause) => toWsRpcError(cause, "Failed to list hub proposals")),
   );

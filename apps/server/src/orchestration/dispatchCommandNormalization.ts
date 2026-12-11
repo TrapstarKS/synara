@@ -68,10 +68,10 @@ const PEER_STRIPPED_COMMAND_FIELDS = [
 /**
  * Payload limits for a `peer` session (a paired computer's bridge), decision D5.
  * `providerOptions` can override the runtime mode (Claude `permissionMode`) and
- * change the local provider process (`binaryPath`, environment), and the
- * contract's default runtime mode is full-access. So a peer never sends
- * provider options or computer-control grants, and its threads and turns run
- * approval-required. Owner sessions never reach this.
+ * change the local provider process (`binaryPath`, environment). So a peer never sends
+ * provider options or computer-control grants, and a turn it starts takes the thread's own
+ * access mode, which the person sets with `thread.runtime-mode.set` or at creation.
+ * Owner sessions never reach this.
  *
  * A peer's thread.turn.start is recorded by who drove the peer session (BOTN-D09). The bridge
  * relays a person's composer and another computer's agent tools alike, and the client command
@@ -93,7 +93,12 @@ export function stripPeerDispatchCommandPrivileges(
   for (const field of PEER_STRIPPED_COMMAND_FIELDS) {
     delete sanitized[field];
   }
-  if (command.type === "thread.create" || command.type === "thread.turn.start") {
+  // A new thread keeps the access mode its person chose (owner decision, 2026-12-10: a paired
+  // computer sets a thread's access mode like the owning computer does). A turn never carries
+  // its own: it runs in the thread's current mode (`keepPeerTurnRuntimeMode`), and
+  // approval-required is only the fail-closed value when that thread cannot be read.
+  // An edit-and-resend starts a turn too, so it follows the same rule.
+  if (command.type === "thread.turn.start" || command.type === "thread.message.edit-and-resend") {
     sanitized.runtimeMode = "approval-required";
   }
   if (command.type === "thread.meta.update") {

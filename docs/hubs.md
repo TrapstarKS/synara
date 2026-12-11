@@ -66,11 +66,11 @@ propose hubs.
 
 The same card handles every change an agent asks for:
 
-| Tool                        | Card                    | Applies without the card                              |
-| --------------------------- | ----------------------- | ----------------------------------------------------- |
-| `synara_hub_propose_create` | **Create a hub**        | Nothing                                               |
-| `synara_hub_propose_update` | **Change hub settings** | Only a new name, from the coordinator, on its own hub |
-| `synara_hub_propose_move`   | **Move to another hub** | Nothing                                               |
+| Tool                        | Card                    | Applies without the card                                         |
+| --------------------------- | ----------------------- | ---------------------------------------------------------------- |
+| `synara_hub_propose_create` | **Create a hub**        | Nothing                                                          |
+| `synara_hub_propose_update` | **Change hub settings** | Only name, icon and colors, from the coordinator, on its own hub |
+| `synara_hub_propose_move`   | **Move to another hub** | Nothing                                                          |
 
 - The card shows the full change, labelled **Proposed by an agent; review before accepting**.
   Text and paths are never shortened.
@@ -135,6 +135,33 @@ Coordinators no longer need a card to create or change a hub:
 - No agent tool deletes a hub. Only you can, from hub settings.
 
 Bots in agentes.chat with `hubs:write` get the same two tools; see [Bots › Hubs](bots.md#hubs).
+
+### Linked repositories and editing existing hubs
+
+Agents can do what **Hub settings › Linked repositories** does, and they are steered to edit a hub
+that already exists rather than create another.
+
+- **Add a repository.** Pass `linkedProjectIds` (from `synara_list_projects`) or
+  `linkedWorkspacePaths` to `synara_hub_create`, `synara_hub_propose_create`,
+  `synara_hub_update`, or `synara_hub_propose_update`. Like the **Add repository** picker, a path
+  must be a folder already added to Synara as a project; Synara never creates one. Windows paths
+  such as `D:\Projects\traplol` and `D:/Projects/traplol/` both match, and letter case in the
+  drive is ignored. `synara_project_link_repository` still links one repository to the
+  coordinator's own hub.
+- **Direct or proposed.** `synara_hub_create` and `synara_hub_update` link directly only
+  repositories the coordinator's own hub already reaches (the hub itself and its linked
+  repositories). For any other repository the error says to use `synara_hub_propose_create` or
+  `synara_hub_propose_update`; the card shows the paths and you accept it.
+- **Remove a repository.** `unlinkedProjectIds` or `unlinkedWorkspacePaths` on
+  `synara_hub_propose_update`. Removing always waits for your card, as unlinking in settings is
+  your action. `synara_hub_update` refuses it.
+- **Everything else in the settings dialog** is also editable on an existing hub: name, goal,
+  instructions, coordinator model, thread defaults, **Parallel threads**, auto memory, icon,
+  coordinator icon, and coordinator color. Hub connectors stay in hub settings.
+- **No silent duplicates.** Before creating, agents call `synara_hub_list`. If a hub with the same
+  name (ignoring case) or a repository the new hub would link already exists, `synara_hub_create`
+  and `synara_hub_propose_create` fail and name that hub, so the agent edits it instead. Only an
+  explicit `allowDuplicate: true` creates the second hub. Nothing is merged for you.
 
 ### Message a coordinator
 
@@ -371,12 +398,16 @@ The wait is stored on disk, so it survives reloads and restarts.
 - the waiting thread is busy or waiting for an approval or your answer. A wave also stays armed
   while the thread is snoozed;
 - a turn of the waiting thread fails or is interrupted without a Stop. The resume waits for the
-  next completed turn;
+  next completed turn. **Resume**, the continuation after a restart and a usage-limit recovery
+  still run while the wait is pending, so that turn can happen; only an automatic goal iteration
+  holds until the wait resolves;
 - a usage-limit recovery is pending for the waiting thread.
 
 **What ends a wait.** These end a wait or wave for good:
 
 - **Stop** (interrupting the turn or stopping the session);
+- cancelling the wait card. This also cancels older waits of the same thread that the card hides
+  because every thread they wait on is still unfinished and shown on it;
 - archiving or deleting the waiting thread;
 - a sidechat expiring (waits only);
 - a conversation rollback, a checkpoint revert, or editing and resending a message;

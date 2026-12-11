@@ -14,6 +14,8 @@ import { PausedNoticeBanner } from "../PausedNoticeBanner";
 export function GroupPausedBanner(props: {
   readonly projectId: ProjectId;
   readonly onResume: () => Promise<void>;
+  /** A paired computer's Hub is resumed on that computer: the notice shows without the action. */
+  readonly readOnly?: boolean;
 }) {
   const { t } = useTranslation();
 
@@ -22,20 +24,22 @@ export function GroupPausedBanner(props: {
     <PausedNoticeBanner
       message={t("workspace:thisHubIsPaused")}
       action={
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          disabled={busy}
-          className="h-6 shrink-0 px-2 text-ui"
-          aria-label={t("workspace:resumeHub2", { value0: props.projectId })}
-          onClick={() => {
-            setBusy(true);
-            void props.onResume().finally(() => setBusy(false));
-          }}
-        >
-          {t("chat:detail_resume")}
-        </Button>
+        props.readOnly ? undefined : (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={busy}
+            className="h-6 shrink-0 px-2 text-ui"
+            aria-label={t("workspace:resumeHub2", { value0: props.projectId })}
+            onClick={() => {
+              setBusy(true);
+              void props.onResume().finally(() => setBusy(false));
+            }}
+          >
+            {t("chat:detail_resume")}
+          </Button>
+        )
       }
     />
   );

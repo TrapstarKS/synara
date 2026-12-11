@@ -2421,3 +2421,88 @@ describe("resume cursor lifecycle in projection transitions", () => {
     expect(hasThreadDetailResumeCursor(threadId)).toBe(false);
   });
 });
+
+describe("shell upserts and detail-owned turn state", () => {
+  const threadId = ThreadId.makeUnsafe("thread-1");
+  const currentTurn = TurnId.makeUnsafe("turn-1");
+  const olderTurn = TurnId.makeUnsafe("turn-0");
+  const makeSession = (status: "running" | "ready", activeTurnId: TurnId | null) => ({
+    threadId,
+    status,
+    providerName: "claudeAgent",
+    runtimeMode: DEFAULT_RUNTIME_MODE,
+    activeTurnId,
+    lastError: null,
+    updatedAt: "2026-12-10T12:00:10.000Z",
+  });
+  const runningState = () =>
+    makeState(
+      makeThread({
+        id: threadId,
+        latestTurn: makeTurn(currentTurn),
+        session: {
+          provider: "claudeAgent",
+          status: "running",
+          orchestrationStatus: "running",
+          activeTurnId: currentTurn,
+          createdAt: "2026-12-10T12:00:10.000Z",
+          updatedAt: "2026-12-10T12:00:10.000Z",
+        },
+      }),
+    );
+  const staleShell = makeShellSnapshot(
+    makeReadModelThread({
+      id: threadId,
+      latestTurn: {
+        turnId: olderTurn,
+        state: "completed",
+        requestedAt: "2026-12-10T11:00:00.000Z",
+        startedAt: "2026-12-10T11:00:00.000Z",
+        completedAt: "2026-12-10T11:00:05.000Z",
+        assistantMessageId: null,
+      },
+      session: makeSession("ready", null),
+    }),
+  ).threads[0]!;
+
+  it("applies the shell's session and latest turn as before when nothing is held", () => {
+    const next = applyShellEvent(runningState(), {
+      kind: "thread-upserted",
+      sequence: 5,
+      thread: staleShell,
+    });
+
+    const thread = getThreadFromState(next, threadId);
+    expect(thread?.latestTurn?.turnId).toBe(olderTurn);
+    expect(thread?.session?.orchestrationStatus).toBe("ready");
+  });
+
+  it("keeps the detail's session and latest turn for an upsert it is already ahead of", () => {
+    const next = applyShellEvent(
+      runningState(),
+      { kind: "thread-upserted", sequence: 5, thread: { ...staleShell, title: "Renamed" } },
+      { keepDetailTurnState: true },
+    );
+
+    const thread = getThreadFromState(next, threadId);
+    expect(thread?.title).toBe("Renamed");
+    expect(thread?.latestTurn?.turnId).toBe(currentTurn);
+    expect(thread?.session?.orchestrationStatus).toBe("running");
+  });
+
+  it("holds the detail's turn state for the listed threads of a shell snapshot only", () => {
+    const other = makeReadModelThread({ id: ThreadId.makeUnsafe("thread-2"), session: null });
+    const snapshot = {
+      ...makeShellSnapshot(other),
+      threads: [staleShell, makeShellSnapshot(other).threads[0]!],
+    };
+
+    const held = syncServerShellSnapshot(runningState(), snapshot, {
+      keepDetailTurnStateThreadIds: new Set([threadId]),
+    });
+    expect(getThreadFromState(held, threadId)?.latestTurn?.turnId).toBe(currentTurn);
+
+    const released = syncServerShellSnapshot(runningState(), snapshot);
+    expect(getThreadFromState(released, threadId)?.latestTurn?.turnId).toBe(olderTurn);
+  });
+});

@@ -95,6 +95,24 @@ export function setPendingUserInputCustomAnswer(
   };
 }
 
+/**
+ * The draft answers a Send with a question open applies: the composer text becomes the active
+ * question's custom answer. Blank text applies nothing, so the selected options answer.
+ */
+export function resolvePendingUserInputComposerAnswerOverrides(input: {
+  readonly activeQuestionId: string | null;
+  readonly currentDraftAnswers: Record<string, PendingUserInputDraftAnswer> | undefined;
+  readonly text: string;
+}): Record<string, PendingUserInputDraftAnswer> | undefined {
+  if (input.activeQuestionId === null || input.text.trim().length === 0) return undefined;
+  return {
+    [input.activeQuestionId]: setPendingUserInputCustomAnswer(
+      input.currentDraftAnswers?.[input.activeQuestionId],
+      input.text,
+    ),
+  };
+}
+
 // Toggle selections in-place so multi-select prompts can keep the same draft state shape.
 export function togglePendingUserInputOptionSelection(
   question: UserInputQuestion,

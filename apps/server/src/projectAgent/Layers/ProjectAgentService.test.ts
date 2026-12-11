@@ -33,7 +33,7 @@ import {
 import { MEMORY_AUTO_DOCUMENT_PATH, memoryThreadDocumentPath } from "@synara/shared/projectAgent";
 import { afterAll, vi } from "vitest";
 import { PersistenceSqlError } from "../../persistence/Errors.ts";
-import { Cause, Clock, Deferred, Effect, Fiber, Layer, Option, Stream } from "effect";
+import { Cause, Clock, Deferred, Effect, Exit, Fiber, Layer, Option, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { AgentGatewayOperationRepository } from "../../agentGateway/Services/AgentGatewayOperationRepository.ts";
@@ -378,7 +378,7 @@ function makeTestLayer(options?: {
       return {
         getActiveProjectByWorkspaceRoot: (workspaceRoot: string) =>
           Effect.succeed(
-            workspaceRoot === path.resolve("/tmp/app")
+            workspaceRoot === path.resolve("/tmp/app") || workspaceRoot === "D:\\Projects\\app"
               ? Option.some({ id: ordinaryId, title: "App" })
               : Option.none(),
           ) as ReturnType<ProjectionSnapshotQuery["Service"]["getActiveProjectByWorkspaceRoot"]>,
@@ -9723,5 +9723,231 @@ it.effect("direct hub changes stay inside the author's scope and quota", () => {
       coordinator,
     );
     assert.deepEqual(replay.appliedFields, ["create"]);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+const codeOf = (exit: Exit.Exit<unknown, unknown>) =>
+  exit._tag === "Failure" ? (Cause.squash(exit.cause) as { code?: string }).code : undefined;
+const messageOf = (exit: Exit.Exit<unknown, unknown>) =>
+  exit._tag === "Failure" ? (Cause.squash(exit.cause) as { message?: string }).message : undefined;
+
+it.effect("resolveRepositoryPaths matches Windows and POSIX spellings of one folder", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const overview = yield* configureTestGroup(service, "req-resolve-setup");
+    const coordinator = coordinatorPrincipal(overview.config!.coordinatorThreadId!);
+    const ids = yield* service.resolveRepositoryPaths(
+      ["D:/Projects/app/", "d:\\Projects\\app", "D:\\Projects\\app\\", "/tmp/app"],
+      coordinator,
+    );
+    assert.deepEqual(ids, [ordinaryId]);
+    const unknown = yield* Effect.exit(
+      service.resolveRepositoryPaths(["D:\\Projects\\nothing"], coordinator),
+    );
+    assert.equal(codeOf(unknown), "not-found");
+    assert.match(messageOf(unknown) ?? "", /synara_list_projects/);
+    const linked = yield* service.linkRepository(
+      { requestId: "req-resolve-link", projectId: groupId, workspacePath: "D:/Projects/app/" },
+      coordinator,
+    );
+    assert.equal(linked.config?.linkedProjectIds?.includes(ordinaryId), true);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect(
+  "a coordinator's direct update edits cosmetics and limits but cannot reach or remove repos",
+  () => {
+    const harness = makeTestLayer();
+    return Effect.gen(function* () {
+      const service = yield* ProjectAgentService;
+      const repository = yield* ProjectAgentRepository;
+      const overview = yield* configureTestGroup(service, "req-direct-edit-setup");
+      const config = overview.config!;
+      const coordinator = coordinatorPrincipal(config.coordinatorThreadId!);
+
+      const edited = yield* service.applyHubChange(
+        {
+          kind: "update",
+          requestId: "direct-edit-1",
+          projectId: groupId,
+          patch: {
+            icon: "rocket",
+            coordinatorIcon: "bot",
+            coordinatorColor: "blue",
+            maxConcurrentWorkers: 3,
+            autoMemoryEnabled: false,
+            expectedRevision: config.revision,
+          },
+        },
+        coordinator,
+      );
+      assert.deepEqual(edited.appliedFields, [
+        "maxConcurrentWorkers",
+        "autoMemoryEnabled",
+        "icon",
+        "coordinatorIcon",
+        "coordinatorColor",
+      ]);
+      const stored = Option.getOrThrow(yield* repository.getConfig(groupId));
+      assert.equal(stored.icon, "rocket");
+      assert.equal(stored.coordinatorIcon, "bot");
+      assert.equal(stored.coordinatorColor, "blue");
+      assert.equal(stored.limits.maxConcurrentWorkers, 3);
+
+      // A repository outside the hub's reach is refused with a pointer to the proposal tool.
+      const outside = yield* Effect.exit(
+        service.applyHubChange(
+          {
+            kind: "update",
+            requestId: "direct-edit-2",
+            projectId: groupId,
+            patch: { linkedProjectIds: [ordinaryId], expectedRevision: stored.revision },
+          },
+          coordinator,
+        ),
+      );
+      assert.equal(codeOf(outside), "forbidden");
+      assert.match(messageOf(outside) ?? "", /synara_hub_propose_update/);
+
+      // Once the repository is linked, removing it is still the owner's call.
+      yield* service.linkRepository(
+        { requestId: "direct-edit-link", projectId: groupId, linkedProjectId: ordinaryId },
+        coordinator,
+      );
+      const current = Option.getOrThrow(yield* repository.getConfig(groupId));
+      const unlink = yield* Effect.exit(
+        service.applyHubChange(
+          {
+            kind: "update",
+            requestId: "direct-edit-3",
+            projectId: groupId,
+            patch: { unlinkedProjectIds: [ordinaryId], expectedRevision: current.revision },
+          },
+          coordinator,
+        ),
+      );
+      assert.equal(codeOf(unlink), "forbidden");
+      assert.match(messageOf(unlink) ?? "", /propose/);
+      assert.equal((yield* repository.listLinkedProjectIds(groupId)).includes(ordinaryId), true);
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
+
+it.effect("an accepted update proposal adds and removes linked repositories", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    const overview = yield* configureTestGroup(service, "req-link-proposal-setup");
+    const config = overview.config!;
+    const coordinator = coordinatorPrincipal(config.coordinatorThreadId!);
+
+    const addProposal = yield* service.proposeHubChange(
+      {
+        kind: "update",
+        requestId: "link-proposal-add",
+        projectId: groupId,
+        patch: { linkedProjectIds: [ordinaryId], expectedRevision: config.revision },
+      },
+      coordinator,
+    );
+    assert.deepEqual(addProposal.appliedFields, []);
+    assert.equal(addProposal.proposal?.state, "pending");
+    assert.equal((yield* repository.listLinkedProjectIds(groupId)).length, 0);
+    yield* service.resolveHubProposal(
+      { proposalId: addProposal.proposal!.proposalId, resolution: "accepted" },
+      { kind: "user" },
+    );
+    assert.deepEqual(yield* repository.listLinkedProjectIds(groupId), [ordinaryId]);
+
+    const revision = Option.getOrThrow(yield* repository.getConfig(groupId)).revision;
+    const removeProposal = yield* service.proposeHubChange(
+      {
+        kind: "update",
+        requestId: "link-proposal-remove",
+        projectId: groupId,
+        patch: { unlinkedProjectIds: [ordinaryId], expectedRevision: revision },
+      },
+      coordinator,
+    );
+    assert.equal(removeProposal.proposal?.state, "pending");
+    assert.deepEqual(yield* repository.listLinkedProjectIds(groupId), [ordinaryId]);
+    yield* service.resolveHubProposal(
+      { proposalId: removeProposal.proposal!.proposalId, resolution: "accepted" },
+      { kind: "user" },
+    );
+    assert.deepEqual(yield* repository.listLinkedProjectIds(groupId), []);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("creating a hub that duplicates an existing one is refused unless allowed", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const overview = yield* configureTestGroup(service, "req-dup-setup");
+    const config = overview.config!;
+    const coordinator = coordinatorPrincipal(config.coordinatorThreadId!);
+    yield* service.applyHubChange(
+      {
+        kind: "update",
+        requestId: "dup-rename",
+        projectId: groupId,
+        patch: { name: "Traplol Hub", expectedRevision: config.revision },
+      },
+      { kind: "user" },
+    );
+    yield* service.linkRepository(
+      { requestId: "dup-link", projectId: groupId, linkedProjectId: ordinaryId },
+      coordinator,
+    );
+
+    // Same name (case-insensitive): refused with the hub to edit named.
+    const sameName = yield* Effect.exit(
+      service.applyHubChange(
+        { kind: "create", requestId: "dup-create-1", spec: hubSpec({ name: "traplol hub" }) },
+        coordinator,
+      ),
+    );
+    assert.equal(codeOf(sameName), "conflict");
+    assert.match(messageOf(sameName) ?? "", /Traplol Hub/);
+    assert.match(messageOf(sameName) ?? "", /synara_hub_update/);
+
+    // Same repository under another name: refused too, also when only proposing.
+    const sameRepo = yield* Effect.exit(
+      service.proposeHubChange(
+        {
+          kind: "create",
+          requestId: "dup-propose-1",
+          spec: hubSpec({ name: "Other", linkedProjectIds: [ordinaryId] }),
+        },
+        coordinator,
+      ),
+    );
+    assert.equal(codeOf(sameRepo), "conflict");
+    assert.match(messageOf(sameRepo) ?? "", /same repository/);
+
+    // A different hub is fine, and the explicit override creates the duplicate.
+    const distinct = yield* service.applyHubChange(
+      { kind: "create", requestId: "dup-create-2", spec: hubSpec({ name: "Unrelated" }) },
+      coordinator,
+    );
+    assert.deepEqual(distinct.appliedFields, ["create"]);
+    // Replaying the request that created a hub does not trip over that hub.
+    const replay = yield* service.applyHubChange(
+      { kind: "create", requestId: "dup-create-2", spec: hubSpec({ name: "Unrelated" }) },
+      coordinator,
+    );
+    assert.equal(replay.projectId, distinct.projectId);
+    const allowed = yield* service.applyHubChange(
+      {
+        kind: "create",
+        requestId: "dup-create-3",
+        allowDuplicate: true,
+        spec: hubSpec({ name: "Traplol Hub" }),
+      },
+      coordinator,
+    );
+    assert.deepEqual(allowed.appliedFields, ["create"]);
   }).pipe(Effect.provide(harness.layer));
 });

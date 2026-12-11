@@ -22,6 +22,11 @@ export interface ComposerPeerSelection {
   readonly draftThreadId: ThreadId;
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId | null;
+  /**
+   * The chat belongs to no project: that computer starts it in its own chats location, like a
+   * project-less chat there. The default once a computer is chosen; picking a project clears it.
+   */
+  readonly projectless: boolean;
   readonly modelSlug: string | null;
   /** Orchestra worker for the thread there; null leaves Orchestra off. */
   readonly orchestraWorker: ModelSelection | null;
@@ -88,6 +93,7 @@ export function chooseComposerComputer(
         draftThreadId,
         environmentId,
         projectId: null,
+        projectless: true,
         modelSlug: null,
         orchestraWorker: null,
         createCommand: null,
@@ -100,9 +106,32 @@ export function chooseComposerComputer(
 /** A new project or model means a new thread there: the pending create no longer applies. */
 export function chooseComposerPeerProject(draftThreadId: ThreadId, projectId: ProjectId): void {
   updateOwnSelection(draftThreadId, (current) =>
-    current.projectId === projectId
+    current.projectId === projectId && !current.projectless
       ? current
-      : { ...current, projectId, modelSlug: null, createCommand: null, threadCreated: false },
+      : {
+          ...current,
+          projectId,
+          projectless: false,
+          modelSlug: null,
+          createCommand: null,
+          threadCreated: false,
+        },
+  );
+}
+
+/** Back to a chat without a project on that computer (the default after choosing it). */
+export function chooseComposerPeerChats(draftThreadId: ThreadId): void {
+  updateOwnSelection(draftThreadId, (current) =>
+    current.projectless
+      ? current
+      : {
+          ...current,
+          projectId: null,
+          projectless: true,
+          modelSlug: null,
+          createCommand: null,
+          threadCreated: false,
+        },
   );
 }
 

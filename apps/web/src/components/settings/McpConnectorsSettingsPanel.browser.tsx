@@ -45,6 +45,43 @@ it("offers direct Google sign-in with setup instructions and no Composio depende
   }
 });
 
+it("keeps the own-app Client ID and secret fields reachable in a short window", async () => {
+  // Short desktop window: the dialog's scroll column must not shrink the setup card.
+  await page.viewport(1100, 520);
+  api.listMcpConnectors.mockResolvedValue([]);
+  api.listMcpConnectorProposals.mockResolvedValue([]);
+  api.getMcpConnectorSetup.mockResolvedValue({
+    redirectUrl: "http://127.0.0.1:5999/oauth/mcp/callback",
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const screen = await render(
+    <QueryClientProvider client={client}>
+      <McpConnectorsSettingsPanel active />
+    </QueryClientProvider>,
+  );
+  try {
+    await screen.getByRole("button", { name: /^Gmail / }).click();
+    const clientId = screen.getByRole("textbox", { name: "Client ID" });
+    await expect.element(clientId).toBeVisible();
+    const secretInput = screen.getByRole("textbox", { name: "Client secret" });
+    await expect.element(secretInput).toBeVisible();
+    const secret = (await secretInput.element()) as HTMLElement;
+    const card = secret.parentElement?.closest<HTMLElement>(".overflow-hidden");
+    expect(card).toBeTruthy();
+    // A clipped card has hidden content: scrollHeight exceeds the visible height.
+    expect(card!.scrollHeight).toBeLessThanOrEqual(card!.clientHeight + 1);
+    expect(secret.getBoundingClientRect().height).toBeGreaterThan(0);
+
+    await clientId.fill("fixture-client");
+    await secretInput.fill("fixture-secret");
+    await expect.element(screen.getByRole("button", { name: "Continue to Gmail" })).toBeEnabled();
+  } finally {
+    await screen.unmount();
+    client.clear();
+    vi.clearAllMocks();
+  }
+});
+
 const api = vi.hoisted(() => ({
   listMcpConnectors: vi.fn(),
   getMcpConnectorSetup: vi.fn(),

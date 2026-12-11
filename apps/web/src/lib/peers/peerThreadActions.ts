@@ -10,7 +10,8 @@ import { ORCHESTRATION_WS_METHODS, type EnvironmentId, type ThreadId } from "@sy
 import { showConfirmDialogFallback } from "../../confirmDialogFallback";
 import { readNativeApi } from "../../nativeApi";
 import { markThreadUnread, resolvePeerEnvironmentId, useStore } from "../../store";
-import { updateEnvironmentState, type AppState } from "../../storeState";
+import { selectEnvironmentState, updateEnvironmentState, type AppState } from "../../storeState";
+import { getThreadFromState } from "../../threadDerivation";
 import { newCommandId } from "../utils";
 import {
   getSharedPeerEnvironmentApi,
@@ -73,12 +74,29 @@ export function deletePeerThread(target: PeerThreadTarget) {
 }
 
 /**
+ * The read time sent to a paired computer. Its turn times come from that computer's clock, so a
+ * read stamped by a clock running behind it would land before the completion it is reading and
+ * leave the chat unread there. A read never predates the completion it acknowledges.
+ */
+export function peerSeenAt(seenAt: string, completedAt: string | null | undefined): string {
+  const seenAtMs = Date.parse(seenAt);
+  const completedAtMs = completedAt ? Date.parse(completedAt) : NaN;
+  if (!Number.isFinite(completedAtMs)) return seenAt;
+  if (Number.isFinite(seenAtMs) && seenAtMs >= completedAtMs) return seenAt;
+  return new Date(completedAtMs).toISOString();
+}
+
+/**
  * Marks a peer thread read here and on the computer that owns it, so its own sidebar and the
  * badge there clear too. The local copy moves first; the peer call is best effort, since the
  * peer's shell stream restores the true value if it never arrives.
  */
 export function markPeerThreadSeen(target: PeerThreadTarget, seenAt?: string): void {
-  const at = seenAt ?? new Date().toISOString();
+  const completedAt = getThreadFromState(
+    selectEnvironmentState(useStore.getState(), target.environmentId) as AppState,
+    target.threadId,
+  )?.latestTurn?.completedAt;
+  const at = peerSeenAt(seenAt ?? new Date().toISOString(), completedAt);
   useStore
     .getState()
     .markEnvironmentThreadVisited(

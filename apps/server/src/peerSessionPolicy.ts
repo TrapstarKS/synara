@@ -1,6 +1,7 @@
 import {
   MATE_CARD_ACTIVITY_KIND,
   MateCardKind,
+  WS_PEER_ACTOR_HUMAN,
   WsRpcError,
   type ClientOrchestrationCommand,
   type MatesCardActionInput,
@@ -30,7 +31,7 @@ export {
  * (decision D5). Keyed by every literal of OrchestrationCommand (client and
  * internal), so a new command type fails typecheck until classified. Internal
  * types cannot arrive over the wire; they are listed deny so the record stays
- * exhaustive. Payload limits (approval-required runtime mode on create, no
+ * exhaustive. Payload limits (no provider options or computer control, no
  * "always allow" approvals) belong to the dispatch filter (DEV-25/DEV-26).
  */
 export const PEER_COMMAND_TYPE_ACCESS = {
@@ -58,11 +59,18 @@ export const PEER_COMMAND_TYPE_ACCESS = {
   "thread.pinned-message.remove": "allow",
   "thread.pinned-message.done.set": "allow",
   "thread.pinned-message.label.set": "allow",
-  "thread.runtime-mode.set": "deny",
+  // The access mode (Approval required / Auto / Full access) is the person's own choice on a
+  // thread they can already open and drive from this computer (owner decision, 2026-12-10).
+  "thread.runtime-mode.set": "allow",
   "thread.interaction-mode.set": "allow",
   "thread.turn.start": "allow",
-  "thread.turn.resume": "deny",
-  "thread.claude-cache.respond": "deny",
+  // Resume, the cold-cache choice, edit-and-resend and checkpoint/file undo are the same
+  // person's actions on a thread they already drive from this computer (owner decision,
+  // 2026-12-10: a paired computer does in a thread everything the owner can, except secret
+  // requests and stdio connector approval). The dispatch filter still strips computer-control
+  // grants and provider options, and keeps an edit on the thread's own access mode.
+  "thread.turn.resume": "allow",
+  "thread.claude-cache.respond": "allow",
   "thread.turn.interrupt": "allow",
   // Stop and send-to-background of the owner's subagents and background tasks (owner decision,
   // 2026-12-10). The commands carry only a thread id and a task/tool-use id; the owner's
@@ -71,8 +79,8 @@ export const PEER_COMMAND_TYPE_ACCESS = {
   "thread.task.background": "allow",
   "thread.approval.respond": "allow",
   "thread.user-input.respond": "allow",
-  "thread.checkpoint.revert": "deny",
-  "thread.message.edit-and-resend": "deny",
+  "thread.checkpoint.revert": "allow",
+  "thread.message.edit-and-resend": "allow",
   "thread.activity.append": "deny",
   "thread.session.stop": "allow",
   // Internal-only commands (not in ClientOrchestrationCommand).
@@ -133,6 +141,8 @@ export const PEER_ACCEPT_FOR_SESSION_DENIED_MESSAGE =
   "A paired computer cannot approve a request for the whole session.";
 export const PEER_STALE_INTERACTION_MESSAGE =
   "This request is no longer current on this computer. Refresh and answer it again.";
+export const PEER_HUMAN_ONLY_THREAD_ACTION_MESSAGE =
+  "Only a person at the paired computer can edit messages or undo changes in this thread.";
 
 /** Looks up the durable pending-interaction row; the authority on its current lifecycle generation. */
 export type PeerPendingInteractionLookup =
@@ -146,7 +156,9 @@ const denyPeer = (message: string) => Effect.fail(new WsRpcError({ message }));
  * pass unchanged. Dangerous fields are refused rather than corrected:
  * a workspace path or non-local env mode on thread.create, an
  * `acceptForSession` decision, and an approval or user-input answer whose
- * `lifecycleGeneration` is missing or not the pending row's current one.
+ * `lifecycleGeneration` is missing or not the pending row's current one, and an
+ * edit-and-resend or checkpoint revert that another computer's agent (not the paired computer's
+ * own window, `CurrentWsPeerActor`) sends: both rewrite the person's own thread history.
  * The only correction is `requestedBy: "user"` on thread.turn.interrupt, so a
  * peer cannot pass its interrupt off as agent or system intent. Without a
  * lookup (or when it fails) answers are refused: fail closed.
@@ -174,6 +186,12 @@ export function sanitizePeerDispatchCommand<C extends ClientOrchestrationCommand
       }
       case "thread.turn.interrupt":
         return { ...command, requestedBy: "user" };
+      case "thread.message.edit-and-resend":
+      case "thread.checkpoint.revert":
+        if ((yield* CurrentWsPeerActor) !== WS_PEER_ACTOR_HUMAN) {
+          return yield* denyPeer(PEER_HUMAN_ONLY_THREAD_ACTION_MESSAGE);
+        }
+        return command;
       case "thread.approval.respond":
       case "thread.user-input.respond": {
         if (

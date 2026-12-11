@@ -69,6 +69,32 @@ export function parsePeerThreadRoutePath(
   }
 }
 
+/**
+ * True when `pathname` opens a thread that belongs to one of a paired computer's Hubs (its
+ * coordinator, a member, or what they created): the sidebar then stays on the Hubs surface, as
+ * it does for this computer's own Hub threads. Judged from the peer's store partition and its
+ * Hub summaries; unknown until the partition has loaded.
+ */
+export function isPeerHubThreadRoute(input: {
+  readonly pathname: string;
+  readonly peerStateByEnvironmentId: AppState["peerStateByEnvironmentId"];
+  readonly summariesByEnvironmentId?:
+    | ReadonlyMap<EnvironmentId, readonly ProjectAgentSummary[]>
+    | undefined;
+}): boolean {
+  const route = parsePeerThreadRoutePath(input.pathname);
+  if (!route) return false;
+  const environmentId = route.environmentId as EnvironmentId;
+  const state = input.peerStateByEnvironmentId?.[environmentId];
+  if (!state) return false;
+  const membership = derivePeerHubMembership({
+    projects: state.projects,
+    threads: Object.values(state.sidebarThreadSummaryById),
+    summaries: input.summariesByEnvironmentId?.get(environmentId),
+  });
+  return membership.hubThreadIds.has(route.threadId as ThreadId);
+}
+
 function newestFirst(left: SidebarThreadSummary, right: SidebarThreadSummary): number {
   return (
     Date.parse(right.updatedAt ?? right.createdAt) - Date.parse(left.updatedAt ?? left.createdAt)

@@ -9,6 +9,7 @@ import {
   type ModelSelection,
   type OrchestrationProjectShell,
 } from "@synara/contracts";
+import { PEER_PROJECTLESS_CHAT_PROJECT_ID } from "@synara/shared/peerSessionPolicy";
 import { Schema } from "effect";
 import { describe, expect, it, vi } from "vitest";
 import { emptyCatalog, suggestRemoteProject, type ProjectCatalog } from "../projectCatalog/model";
@@ -79,7 +80,31 @@ describe("buildPeerThreadCreateCommand", () => {
     expect(decoded.type).toBe("thread.create");
   });
 
-  it("asks for approval-required and sends no paths, provider options or computer control", () => {
+  it("carries the access mode the person chose", () => {
+    for (const runtimeMode of ["approval-required", "auto", "full-access"] as const) {
+      expect(
+        buildPeerThreadCreateCommand({
+          projectId: ProjectId.makeUnsafe("p1"),
+          modelSelection: selection,
+          runtimeMode,
+        }).runtimeMode,
+      ).toBe(runtimeMode);
+    }
+  });
+
+  it("starts a chat without a project with only the reserved project id", () => {
+    const chat = buildPeerThreadCreateCommand({
+      projectId: PEER_PROJECTLESS_CHAT_PROJECT_ID,
+      modelSelection: selection,
+    });
+    expect(Schema.decodeUnknownSync(ClientOrchestrationCommand)(chat)).toMatchObject({
+      type: "thread.create",
+      projectId: PEER_PROJECTLESS_CHAT_PROJECT_ID,
+    });
+    expect(chat).not.toHaveProperty("workingDirectory");
+  });
+
+  it("asks for approval-required by default and sends no paths, provider options or computer control", () => {
     expect(command.runtimeMode).toBe("approval-required");
     expect(command.branch).toBeNull();
     expect(command.worktreePath).toBeNull();

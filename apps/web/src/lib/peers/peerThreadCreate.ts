@@ -1,9 +1,9 @@
 // Starting a thread on another computer from this window (DEV-56). The window
 // talks to the peer only through its own server's `/peers/<environmentId>/ws`
-// relay; the renderer never sees peer credentials. The remote server forces
-// approval-required for peer-created threads (DEV-26), so this command carries
-// no paths, provider start options or permissive runtime mode. Model traits (effort,
-// fast mode, context window) do travel, as in a local chat.
+// relay; the renderer never sees peer credentials. This command carries no paths and no
+// provider start options; the remote server strips what a peer may not set (DEV-26). Model
+// traits (effort, fast mode, context window) and the chosen access mode do travel, as in a
+// local chat.
 import {
   CommandId,
   type EnvironmentId,
@@ -13,6 +13,7 @@ import {
   ORCHESTRATION_WS_METHODS,
   type ProjectId,
   type ProviderListModelsResult,
+  type RuntimeMode,
   type ServerGetEnvironmentResult,
   ThreadId,
   WS_METHODS,
@@ -59,12 +60,16 @@ export function peerThreadPath(environmentId: EnvironmentId, threadId: ThreadId)
 export const PEER_THREAD_DEFAULT_TITLE = "New thread";
 
 /**
- * Builds `thread.create` for a peer. `runtimeMode` is required by the contract, so it
- * carries the value the remote server enforces anyway; no branch, worktree, working
- * directory, provider options or computer control is ever sent.
+ * Builds `thread.create` for a peer. `runtimeMode` is the access mode the person chose for the
+ * chat (the owner lets a paired computer set it, as on the owning computer); no branch,
+ * worktree, working directory, provider options or computer control is ever sent, and a chat
+ * without a project sends only the reserved project id, never a path.
  */
 export function buildPeerThreadCreateCommand(input: {
+  /** `PEER_PROJECTLESS_CHAT_PROJECT_ID` starts a chat without a project on that computer. */
   projectId: ProjectId;
+  /** The access mode the person chose; approval-required when none was. */
+  runtimeMode?: RuntimeMode;
   modelSelection: ModelSelection;
   title?: string;
   threadId?: ThreadId;
@@ -84,7 +89,7 @@ export function buildPeerThreadCreateCommand(input: {
       model: input.modelSelection.model,
       ...(input.modelSelection.options ? { options: input.modelSelection.options } : {}),
     } as ModelSelection,
-    runtimeMode: "approval-required" as const,
+    runtimeMode: input.runtimeMode ?? ("approval-required" as const),
     interactionMode: "default" as const,
     branch: null,
     worktreePath: null,

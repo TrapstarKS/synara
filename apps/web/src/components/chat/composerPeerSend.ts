@@ -6,7 +6,14 @@
 // Depends on: peer thread creation (DEV-56), the remote follow-up command (DEV-50) and the
 //             composer-turn settlement (DEV-51), so an uncertain send is settled, never resent.
 
-import type { EnvironmentId, ModelSelection, ProjectId, ThreadId } from "@synara/contracts";
+import type {
+  EnvironmentId,
+  ModelSelection,
+  ProjectId,
+  RuntimeMode,
+  ThreadId,
+} from "@synara/contracts";
+import { PEER_PROJECTLESS_CHAT_PROJECT_ID } from "@synara/shared/peerSessionPolicy";
 import { buildPromptThreadTitleFallback } from "@synara/shared/chatThreads";
 import {
   composerTurnMayHaveBeenSent,
@@ -46,6 +53,8 @@ export interface ComposerPeerSendInput {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly modelSelection: ModelSelection;
+  /** The access mode the new chat starts in; approval-required when absent. */
+  readonly runtimeMode?: RuntimeMode;
   /** Orchestra worker for the new thread; null or absent leaves Orchestra off. */
   readonly orchestraWorker?: ModelSelection | null;
   readonly text: string;
@@ -63,8 +72,8 @@ export interface ComposerPeerSendInput {
 }
 
 /**
- * Creates the thread on the peer (once) and starts its first turn. The peer forces
- * approval-required and keeps its own paths; the turn carries text and the attachments
+ * Creates the thread on the peer (once) and starts its first turn. The peer keeps its own
+ * paths and starts a chat without a project in its chats location; the turn carries text and the attachments
  * uploaded to that thread, like a peer follow-up.
  */
 export async function sendComposerTurnToPeer(
@@ -101,6 +110,7 @@ export async function sendComposerTurnToPeer(
       buildPeerThreadCreateCommand({
         projectId: input.projectId,
         modelSelection: input.modelSelection,
+        ...(input.runtimeMode ? { runtimeMode: input.runtimeMode } : {}),
         title: buildPromptThreadTitleFallback(text),
         createdAt: now(),
       });
@@ -149,7 +159,7 @@ export async function sendComposerTurnToPeer(
   const command = buildRemoteFollowUpTurnStart({
     threadId,
     text,
-    runtimeMode: "approval-required",
+    runtimeMode: input.runtimeMode ?? "approval-required",
     interactionMode: "default",
     dispatchMode: "queue",
     commandId: newCommandId(),
@@ -180,6 +190,8 @@ export interface ComposerPeerPressTarget {
   readonly online: boolean;
   readonly name: string;
   readonly project: { readonly id: ProjectId } | null;
+  /** A chat without a project on that computer (no project chosen is then not an error). */
+  readonly projectless?: boolean;
   readonly baseSelection: ModelSelection | null;
   readonly modelSelection: ModelSelection | null;
   readonly orchestraWorker?: ModelSelection | null;
@@ -207,6 +219,8 @@ export async function pressSendToPeer(input: {
   readonly files?: ReadonlyArray<ComposerFileAttachment>;
   readonly uploadAttachment?: PeerAttachmentUploader | null;
   readonly api: ComposerTurnApi | null;
+  /** The composer's access mode for the new chat. */
+  readonly runtimeMode?: RuntimeMode;
   readonly t: (message: string, values?: Record<string, unknown>) => string;
 }): Promise<ComposerPeerPressResult> {
   const { target, t } = input;
@@ -214,7 +228,9 @@ export async function pressSendToPeer(input: {
   if (!target.online) {
     return { kind: "error", message: t("workspace:peerComposer_offline", { name: target.name }) };
   }
-  if (!target.project) {
+  const projectId =
+    target.project?.id ?? (target.projectless ? PEER_PROJECTLESS_CHAT_PROJECT_ID : null);
+  if (!projectId) {
     return {
       kind: "error",
       message: t("workspace:peerComposer_chooseProjectFirst", { name: target.name }),
@@ -245,8 +261,9 @@ export async function pressSendToPeer(input: {
   const result = await sendComposerTurnToPeer({
     api: input.api,
     environmentId,
-    projectId: target.project.id,
+    projectId,
     modelSelection: target.modelSelection,
+    ...(input.runtimeMode ? { runtimeMode: input.runtimeMode } : {}),
     orchestraWorker: target.orchestraWorker ?? null,
     text: input.text,
     ...(input.images ? { images: input.images } : {}),

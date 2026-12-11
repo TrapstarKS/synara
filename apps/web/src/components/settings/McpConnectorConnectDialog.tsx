@@ -208,7 +208,7 @@ export function McpConnectorConnectDialog(props: {
     >
       <DialogPopup className="max-w-[440px]">
         {target ? (
-          <div className="flex min-h-0 flex-col items-center gap-5 overflow-y-auto overscroll-contain px-6 pt-9 pb-6">
+          <div className="flex min-h-0 flex-col items-center gap-5 overflow-y-auto overscroll-contain px-6 pt-9 pb-6 [&>*]:shrink-0">
             <span className="flex items-center gap-3" aria-hidden="true">
               <AppIconTile
                 size="xl"

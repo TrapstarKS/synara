@@ -39,6 +39,7 @@ import {
   type GroupThreadSectionId,
 } from "./groupOverview.logic";
 import type { useProjectAgent } from "./useProjectAgent";
+import { useIsPeerHubEnvironment } from "./useProjectAgentApi";
 import { useTranslation } from "~/i18n";
 
 type ProjectAgent = ReturnType<typeof useProjectAgent>;
@@ -148,6 +149,8 @@ export function GroupThreadRow({
   readonly onOpenThreadSplit: (threadId: ThreadId) => void;
 }) {
   const { t, formatLocale } = useTranslation();
+  // A paired computer's Hub rows only open; resolving and archiving happen on that computer.
+  const readOnly = useIsPeerHubEnvironment();
 
   const section = GROUP_THREAD_SECTIONS.find((candidate) => candidate.id === row.state);
   const dotClassName = section?.dotClass ?? "bg-muted-foreground/40";
@@ -217,6 +220,7 @@ export function GroupThreadRow({
   };
 
   const onContextMenu = (event: ReactMouseEvent<HTMLElement>) => {
+    if (readOnly) return;
     event.preventDefault();
     void showRowMenu({ x: event.clientX, y: event.clientY });
   };
@@ -256,21 +260,28 @@ export function GroupThreadRow({
         <span className={GROUP_OVERVIEW_ROW_TITLE_CLASS_NAME}>{threadTitle}</span>
         {row.pullRequest ? <PrStateChip pr={row.pullRequest} /> : null}
       </button>
-      <span className="max-w-24 shrink-0 truncate text-ui-xs text-muted-foreground group-focus-within/grouprow:hidden group-hover/grouprow:hidden">
+      <span
+        className={cn(
+          "max-w-24 shrink-0 truncate text-ui-xs text-muted-foreground",
+          !readOnly && "group-focus-within/grouprow:hidden group-hover/grouprow:hidden",
+        )}
+      >
         {meta}
       </span>
-      <IconButton
-        type="button"
-        label={t("workspace:threadActionsFor", { value0: threadTitle })}
-        tooltip={t("workspace:threadActions")}
-        className="hidden group-focus-within/grouprow:inline-flex group-hover/grouprow:inline-flex"
-        onClick={(event) => {
-          const rect = event.currentTarget.getBoundingClientRect();
-          void showRowMenu({ x: rect.right, y: rect.bottom });
-        }}
-      >
-        <EllipsisIcon className="size-3.5" />
-      </IconButton>
+      {readOnly ? null : (
+        <IconButton
+          type="button"
+          label={t("workspace:threadActionsFor", { value0: threadTitle })}
+          tooltip={t("workspace:threadActions")}
+          className="hidden group-focus-within/grouprow:inline-flex group-hover/grouprow:inline-flex"
+          onClick={(event) => {
+            const rect = event.currentTarget.getBoundingClientRect();
+            void showRowMenu({ x: rect.right, y: rect.bottom });
+          }}
+        >
+          <EllipsisIcon className="size-3.5" />
+        </IconButton>
+      )}
     </div>
   );
 }

@@ -1,3 +1,10 @@
+import {
+  WS_METHODS,
+  type EnvironmentId,
+  type McpConnectorPairedProposal,
+  type McpConnectorProposal,
+  type McpConnectorResolveProposalResult,
+} from "@synara/contracts";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { Button } from "~/components/ui/button";
@@ -5,6 +12,8 @@ import { DisclosureChevron } from "~/components/ui/DisclosureChevron";
 import { DisclosureRegion } from "~/components/ui/DisclosureRegion";
 import { ProposalActions } from "~/components/ui/proposal-actions";
 import { MCP_CONNECTORS_QUERY_KEY } from "~/lib/mcpConnectorsReactQuery";
+import { useEnvironmentApi } from "~/lib/peers/EnvironmentApiProvider";
+import type { EnvironmentApi } from "~/lib/peers/environmentApi";
 import { ensureNativeApi } from "~/nativeApi";
 import { ProposalCardFrame } from "~/components/ui/proposal-card";
 import { McpConnectorCardHeader, McpConnectorDetails } from "./McpConnectorCard";
@@ -19,21 +28,85 @@ export function mcpConnectorProposalsQueryOptions() {
   } as const;
 }
 
+/**
+ * The card a paired computer's session may see: identity and origin only. Connection
+ * details a non-owner must not read (command, arguments, folder, env keys, URL path) are
+ * the same "hidden" stand-ins the owner's server uses for a paired device.
+ */
+export function connectorProposalFromPaired(
+  paired: McpConnectorPairedProposal,
+): McpConnectorProposal {
+  const base = {
+    connectorId: paired.proposalId,
+    presetId: paired.presetId,
+    name: paired.name,
+    serverName: paired.name,
+    authKind: paired.authKind,
+    status: "connected" as const,
+    createdAt: "1970-01-01T00:00:00.000Z",
+    updatedAt: "1970-01-01T00:00:00.000Z",
+  };
+  return {
+    proposalId: paired.proposalId,
+    threadId: paired.threadId,
+    action: paired.action,
+    state: paired.state,
+    connector:
+      paired.transport === "stdio"
+        ? { ...base, transport: "stdio", command: "hidden", args: [], envKeys: [] }
+        : { ...base, transport: paired.transport, url: paired.origin ?? "hidden" },
+  };
+}
+
+// A peer thread's proposal lives on that computer: read the slim paired view there.
+function peerConnectorProposalQueryOptions(
+  api: EnvironmentApi & { readonly environmentId: EnvironmentId },
+  proposalId: string,
+) {
+  return {
+    queryKey: [...MCP_CONNECTOR_PROPOSALS_QUERY_KEY, api.environmentId, proposalId] as const,
+    queryFn: async (): Promise<ReadonlyArray<McpConnectorProposal>> => {
+      const paired = await api.request<McpConnectorPairedProposal | null>(
+        WS_METHODS.serverGetMcpConnectorProposal,
+        { proposalId },
+      );
+      return paired ? [connectorProposalFromPaired(paired)] : [];
+    },
+    refetchInterval: 5_000,
+    retry: false,
+  } as const;
+}
+
 export function McpConnectorProposalCard({ proposalId }: { proposalId: string }) {
   const [reviewingId, setReviewingId] = useState<string | null>(null);
   const detailsId = useId();
   const client = useQueryClient();
-  const query = useQuery(mcpConnectorProposalsQueryOptions());
+  const api = useEnvironmentApi();
+  const peerApi =
+    api.kind === "peer" && api.environmentId
+      ? { ...api, request: api.request, environmentId: api.environmentId }
+      : null;
+  const query = useQuery<ReadonlyArray<McpConnectorProposal>>(
+    peerApi
+      ? peerConnectorProposalQueryOptions(peerApi, proposalId)
+      : mcpConnectorProposalsQueryOptions(),
+  );
   const proposal = query.data?.find((entry) => entry.proposalId === proposalId);
   const mutation = useMutation({
     mutationFn: (resolution: "accepted" | "dismissed") =>
-      ensureNativeApi().server.resolveMcpConnectorProposal({ proposalId, resolution }),
+      peerApi
+        ? peerApi.request<McpConnectorResolveProposalResult>(
+            WS_METHODS.serverResolveMcpConnectorProposal,
+            { proposalId, resolution },
+          )
+        : ensureNativeApi().server.resolveMcpConnectorProposal({ proposalId, resolution }),
     onSuccess: async (result) => {
       await Promise.all([
         client.invalidateQueries({ queryKey: MCP_CONNECTORS_QUERY_KEY }),
         client.invalidateQueries({ queryKey: MCP_CONNECTOR_PROPOSALS_QUERY_KEY }),
       ]);
-      if (result.authorizationUrl)
+      // Sign-in returns to the computer that owns the connector, not to a paired window.
+      if (result.authorizationUrl && !peerApi)
         await ensureNativeApi().shell.openExternal(result.authorizationUrl);
     },
   });

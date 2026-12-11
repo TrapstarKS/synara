@@ -30,10 +30,10 @@ import { PeerSubscriptionManager, type PeerSubscriptionStore } from "./peerSubsc
 import { isPeerThreadPaused, selectPeerThreadSession } from "./peerThreadPause";
 
 export const appPeerSubscriptionStore: PeerSubscriptionStore = {
-  syncShellSnapshot: (environmentId, snapshot) =>
-    useStore.getState().syncEnvironmentShellSnapshot(environmentId, snapshot),
-  applyShellEvent: (environmentId, event) =>
-    useStore.getState().applyEnvironmentShellEvent(environmentId, event),
+  syncShellSnapshot: (environmentId, snapshot, options) =>
+    useStore.getState().syncEnvironmentShellSnapshot(environmentId, snapshot, options),
+  applyShellEvent: (environmentId, event, options) =>
+    useStore.getState().applyEnvironmentShellEvent(environmentId, event, options),
   syncThreadDetail: (environmentId, thread) =>
     useStore.getState().syncEnvironmentThreadDetail(environmentId, thread),
   applyThreadEvents: (environmentId, events) =>
@@ -190,7 +190,15 @@ export function PeerEnvironmentSubscriptions() {
     };
     sync(useEnvironmentRegistry.getState());
     const unsubscribe = useEnvironmentRegistry.subscribe(sync);
+    // Background tabs throttle timers and streams; resume open peer threads when the window returns.
+    const catchUpOnReturn = () => {
+      if (document.visibilityState !== "hidden") manager.catchUpOpenThreads();
+    };
+    window.addEventListener("focus", catchUpOnReturn);
+    document.addEventListener("visibilitychange", catchUpOnReturn);
     return () => {
+      window.removeEventListener("focus", catchUpOnReturn);
+      document.removeEventListener("visibilitychange", catchUpOnReturn);
       unsubscribe();
       firstContact.dispose();
       manager.syncOnlinePeers([]);

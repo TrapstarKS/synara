@@ -9,18 +9,28 @@ import { useEffect, useLayoutEffect, useMemo } from "react";
 
 import { hasActiveComposerSend, subscribeComposerSends } from "~/lib/composerSendOwnership";
 import { newCommandId } from "~/lib/utils";
-import { readNativeApi } from "~/nativeApi";
+import {
+  LOCAL_ENVIRONMENT_API,
+  readEnvironmentDispatchCommand,
+  type EnvironmentApi,
+} from "~/lib/peers/environmentApi";
+import { useEnvironmentApi } from "~/lib/peers/EnvironmentApiProvider";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { onComposerModelSelectionCommitted } from "../../composerModelSelectionCommits";
 import { toastManager } from "../ui/toast";
 import { createThreadModelSelectionSync } from "./threadModelSelectionSync";
 
+// The environment each open chat belongs to. The sync below is shared by every pane, so a
+// paired computer's pick must reach that computer's server, never this window's own.
+const environmentApiByThreadId = new Map<ThreadId, EnvironmentApi>();
+
 // One sync for every pane, so two panes on one chat share a single pending write.
 const threadModelSelectionSync = createThreadModelSelectionSync({
   persist: async (threadId, modelSelection) => {
-    const api = readNativeApi();
-    if (!api) return;
-    await api.orchestration.dispatchCommand({
+    const environmentApi = environmentApiByThreadId.get(threadId) ?? LOCAL_ENVIRONMENT_API;
+    const dispatchCommand = readEnvironmentDispatchCommand(environmentApi);
+    if (!dispatchCommand) return;
+    await dispatchCommand({
       type: "thread.meta.update",
       commandId: newCommandId(),
       threadId,
@@ -47,6 +57,7 @@ export function useLiveThreadModelSelection(input: {
   composerModelSelection: ModelSelection;
 }) {
   const { threadId, serverModelSelection, composerModelSelection } = input;
+  const environmentApi = useEnvironmentApi();
   const queuedTurns = useComposerDraftStore(
     (state) => state.draftsByThreadId[threadId]?.queuedTurns,
   );
@@ -54,6 +65,12 @@ export function useLiveThreadModelSelection(input: {
     () => (queuedTurns ?? []).map((turn) => turn.modelSelection),
     [queuedTurns],
   );
+
+  // Set before the view update, and kept after unmount: leaving the chat flushes a pick that is
+  // still waiting out its pause, and that write must find its environment.
+  useLayoutEffect(() => {
+    environmentApiByThreadId.set(threadId, environmentApi);
+  }, [environmentApi, threadId]);
 
   useLayoutEffect(() => {
     threadModelSelectionSync.updateView({

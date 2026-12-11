@@ -14,6 +14,7 @@ import {
   type ModelSelection,
   type PeersListResult,
 } from "@synara/contracts";
+import { PEER_PROJECTLESS_CHAT_PROJECT_ID } from "@synara/shared/peerSessionPolicy";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import { page } from "vitest/browser";
@@ -22,6 +23,7 @@ import { render } from "vitest-browser-react";
 import { useTranslation } from "~/i18n";
 import type { ComposerTurnApi } from "~/lib/composerTurnSettlement";
 import {
+  chooseComposerPeerChats,
   chooseComposerPeerProject,
   useComposerPeerSelectionStore,
 } from "~/lib/peers/composerPeerTarget";
@@ -115,9 +117,15 @@ const turnApi = {
 } as unknown as ComposerTurnApi;
 
 /** The composer header and Send, wired as ChatView wires them for a new local draft. */
-function ComposerHarness({ text }: { text: string }) {
+function ComposerHarness({
+  text,
+  runtimeMode = "approval-required",
+}: {
+  text: string;
+  runtimeMode?: "approval-required" | "full-access";
+}) {
   const { t } = useTranslation();
-  const target = useComposerPeerTarget(DRAFT, LOCAL_MODEL, readPeerRequest);
+  const target = useComposerPeerTarget(DRAFT, LOCAL_MODEL, readPeerRequest, runtimeMode);
   const [error, setError] = useState<string | null>(null);
   const send = async () => {
     if (!target) {
@@ -129,6 +137,7 @@ function ComposerHarness({ text }: { text: string }) {
       text,
       hasAttachments: false,
       api: turnApi,
+      runtimeMode: target.runtimeMode,
       t,
     });
     if (result.kind === "error") setError(result.message);
@@ -146,8 +155,13 @@ function ComposerHarness({ text }: { text: string }) {
           selectionMode="project"
           peerEnvironmentId={target.selection.environmentId}
           selectedProjectId={target.selection.projectId}
-          emptyTriggerLabel={t("workspace:peerComposer_chooseProject")}
+          emptyTriggerLabel={
+            target.projectless
+              ? t("workspace:general_chats")
+              : t("workspace:peerComposer_chooseProject")
+          }
           onSelectProject={(projectId) => chooseComposerPeerProject(DRAFT, projectId)}
+          onResetToHome={() => chooseComposerPeerChats(DRAFT)}
         />
       ) : (
         <ProjectPicker
@@ -170,11 +184,11 @@ function ComposerHarness({ text }: { text: string }) {
 
 let queryClient: QueryClient;
 
-async function mount(text = "Ship the release notes") {
+async function mount(text = "Ship the release notes", runtimeMode?: "full-access") {
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={queryClient}>
-      <ComposerHarness text={text} />
+      <ComposerHarness text={text} {...(runtimeMode ? { runtimeMode } : {})} />
     </QueryClientProvider>,
   );
 }
@@ -303,17 +317,45 @@ describe("new-chat device chip", () => {
     await screen.unmount();
   });
 
-  it("asks for a project before sending to the paired computer", async () => {
+  it("starts a chat without a project on the paired computer, like a project-less chat here", async () => {
+    const screen = await mount("Plan the launch", "full-access");
+    await deviceChip("This computer").click();
+    await page.getByRole("menuitem", { name: /Mac Studio/ }).click();
+    // No project is chosen: the chip reads "Chats" and the model picker is ready.
+    await expect.element(page.getByTestId("project-picker-trigger")).toHaveTextContent("Chats");
+    // The composer's own model is the base; the catalog must have loaded before Send.
+    await expect.element(page.getByTestId("composer-peer-model-picker")).toHaveTextContent(/5/);
+    await page.getByRole("button", { name: "Send" }).click();
+
+    await vi.waitFor(() => expect(fixture.navigate).toHaveBeenCalledTimes(1));
+    const [create] = fixture.dispatchCommand.mock.calls.map(
+      ([command]) => command as ClientOrchestrationCommand,
+    );
+    // Only the reserved id travels: that computer picks the folder, the chosen access mode is kept.
+    expect(create).toMatchObject({
+      type: "thread.create",
+      projectId: PEER_PROJECTLESS_CHAT_PROJECT_ID,
+      runtimeMode: "full-access",
+    });
+    expect(create).not.toHaveProperty("workingDirectory");
+    await screen.unmount();
+  });
+
+  it("returns to a chat without a project from the project chip", async () => {
     const screen = await mount();
     await deviceChip("This computer").click();
     await page.getByRole("menuitem", { name: /Mac Studio/ }).click();
-    await page.getByRole("button", { name: "Send" }).click();
+    await page.getByTestId("project-picker-trigger").click();
+    await page.getByRole("option", { name: "web", exact: true }).click();
+    await expect.element(page.getByTestId("project-picker-trigger")).toHaveTextContent("web");
 
-    await expect
-      .element(page.getByRole("alert"))
-      .toHaveTextContent("Choose a project on Mac Studio first.");
-    expect(fixture.dispatchCommand).not.toHaveBeenCalled();
-    expect(fixture.navigate).not.toHaveBeenCalled();
+    await page.getByTestId("project-picker-trigger").click();
+    await page.getByRole("button", { name: "Don't work in a project" }).click();
+    await expect.element(page.getByTestId("project-picker-trigger")).toHaveTextContent("Chats");
+    expect(useComposerPeerSelectionStore.getState().selection).toMatchObject({
+      projectId: null,
+      projectless: true,
+    });
     await screen.unmount();
   });
 

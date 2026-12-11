@@ -1,8 +1,18 @@
 import {
   ORCHESTRATION_WS_METHODS,
+  ProjectId,
   WS_METHODS,
   type ClientOrchestrationCommand,
 } from "@synara/contracts";
+
+/**
+ * The project id a paired computer puts in `thread.create` for a chat that belongs to no
+ * project (the "Chats" entry of its project chip). The owning server never treats it as a
+ * project: it creates the chat's own folder under its default chats location, exactly as a
+ * project-less chat started on that computer does, and rewrites the command to that project.
+ * The peer never names a path.
+ */
+export const PEER_PROJECTLESS_CHAT_PROJECT_ID = ProjectId.makeUnsafe("synara:peer-chat");
 
 /**
  * Method policy for `peer` sessions (a paired computer's bridge), decision D5.
@@ -111,7 +121,9 @@ export const PEER_WS_METHOD_ACCESS = {
   serverReadHostedWorkspace: "deny",
   serverListMcpConnectors: "deny",
   serverListMcpConnectorProposals: "deny",
-  serverResolveMcpConnectorProposal: "deny",
+  // Paired-device view only: the server hides command, arguments, folder, env keys and URL
+  // paths from a non-owner session and refuses to approve a stdio connector for one.
+  serverResolveMcpConnectorProposal: "allow",
   serverConnectMcpConnector: "deny",
   serverDisconnectMcpConnector: "deny",
   serverGetMcpConnectorSetup: "deny",
@@ -244,7 +256,7 @@ export const PEER_WS_METHOD_ACCESS = {
   projectAgentGetOverview: "allow",
   projectAgentListSummaries: "allow",
   projectAgentConfigure: "deny",
-  projectAgentResolveProposal: "deny",
+  projectAgentResolveProposal: "allow",
   projectAgentListProposals: "allow",
   projectAgentLinkProject: "deny",
   projectAgentUnlinkProject: "deny",
@@ -338,7 +350,7 @@ export const PEER_WS_METHOD_ACCESS = {
   remoteThreadHandoffWorkspace: "deny",
   projectsResolveEntry: "deny",
   filesystemCreateFolder: "deny",
-  serverGetMcpConnectorProposal: "deny",
+  serverGetMcpConnectorProposal: "allow",
   serverCompleteMcpConnectorAuthorization: "deny",
   accountRecordOpening: "deny",
   subscribeCanvasEvents: "deny",
@@ -478,6 +490,7 @@ export const PEER_ALLOWED_THREAD_COMMAND_TYPES: ReadonlySet<ClientOrchestrationC
     "thread.approval.respond",
     "thread.user-input.respond",
     "thread.interaction-mode.set",
+    "thread.runtime-mode.set",
   ]);
 
 interface PeerThreadControlRequirement {

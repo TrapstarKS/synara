@@ -120,7 +120,7 @@ export function agentHubChangeScopeError(input: {
   }
   for (const projectId of input.linkedProjectIds ?? []) {
     if (!scope.allowedProjectIds.has(projectId)) {
-      return `You cannot link project ${projectId}: it is outside the projects you can reach.`;
+      return `You cannot link project ${projectId} directly: it is outside your own hub and its linked repositories. Propose it instead (synara_hub_propose_create or synara_hub_propose_update with linkedProjectIds or linkedWorkspacePaths); the owner accepts the card in Synara.`;
     }
   }
   if (
@@ -173,6 +173,9 @@ const PATCH_CONFIGURE_FIELDS = {
   workerDefaults: "workerRouting",
   maxConcurrentWorkers: "limits",
   autoMemoryEnabled: "autoMemoryEnabled",
+  icon: "icon",
+  coordinatorIcon: "coordinatorIcon",
+  coordinatorColor: "coordinatorColor",
 } as const satisfies Partial<Record<HubPatchKey, HubConfigField>>;
 
 /** One policy unit per set patch key, so direct and approval-only keys can be split. */
@@ -188,6 +191,9 @@ export function hubPatchChanges(
   }
   if (patch.linkedProjectIds !== undefined) {
     changes.push({ key: "linkedProjectIds", change: { kind: "link-repository" } });
+  }
+  if (patch.unlinkedProjectIds !== undefined) {
+    changes.push({ key: "unlinkedProjectIds", change: { kind: "link-repository" } });
   }
   if (patch.lifecycle !== undefined) {
     changes.push({ key: "lifecycle", change: { kind: "lifecycle", action: patch.lifecycle } });

@@ -7,6 +7,7 @@ import type { Project, SidebarThreadSummary } from "../../types";
 import type { PeerEnvironment } from "./environmentRegistry";
 import { PEER_CONNECTION_STATES } from "./peerConnectionState";
 import {
+  isPeerHubThreadRoute,
   parsePeerThreadRoutePath,
   peerActivityRows,
   peerConnectionStateTone,
@@ -317,6 +318,57 @@ describe("peerActivityRows with Hubs", () => {
     });
     const parent = rows.threads.find((entry) => rows.peerById.get(entry.id)?.threadId === "parent");
     expect(parent?.hasWorkingSubagents).toBe(true);
+  });
+});
+
+describe("isPeerHubThreadRoute", () => {
+  const HUB = ProjectId.makeUnsafe("hub-1");
+  const COORDINATOR = ThreadId.makeUnsafe("coordinator");
+  const state = partition(
+    [project(PROJECT), project(HUB, "group")],
+    [
+      thread("coordinator", {}, HUB),
+      thread("worker-1", { creationSource: "synara_mcp", sourceThreadId: COORDINATOR }),
+      thread("chat-1"),
+    ],
+  );
+  const summary = {
+    projectId: HUB,
+    configured: true,
+    coordinatorName: "Hub coordinator",
+    coordinatorThreadId: COORDINATOR,
+    coordinatorStatus: "idle",
+    revision: 1,
+    memberThreadIds: [ThreadId.makeUnsafe("worker-1")],
+  } as unknown as ProjectAgentSummary;
+  const route = (threadId: string) => peerThreadRoutePath(PEER_A, ThreadId.makeUnsafe(threadId));
+
+  it("keeps the Hubs surface for a Hub's coordinator and members, before and after summaries load", () => {
+    for (const summariesByEnvironmentId of [undefined, new Map([[PEER_A, [summary]]])]) {
+      for (const threadId of ["coordinator", "worker-1"]) {
+        expect(
+          isPeerHubThreadRoute({
+            pathname: route(threadId),
+            peerStateByEnvironmentId: { [PEER_A]: state },
+            summariesByEnvironmentId,
+          }),
+          threadId,
+        ).toBe(true);
+      }
+    }
+  });
+
+  it("leaves ordinary chats, other routes and unknown computers on the Home surface", () => {
+    const input = { peerStateByEnvironmentId: { [PEER_A]: state } };
+    expect(isPeerHubThreadRoute({ ...input, pathname: route("chat-1") })).toBe(false);
+    expect(isPeerHubThreadRoute({ ...input, pathname: "/hubs" })).toBe(false);
+    expect(isPeerHubThreadRoute({ ...input, pathname: "/coordinator" })).toBe(false);
+    expect(
+      isPeerHubThreadRoute({
+        pathname: peerThreadRoutePath(PEER_B, COORDINATOR),
+        peerStateByEnvironmentId: { [PEER_A]: state },
+      }),
+    ).toBe(false);
   });
 });
 

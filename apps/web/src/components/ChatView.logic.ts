@@ -65,6 +65,7 @@ import {
   type TerminalContextDraft,
 } from "../lib/terminalContext";
 import { filterPastedTextsWithText, type PastedTextDraft } from "../lib/composerPastedText";
+import { resolvePlanFollowUpSubmission } from "../proposedPlan";
 import {
   normalizePullRequestContexts,
   type PullRequestContextDraft,
@@ -2866,6 +2867,11 @@ export function buildRemoteFollowUpTurnStart(input: {
     ClientOrchestrationCommand,
     { type: "thread.turn.start" }
   >["message"]["attachments"];
+  /** The plan this turn implements, on that computer's thread. */
+  readonly sourceProposedPlan?: Extract<
+    ClientOrchestrationCommand,
+    { type: "thread.turn.start" }
+  >["sourceProposedPlan"];
 }): Extract<ClientOrchestrationCommand, { type: "thread.turn.start" }> | null {
   const text = input.text.trim();
   const attachments = input.attachments ?? [];
@@ -2876,6 +2882,69 @@ export function buildRemoteFollowUpTurnStart(input: {
     threadId: input.threadId,
     message: { messageId: input.messageId, role: "user", text, attachments },
     dispatchMode: input.dispatchMode,
+    runtimeMode: input.runtimeMode,
+    interactionMode: input.interactionMode,
+    ...(input.sourceProposedPlan ? { sourceProposedPlan: input.sourceProposedPlan } : {}),
+    createdAt: input.createdAt,
+  };
+}
+
+/** What Send does in a peer chat, decided from the live composer text. */
+export type RemoteComposerSendRoute =
+  | { readonly kind: "answer-question"; readonly text: string }
+  | {
+      readonly kind: "message";
+      readonly text: string;
+      readonly planFollowUp?: { readonly interactionMode: "default" | "plan" };
+    };
+
+/**
+ * Routes a peer chat's Send like the local composer does. An open question takes the text as
+ * its custom answer (`thread.user-input.respond` on that computer), never as a chat message. A
+ * settled plan (the plan follow-up prompt) is implemented by blank text and refined by words.
+ * Anything else is a follow-up message.
+ */
+export function resolveRemoteComposerSendRoute(input: {
+  readonly text: string;
+  readonly hasOpenQuestion: boolean;
+  /** The settled plan the follow-up prompt offers; null when it does not show. */
+  readonly settledPlanMarkdown: string | null;
+}): RemoteComposerSendRoute {
+  if (input.hasOpenQuestion) return { kind: "answer-question", text: input.text };
+  if (input.settledPlanMarkdown === null) return { kind: "message", text: input.text };
+  const followUp = resolvePlanFollowUpSubmission({
+    draftText: input.text,
+    planMarkdown: input.settledPlanMarkdown,
+  });
+  return {
+    kind: "message",
+    text: followUp.text,
+    planFollowUp: { interactionMode: followUp.interactionMode },
+  };
+}
+
+/**
+ * The `thread.message.edit-and-resend` a peer chat sends: the edited text only. Like a remote
+ * follow-up it keeps the thread's own model, runtime and interaction modes on that computer, and
+ * its server sanitizes the command.
+ */
+export function buildRemoteEditAndResendCommand(input: {
+  readonly threadId: ThreadIdType;
+  readonly messageId: MessageId;
+  readonly text: string;
+  readonly runtimeMode: RuntimeMode;
+  readonly interactionMode: ProviderInteractionMode;
+  readonly commandId: CommandId;
+  readonly createdAt: string;
+}): Extract<ClientOrchestrationCommand, { type: "thread.message.edit-and-resend" }> | null {
+  const text = input.text.trim();
+  if (text.length === 0) return null;
+  return {
+    type: "thread.message.edit-and-resend",
+    commandId: input.commandId,
+    threadId: input.threadId,
+    messageId: input.messageId,
+    text,
     runtimeMode: input.runtimeMode,
     interactionMode: input.interactionMode,
     createdAt: input.createdAt,

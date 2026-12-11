@@ -77,6 +77,8 @@ describe("useWaitCardCollapsedStore", () => {
     expect(byThread["thread-0"]).toBeUndefined();
     expect(byThread["thread-119"]).toEqual(["wait"]);
     for (let index = 0; index < 60; index += 1) setWaitCardCollapsed(thread, `wait-${index}`, true);
-    expect(useWaitCardCollapsedStore.getState().collapsedWaitIdsByThreadId[thread]).toHaveLength(50);
+    expect(useWaitCardCollapsedStore.getState().collapsedWaitIdsByThreadId[thread]).toHaveLength(
+      50,
+    );
   });
 });
