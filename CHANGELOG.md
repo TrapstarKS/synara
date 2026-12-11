@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [1.0.63] — 2026-12-11
+
+- **Google connectors ask before reading shared files**: when Google Docs or Drive needs your consent (for example a doc owned by someone else), Claude threads show a "Google Docs" question card with Allow once / Always allow / Don't allow instead of failing with "this client does not support form elicitation".
+- **Quieter delegation updates**: the "child thread update" message the coordinator receives shows as one compact, expandable row instead of a full "Sent by agent" bubble.
+- **No more false "interrupted"**: a child that keeps running through a brief session restart or an "Update now" relaunch is no longer reported as "lost its session" or "Interrupted", and an earlier interrupted row is hidden once it finishes.
+- **Wait cards clear**: "Continuing with thread results" disappears once its results were delivered, including when they were steered into a running turn.
+
 ## [1.0.62] — 2026-12-11
 
 - **Updates no longer wait forever for busy threads**: "Updating 0 of 1" now shows how many running threads this computer is waiting for and offers "Update now", which restarts and resumes those threads after the relaunch.
