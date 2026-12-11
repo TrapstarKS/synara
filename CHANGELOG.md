@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.0.67] — 2026-12-11
+
+- **Open another computer's images and files**: in a thread of a paired computer, images now load and file links (Markdown, code, images) open in a read-only preview, read through that computer. Paired computers may read any file but never write.
+- **Messages from a paired computer queue like local ones**: a message sent while that computer's turn runs waits in your composer's queue with Steer, Edit and Delete, as on the computer itself. Before, it showed as sent but was only read when the turn ended. Stop pauses the queue.
+- **Agents can propose mates**: any agent can offer a new mate with `synara_mate_propose`. You approve it on a card in the chat that shows its face, name, role, what it does, where it works, its chat and task models and whether it starts on its own; nothing is created until you press Create mate.
+
 ## [1.0.66] — 2026-12-11
 
 - **Hubs no longer jump ahead in Recent**: in All devices, finished Hubs take their place by time among the recent threads (unread first, then the rest, newest first), so a Hub idle for days no longer sits above a thread from minutes ago.
