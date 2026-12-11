@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [1.0.62] — 2026-12-11
+
+- **Updates no longer wait forever for busy threads**: "Updating 0 of 1" now shows how many running threads this computer is waiting for and offers "Update now", which restarts and resumes those threads after the relaunch.
+
 ## [1.0.61] — 2026-12-11
 
 - **Server no longer crashes on a bad log record**: a log record that cannot be formatted is written as a short line naming its message and caller instead of taking the server (and every running thread and subagent) down. Over-long hub inbox ids are hashed and old ones read without failing every poll, and open turns rebuild after a restart instead of colliding on replayed command output.
