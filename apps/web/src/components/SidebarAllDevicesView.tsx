@@ -409,10 +409,14 @@ function AllDevicesHubRow({
   hub,
   computerLabel,
   nowMs,
+  onContextMenu,
 }: {
   hub: AllDevicesHub;
   computerLabel: string;
   nowMs: number;
+  onContextMenu?:
+    | ((hub: AllDevicesHub, position: SidebarRowContextMenuPosition) => void)
+    | undefined;
 }) {
   const { t } = useTranslation();
   const appearance = resolveCoordinatorAppearance({
@@ -432,6 +436,14 @@ function AllDevicesHubRow({
       data-testid={`all-devices-hub-${hub.key}`}
       data-slot="all-devices-hub"
       data-hub-state={isRunning ? "working" : "finished"}
+      onContextMenu={
+        onContextMenu
+          ? (event) => {
+              event.preventDefault();
+              onContextMenu(hub, { x: event.clientX, y: event.clientY });
+            }
+          : undefined
+      }
     >
       <button
         type="button"
@@ -570,6 +582,7 @@ export function SidebarAllDevicesView({
   onRenameThread,
   onThreadRenamePointerUp,
   onThreadContextMenu,
+  onHubContextMenu,
   renderThreadHoverCard,
   onVisibleThreadIdsChange,
 }: {
@@ -599,6 +612,8 @@ export function SidebarAllDevicesView({
   onRenameThread: (threadId: ThreadId) => void;
   onThreadRenamePointerUp: (event: ReactPointerEvent<HTMLElement>, threadId: ThreadId) => void;
   onThreadContextMenu: (threadId: ThreadId, position: SidebarRowContextMenuPosition) => void;
+  /** Right-click on a Hub row; absent leaves the browser's own menu. */
+  onHubContextMenu?: (hub: AllDevicesHub, position: SidebarRowContextMenuPosition) => void;
   renderThreadHoverCard: (thread: SidebarThreadSummary, anchorId: string) => ReactNode;
   /** Mounted rows in order, for jump shortcuts and the live PR refresh. */
   onVisibleThreadIdsChange: (threadIds: readonly ThreadId[]) => void;
@@ -757,7 +772,13 @@ export function SidebarAllDevicesView({
   };
 
   const renderHub = (hub: AllDevicesHub) => (
-    <AllDevicesHubRow key={hub.key} hub={hub} computerLabel={labelOf(hub.hostName)} nowMs={nowMs} />
+    <AllDevicesHubRow
+      key={hub.key}
+      hub={hub}
+      computerLabel={labelOf(hub.hostName)}
+      nowMs={nowMs}
+      onContextMenu={onHubContextMenu}
+    />
   );
   const isEmpty =
     model.needsYou.length === 0 &&
@@ -813,8 +834,9 @@ export function SidebarAllDevicesView({
         <section aria-label={t("workspace:allDevices_recent")}>
           <SidebarSectionLabel label={t("workspace:allDevices_recent")} />
           <div className="flex flex-col gap-0.5">
-            {model.recentHubs.map(renderHub)}
-            {model.recent.map(renderRow)}
+            {model.recentItems.map((item) =>
+              item.kind === "hub" ? renderHub(item.hub) : renderRow(item.thread),
+            )}
           </div>
         </section>
       ) : null}

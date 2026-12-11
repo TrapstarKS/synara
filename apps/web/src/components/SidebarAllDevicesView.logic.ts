@@ -68,7 +68,14 @@ export interface AllDevicesHub {
   activity: ThreadStatusPill | null;
   /** The latest activity across the Hub's threads, for the finished row's time. */
   activityIso: string;
+  /** The Hub's threads with an unseen result; clearing the Hub's notification reads them. */
+  unseenThreads: SidebarThreadSummary[];
 }
+
+/** One row of the Recent section: a finished Hub or a thread, in one time-ordered list. */
+export type AllDevicesRecentItem =
+  | { kind: "hub"; hub: AllDevicesHub }
+  | { kind: "thread"; thread: SidebarThreadSummary };
 
 export interface AllDevicesModel {
   /** Waiting on the user (approval, question, plan, usage limit) or failed. */
@@ -80,6 +87,11 @@ export interface AllDevicesModel {
   recentHubs: AllDevicesHub[];
   /** Pinned, then unread, then the latest other rows up to the recent limit. */
   recent: SidebarThreadSummary[];
+  /**
+   * `recentHubs` and `recent` as the section lists them: pinned threads, then unread threads and
+   * Hubs with an unseen result, then the other threads and Hubs, each group newest first.
+   */
+  recentItems: AllDevicesRecentItem[];
   /** Marked Done, snoozed, and every quiet row past the recent limit. */
   settled: SidebarThreadSummary[];
   /** Every computer with a listed thread, this computer first; counted before the filter. */
@@ -205,6 +217,9 @@ export function buildAllDevicesHubs(
         const iso = resolveAllDevicesActivityIso(thread);
         return parseMs(iso) > parseMs(latest) ? iso : latest;
       }, ""),
+      unseenThreads: hub.statusThreads.filter(
+        (_thread, index) => statuses[index]?.label === "Completed",
+      ),
     };
     if (runningCount > 0) working.push(row);
     else if (activity?.label === "Completed") unseen.push(row);
@@ -303,12 +318,32 @@ export function buildAllDevicesModel(input: AllDevicesInput): AllDevicesModel {
   settled.push(...quiet.slice(room));
   settled.sort(byActivityDesc);
 
+  // Hubs take their place by time among the threads instead of all going first.
+  const itemTime = (item: AllDevicesRecentItem) =>
+    parseMs(item.kind === "hub" ? item.hub.activityIso : resolveAllDevicesActivityIso(item.thread));
+  const itemKey = (item: AllDevicesRecentItem) =>
+    item.kind === "hub" ? item.hub.key : item.thread.id;
+  const newestFirst = (left: AllDevicesRecentItem, right: AllDevicesRecentItem) =>
+    itemTime(right) - itemTime(left) || itemKey(left).localeCompare(itemKey(right));
+  const asThreads = (threads: readonly SidebarThreadSummary[]) =>
+    threads.map((thread): AllDevicesRecentItem => ({ kind: "thread", thread }));
+  const asHubs = (hubs: readonly AllDevicesHub[]) =>
+    hubs.map((hub): AllDevicesRecentItem => ({ kind: "hub", hub }));
+  const unseenHubs = hubRows.finished.filter((hub) => hub.activity?.label === "Completed");
+  const quietHubs = hubRows.finished.filter((hub) => hub.activity?.label !== "Completed");
+  const recentItems = [
+    ...asThreads(pinned),
+    ...[...asThreads(unread), ...asHubs(unseenHubs)].toSorted(newestFirst),
+    ...[...asThreads(quiet.slice(0, room)), ...asHubs(quietHubs)].toSorted(newestFirst),
+  ];
+
   return {
     needsYou: needs,
     workingHubs: hubRows.working,
     working,
     recentHubs: hubRows.finished,
     recent,
+    recentItems,
     settled,
     computers,
     computerFilter,

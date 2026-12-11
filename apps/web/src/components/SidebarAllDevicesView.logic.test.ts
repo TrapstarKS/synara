@@ -336,6 +336,33 @@ describe("All devices hub rows", () => {
     expect(ids(listed)).not.toContain("hub-quiet-b");
   });
 
+  it("orders finished Hubs by time among the recent threads, not all ahead of them", () => {
+    const fresh = makeThread("fresh-read", "read", 2);
+    const freshUnread = makeThread("fresh-unread", "unread", 3);
+    const model = buildAllDevicesModel({
+      threads: [
+        hubThreads.finishedMember,
+        hubThreads.quietA,
+        hubThreads.quietB,
+        fresh,
+        freshUnread,
+      ],
+      statusOf,
+      hostNameOf,
+      pinnedThreadIdSet: NO_PINS,
+      hubs: [finishedHub, quietHub],
+    });
+    // Unread rows (a thread or a Hub with an unseen result) first, each group newest first:
+    // the quiet Hub (last active 5h ago) no longer sits above a thread read 2 minutes ago.
+    expect(
+      model.recentItems.map((item) => (item.kind === "hub" ? item.hub.key : item.thread.id)),
+    ).toEqual(["fresh-unread", "finished", "fresh-read", "quiet"]);
+    expect(model.recentHubs.find((row) => row.key === "finished")?.unseenThreads).toEqual([
+      hubThreads.finishedMember,
+    ]);
+    expect(model.recentHubs.find((row) => row.key === "quiet")?.unseenThreads).toEqual([]);
+  });
+
   it("filters Hubs by computer with the thread rows", () => {
     const laptopHub = hub("laptop", "computer:Laptop", [
       makeThread("laptop-hub-work", "working", 3),

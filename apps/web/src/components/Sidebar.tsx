@@ -351,6 +351,7 @@ import {
 import { SidebarAllDevicesButton, SidebarAllDevicesView } from "./SidebarAllDevicesView";
 import {
   ALL_DEVICES_LOCAL_COMPUTER_KEY,
+  type AllDevicesHub,
   type AllDevicesHubInput,
 } from "./SidebarAllDevicesView.logic";
 import { DesktopUpdateRailButton } from "./DesktopUpdateRailButton";
@@ -5711,6 +5712,29 @@ export default function Sidebar() {
     },
     [markThreadVisited, peerActions],
   );
+  // A Hub row's menu clears its notification: every Hub thread with an unseen result is read,
+  // here or on the paired computer that owns it.
+  const handleAllDevicesHubContextMenu = useCallback(
+    async (hub: AllDevicesHub, position: { x: number; y: number }) => {
+      const api = readNativeApi();
+      if (!api || hub.unseenThreads.length === 0) return;
+      const clicked = await api.contextMenu.show(
+        [
+          {
+            id: "clear-notification",
+            label: t("workspace:contextMenu_clearNotification"),
+            icon: THREAD_CONTEXT_MENU_ICONS.clearNotification,
+          },
+        ],
+        position,
+      );
+      if (clicked !== "clear-notification") return;
+      for (const thread of hub.unseenThreads) {
+        handleActivityMarkThreadRead(thread.id, thread.latestTurn?.completedAt ?? undefined);
+      }
+    },
+    [handleActivityMarkThreadRead, t],
+  );
   const handleWorkspaceActivityVisibleThreadIdsChange = useCallback(
     (ids: readonly ThreadId[]) => handleActivityVisibleThreadIdsChange(ids),
     [handleActivityVisibleThreadIdsChange],
@@ -9429,6 +9453,9 @@ export default function Sidebar() {
                         onRenameThread={openRenameThreadDialog}
                         onThreadRenamePointerUp={handleThreadRenamePointerUp}
                         onThreadContextMenu={handleActivityThreadContextMenu}
+                        onHubContextMenu={(hub, position) => {
+                          void handleAllDevicesHubContextMenu(hub, position);
+                        }}
                         onVisibleThreadIdsChange={handleWorkspaceActivityVisibleThreadIdsChange}
                         renderThreadHoverCard={(thread, anchorId) =>
                           renderThreadHoverCardPopup(
