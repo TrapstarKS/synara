@@ -1,7 +1,11 @@
 import { isWaitResultMessageId } from "@synara/shared/coordinationWaits";
 import { describe, expect, it } from "vitest";
 
-import { parseWaitResultThreads, waitResultThreadStatus } from "./waitResultMessage.logic";
+import {
+  currentWaitResultThreadStatus,
+  parseWaitResultThreads,
+  waitResultThreadStatus,
+} from "./waitResultMessage.logic";
 
 // The shape awaitThreads.ts sends: header, notes, then the delimited result block.
 const childUpdate = [
@@ -70,5 +74,14 @@ describe("wait result messages", () => {
         waitResultThreadStatus,
       ),
     ).toEqual(["done", "failed", "failed", "stopped", "stopped", "running"]);
+  });
+
+  it("prefers a thread's live state over the state the delivery reported", () => {
+    // Running when delivered, finished since.
+    expect(currentWaitResultThreadStatus(null, "done")).toBe("done");
+    expect(currentWaitResultThreadStatus(null, "needsYou")).toBe("needsYou");
+    // Not loaded here (another computer's thread): the delivery is all there is.
+    expect(currentWaitResultThreadStatus(null, null)).toBe("running");
+    expect(currentWaitResultThreadStatus("completed", null)).toBe("done");
   });
 });

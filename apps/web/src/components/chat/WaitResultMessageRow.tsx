@@ -1,19 +1,22 @@
 // FILE: WaitResultMessageRow.tsx
 // Purpose: One muted transcript row for a Synara wait delivery ("Synara child thread
 //          update" / thread wait results) instead of a full user bubble: how many delegated
-//          threads finished and their titles, expandable to each thread's state and the
-//          exact text the agent received.
+//          threads finished (live, once this computer has the thread) and their titles,
+//          expandable to each thread's state and the exact text the agent received.
 // Layer: Chat UI (rendered by MessagesTimeline; the row shell is CompactAgentMessageRow)
 // Exports: WaitResultMessageRow
 
 import { ThreadId } from "@synara/contracts";
 import { useMemo } from "react";
+import { useShallow } from "zustand/react/shallow";
 
 import { useTranslation } from "~/i18n";
+import { isDelegatedThreadActive, resolveDelegatedThreadStatus } from "~/lib/delegatedThreads";
+import { useStore } from "~/store";
 
 import { CompactAgentMessageRow } from "./CompactAgentMessageRow";
 import { DelegatedThreadStatusMark, useDelegatedThreadCountsLabel } from "./DelegatedThreads";
-import { parseWaitResultThreads, waitResultThreadStatus } from "./waitResultMessage.logic";
+import { currentWaitResultThreadStatus, parseWaitResultThreads } from "./waitResultMessage.logic";
 
 export function WaitResultMessageRow({
   messageId,
@@ -26,9 +29,19 @@ export function WaitResultMessageRow({
 }) {
   const { t } = useTranslation();
   const threads = useMemo(() => parseWaitResultThreads(text), [text]);
-  const statuses = threads.map((thread) => waitResultThreadStatus(thread.state));
+  // The delivery is a snapshot; the marks and counts follow each thread's live state.
+  const liveStatuses = useStore(
+    useShallow((state) =>
+      threads.map((thread) =>
+        resolveDelegatedThreadStatus(state.sidebarThreadSummaryById[thread.threadId]),
+      ),
+    ),
+  );
+  const statuses = threads.map((thread, index) =>
+    currentWaitResultThreadStatus(thread.state, liveStatuses[index] ?? null),
+  );
   const countsLabel = useDelegatedThreadCountsLabel(statuses);
-  const finished = threads.filter((thread) => thread.state !== null).length;
+  const finished = statuses.filter((status) => !isDelegatedThreadActive(status)).length;
   const label =
     threads.length === 0
       ? t("chat:waitResult_update")

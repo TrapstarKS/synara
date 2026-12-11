@@ -4,7 +4,8 @@
 //          transcript can show it as one compact row. Display only: the agent always got
 //          the full text.
 // Layer: Web chat presentation logic (pure)
-// Exports: parseWaitResultThreads, waitResultThreadStatus, WaitResultThread
+// Exports: parseWaitResultThreads, waitResultThreadStatus, currentWaitResultThreadStatus,
+//          WaitResultThread
 
 import type { DelegatedThreadStatus } from "~/lib/delegatedThreads";
 
@@ -90,4 +91,15 @@ export function waitResultThreadStatus(state: string | null): DelegatedThreadSta
     default:
       return "stopped";
   }
+}
+
+/**
+ * A thread's status now: its live state while this computer has it loaded, so a thread
+ * that finished after the delivery stops reading as running; the delivered state otherwise.
+ */
+export function currentWaitResultThreadStatus(
+  reported: string | null,
+  live: DelegatedThreadStatus | null,
+): DelegatedThreadStatus {
+  return live ?? waitResultThreadStatus(reported);
 }
