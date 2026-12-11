@@ -27,11 +27,13 @@ import { usePeerSidebarActions } from "../hooks/usePeerSidebarActions";
 import { SidebarPeerHubItem } from "./SidebarPeerHubs";
 import {
   isPeerHubThreadRoute,
+  keepsPeerThreadStatusDismissal,
   parsePeerThreadRoutePath,
   peerActivityRows,
   peerScopedThreadId,
   peerThreadRoutePath,
 } from "../lib/peers/peerSidebar";
+import { peerSeenAt } from "../lib/peers/peerThreadActions";
 import {
   workspaceActivityRows,
   workspaceThreadKey,
@@ -455,6 +457,7 @@ import {
   persistSidebarUiState,
   readSidebarUiState,
   subscribeSidebarUiState,
+  subscribeThreadStatusDismissals,
 } from "./Sidebar.uiState";
 import {
   getArm64IntelBuildWarningDescription,
@@ -2251,6 +2254,14 @@ export default function Sidebar() {
     },
     [],
   );
+  // Notifications cleared by another window or a paired computer clear here too.
+  useEffect(
+    () =>
+      subscribeThreadStatusDismissals((threadKey, statusKey) =>
+        dismissThreadStatus(ThreadId.makeUnsafe(threadKey), statusKey),
+      ),
+    [dismissThreadStatus],
+  );
   const clearDismissedThreadStatus = useCallback((threadId: ThreadId) => {
     setDismissedThreadStatusKeyByThreadId((current) => {
       if (!(threadId in current)) {
@@ -2373,7 +2384,17 @@ export default function Sidebar() {
         markThreadVisited(threadId, thread.snoozeReminderAt ?? undefined);
         return;
       }
+      if (!threadStatus.dismissalKey) {
+        return;
+      }
       dismissThreadStatus(threadId, threadStatus.dismissalKey);
+      // Clearing reads the thread and tells the other windows and paired computers which
+      // notification was cleared, so it does not stay on the ones not looking at it.
+      markThreadVisited(
+        threadId,
+        peerSeenAt(new Date().toISOString(), thread.latestTurn?.completedAt),
+        { dismissedStatusKey: threadStatus.dismissalKey },
+      );
     },
     [
       dismissThreadStatus,
@@ -6255,10 +6276,18 @@ export default function Sidebar() {
 
   useEffect(() => {
     const retainedThreadIds = new Set(sidebarThreads.map((thread) => thread.id));
+    const peerRetention = {
+      peerThreadById: peerActivity.threadById,
+      peerStateByEnvironmentId,
+    };
     const settle = window.setTimeout(() => {
       setDismissedThreadStatusKeyByThreadId((current) => {
-        const nextEntries = Object.entries(current).filter(([threadId]) =>
-          retainedThreadIds.has(ThreadId.makeUnsafe(threadId)),
+        // A paired computer's threads are not in this computer's list; their cleared
+        // notifications are kept while those threads exist there.
+        const nextEntries = Object.entries(current).filter(
+          ([threadId]) =>
+            retainedThreadIds.has(ThreadId.makeUnsafe(threadId)) ||
+            keepsPeerThreadStatusDismissal(threadId, peerRetention),
         );
         if (nextEntries.length === Object.keys(current).length) {
           return current;
@@ -6267,7 +6296,7 @@ export default function Sidebar() {
       });
     }, 0);
     return () => window.clearTimeout(settle);
-  }, [sidebarThreads]);
+  }, [peerActivity, peerStateByEnvironmentId, sidebarThreads]);
 
   useEffect(() => {
     persistSidebarUiState({

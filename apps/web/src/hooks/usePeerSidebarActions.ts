@@ -332,8 +332,10 @@ export function usePeerSidebarActions(input: {
             markPeerThreadSeen(target, thread.latestTurn?.completedAt ?? undefined);
           } else if (status?.label === "Reminder") {
             markPeerThreadSeen(target, thread.snoozeReminderAt ?? undefined);
-          } else {
-            dismissThreadStatus(threadId, status?.dismissalKey);
+          } else if (status?.dismissalKey) {
+            // Cleared here and on the computer that owns the thread, so both agree.
+            dismissThreadStatus(threadId, status.dismissalKey);
+            markPeerThreadSeen(target, undefined, { dismissedStatusKey: status.dismissalKey });
           }
           return;
         case "mark-unread":

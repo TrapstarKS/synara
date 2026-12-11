@@ -28,9 +28,27 @@ export const makeThreadSeenHub = () => {
   const latest = new Map<string, OrchestrationThreadSeenSignal>();
   const remember = (signal: OrchestrationThreadSeenSignal) => {
     const previous = latest.get(signal.threadId);
-    if (previous && Date.parse(previous.seenAt) >= Date.parse(signal.seenAt)) return;
+    // The newest read wins, and the newest cleared notification rides along even when its
+    // read is not newer: clearing a badge on a chat already read must still reach the rest.
+    const seenAt =
+      previous && Date.parse(previous.seenAt) >= Date.parse(signal.seenAt)
+        ? previous.seenAt
+        : signal.seenAt;
+    const dismissedStatusKey = signal.dismissedStatusKey ?? previous?.dismissedStatusKey;
+    if (
+      previous &&
+      previous.seenAt === seenAt &&
+      previous.dismissedStatusKey === dismissedStatusKey
+    ) {
+      return;
+    }
     latest.delete(signal.threadId); // Re-insert so the oldest read is evicted first.
-    latest.set(signal.threadId, signal);
+    latest.set(signal.threadId, {
+      kind: "thread-seen",
+      threadId: signal.threadId,
+      seenAt,
+      ...(dismissedStatusKey ? { dismissedStatusKey } : {}),
+    });
     if (latest.size > THREAD_SEEN_LATEST_LIMIT) {
       const oldest = latest.keys().next();
       if (!oldest.done) latest.delete(oldest.value);
@@ -43,6 +61,7 @@ export const makeThreadSeenHub = () => {
           kind: "thread-seen",
           threadId: input.threadId,
           seenAt: input.seenAt,
+          ...(input.dismissedStatusKey ? { dismissedStatusKey: input.dismissedStatusKey } : {}),
         };
         if (Number.isFinite(Date.parse(signal.seenAt))) remember(signal);
         return PubSub.publish<ThreadSeenMessage>(pubsub, { originClientId, signal });

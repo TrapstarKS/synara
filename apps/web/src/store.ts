@@ -381,7 +381,15 @@ interface AppStore extends AppState {
   clearThreadDetailSyncFailure: (threadId: ThreadId) => void;
   removeDeletedProjectFromClientState: (projectId: Project["id"]) => void;
   removeDeletedThreadFromClientState: (threadId: ThreadId) => void;
-  markThreadVisited: (threadId: ThreadId, visitedAt?: string) => void;
+  /**
+   * Marks a thread read and tells the other clients. `dismissedStatusKey` names a sidebar
+   * notification cleared with it; it is sent even when the read itself does not advance.
+   */
+  markThreadVisited: (
+    threadId: ThreadId,
+    visitedAt?: string,
+    options?: { readonly dismissedStatusKey?: string | undefined },
+  ) => void;
   markThreadUnread: (threadId: ThreadId) => void;
   toggleProject: (projectId: Project["id"]) => void;
   setProjectExpanded: (projectId: Project["id"], expanded: boolean) => void;
@@ -484,7 +492,7 @@ export const useStore = create<AppStore>((set) => ({
     set((state) => removeDeletedProjectFromClientState(state, projectId)),
   removeDeletedThreadFromClientState: (threadId) =>
     set((state) => removeDeletedThreadFromClientState(state, threadId)),
-  markThreadVisited: (threadId, visitedAt) => {
+  markThreadVisited: (threadId, visitedAt, options) => {
     const at = visitedAt ?? new Date().toISOString();
     let advanced = false;
     set((state) => {
@@ -492,7 +500,8 @@ export const useStore = create<AppStore>((set) => ({
       advanced = next !== state;
       return next;
     });
-    if (advanced) publishThreadSeen(threadId, at);
+    const dismissedStatusKey = options?.dismissedStatusKey;
+    if (advanced || dismissedStatusKey) publishThreadSeen(threadId, at, dismissedStatusKey);
   },
   markThreadUnread: (threadId) => set((state) => markThreadUnread(state, threadId)),
   toggleProject: (projectId) => set((state) => toggleProject(state, projectId)),

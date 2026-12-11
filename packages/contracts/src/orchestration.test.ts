@@ -3,6 +3,8 @@ import { it } from "@effect/vitest";
 import { Effect, Schema } from "effect";
 
 import {
+  OrchestrationMarkThreadSeenInput,
+  OrchestrationShellStreamItem,
   ClientOrchestrationCommand,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_RUNTIME_MODE,
@@ -1219,3 +1221,32 @@ it.effect("strips client-sent agent dispatchOrigin from thread.turn.start comman
     assert.strictEqual("dispatchOrigin" in command, false);
   }),
 );
+
+it("carries an optional cleared-notification key on a thread read and its signal", () => {
+  const read = { threadId: "thread-1", seenAt: "2026-12-11T10:00:00.000Z" };
+  assert.deepStrictEqual(Schema.decodeUnknownSync(OrchestrationMarkThreadSeenInput)(read), read);
+  assert.deepStrictEqual(
+    Schema.decodeUnknownSync(OrchestrationMarkThreadSeenInput)({
+      ...read,
+      dismissedStatusKey: "Error:turn-1:boom",
+    }),
+    { ...read, dismissedStatusKey: "Error:turn-1:boom" },
+  );
+  assert.deepStrictEqual(
+    Schema.decodeUnknownSync(OrchestrationShellStreamItem)({
+      kind: "thread-seen",
+      ...read,
+      dismissedStatusKey: "Error:turn-1:boom",
+    }),
+    { kind: "thread-seen", ...read, dismissedStatusKey: "Error:turn-1:boom" },
+  );
+  assert.throws(() =>
+    Schema.decodeUnknownSync(OrchestrationMarkThreadSeenInput)({ ...read, dismissedStatusKey: "" }),
+  );
+  assert.throws(() =>
+    Schema.decodeUnknownSync(OrchestrationMarkThreadSeenInput)({
+      ...read,
+      dismissedStatusKey: "x".repeat(1025),
+    }),
+  );
+});

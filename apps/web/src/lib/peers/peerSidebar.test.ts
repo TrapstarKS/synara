@@ -8,6 +8,7 @@ import type { PeerEnvironment } from "./environmentRegistry";
 import { PEER_CONNECTION_STATES } from "./peerConnectionState";
 import {
   isPeerHubThreadRoute,
+  keepsPeerThreadStatusDismissal,
   parsePeerThreadRoutePath,
   peerActivityRows,
   peerConnectionStateTone,
@@ -401,5 +402,29 @@ describe("peerConnectionStateTone", () => {
     expect(peerConnectionStateTone("reconnecting")?.pulse).toBe(true);
     expect(peerConnectionStateTone("offline")?.pulse).toBe(false);
     expect(peerConnectionStateTone("unauthorized")?.colorClass).toContain("text-red-600");
+  });
+});
+
+describe("keepsPeerThreadStatusDismissal", () => {
+  const present = peerScopedThreadId(PEER_A, "thread-present");
+  const gone = peerScopedThreadId(PEER_A, "thread-gone");
+  const notLoaded = peerScopedThreadId(PEER_B, "thread-offline");
+  const input = {
+    peerThreadById: new Map([[present, null]]),
+    peerStateByEnvironmentId: { [PEER_A]: EMPTY_ENVIRONMENT_STATE },
+  };
+
+  it("keeps a cleared notification while the paired computer's thread exists", () => {
+    expect(keepsPeerThreadStatusDismissal(present, input)).toBe(true);
+    expect(keepsPeerThreadStatusDismissal(gone, input)).toBe(false);
+  });
+
+  it("keeps it while that computer's threads have not loaded", () => {
+    expect(keepsPeerThreadStatusDismissal(notLoaded, input)).toBe(true);
+  });
+
+  it("leaves this computer's own and malformed ids to the local list", () => {
+    expect(keepsPeerThreadStatusDismissal("thread-local", input)).toBe(false);
+    expect(keepsPeerThreadStatusDismissal("peer:[not json", input)).toBe(false);
   });
 });

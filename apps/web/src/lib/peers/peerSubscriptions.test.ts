@@ -27,7 +27,9 @@ import { createPeerEnvironmentApi, type EnvironmentTransport } from "./environme
 import { registerLocalEnvironment, resetEnvironmentRegistry } from "./environmentRegistry";
 import { appPeerSubscriptionStore } from "./PeerEnvironmentSubscriptions";
 import type { WsTransportState } from "../../wsTransportEvents";
+import { peerScopedThreadId } from "./peerSidebar";
 import { PeerSubscriptionManager } from "./peerSubscriptions";
+import { subscribeThreadStatusDismissals } from "../../components/Sidebar.uiState";
 
 const LOCAL = EnvironmentId.makeUnsafe("env-local");
 const PEER_A = EnvironmentId.makeUnsafe("env-peer-a");
@@ -197,6 +199,39 @@ describe("PeerSubscriptionManager", () => {
     expect(
       createThreadRefSelector({ environmentId: LOCAL, threadId: THREAD })(state)?.lastVisitedAt,
     ).not.toBe(seenAt);
+  });
+
+  it("clears on this computer a notification cleared on the peer, under the peer's scoped id", () => {
+    manager.syncOnlinePeers([PEER_A]);
+    latest(PEER_A).push(ORCHESTRATION_WS_CHANNELS.shellEvent, {
+      kind: "snapshot",
+      snapshot: makeShellSnapshot(makeReadModelThread({ id: THREAD, title: "On A" })),
+    } satisfies OrchestrationShellStreamItem);
+    const dismissed: Array<[string, string]> = [];
+    const unsubscribe = subscribeThreadStatusDismissals((threadKey, statusKey) => {
+      dismissed.push([threadKey, statusKey]);
+    });
+    try {
+      latest(PEER_A).push(ORCHESTRATION_WS_CHANNELS.shellEvent, {
+        kind: "thread-seen",
+        threadId: THREAD,
+        seenAt: "2026-12-10T12:00:00.000Z",
+        dismissedStatusKey: "Error:turn-1:boom",
+      } satisfies OrchestrationShellStreamItem);
+      // A plain read clears nothing else.
+      latest(PEER_A).push(ORCHESTRATION_WS_CHANNELS.shellEvent, {
+        kind: "thread-seen",
+        threadId: THREAD,
+        seenAt: "2026-12-10T12:01:00.000Z",
+      } satisfies OrchestrationShellStreamItem);
+    } finally {
+      unsubscribe();
+    }
+    expect(dismissed).toEqual([[peerScopedThreadId(PEER_A, THREAD), "Error:turn-1:boom"]]);
+    expect(
+      createThreadRefSelector({ environmentId: PEER_A, threadId: THREAD })(useStore.getState())
+        ?.lastVisitedAt,
+    ).toBe("2026-12-10T12:01:00.000Z");
   });
 
   it("opens one shell stream per online peer and routes it to that peer's partition", () => {

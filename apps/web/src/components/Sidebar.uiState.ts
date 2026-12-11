@@ -283,3 +283,39 @@ export function persistSidebarUiState(input: SidebarUiState): void {
   }
   for (const listener of sameTabWriteListeners) listener();
 }
+
+type ThreadStatusDismissalListener = (threadKey: string, statusKey: string) => void;
+const threadStatusDismissalListeners = new Set<ThreadStatusDismissalListener>();
+
+/**
+ * Hears notifications cleared by another client: another window of this computer, or a
+ * paired computer clearing one on a thread this computer owns or shows.
+ */
+export function subscribeThreadStatusDismissals(
+  listener: ThreadStatusDismissalListener,
+): () => void {
+  threadStatusDismissalListeners.add(listener);
+  return () => {
+    threadStatusDismissalListeners.delete(listener);
+  };
+}
+
+/**
+ * Applies a notification another client cleared. `threadKey` is the sidebar's id for the
+ * thread (scoped for a paired computer's thread). Saved here too, so a sidebar that mounts
+ * later starts with it; a mounted sidebar adopts it through its listener.
+ */
+export function applyRemoteThreadStatusDismissal(threadKey: string, statusKey: string): void {
+  if (threadKey.length === 0 || statusKey.length === 0) return;
+  const current = readSidebarUiState();
+  if (current.dismissedThreadStatusKeyByThreadId[threadKey] !== statusKey) {
+    persistSidebarUiState({
+      ...current,
+      dismissedThreadStatusKeyByThreadId: {
+        ...current.dismissedThreadStatusKeyByThreadId,
+        [threadKey]: statusKey,
+      },
+    });
+  }
+  for (const listener of threadStatusDismissalListeners) listener(threadKey, statusKey);
+}

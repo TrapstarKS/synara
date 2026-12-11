@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
+  applyRemoteThreadStatusDismissal,
   normalizeSidebarProjectThreadListCwd,
   persistSidebarUiState,
   readSidebarUiState,
   readSidebarUiStateSnapshot,
   subscribeSidebarUiState,
   subscribeSidebarUiStateWrites,
+  subscribeThreadStatusDismissals,
 } from "./Sidebar.uiState";
 import type { ActivityScopeSelection } from "./SidebarActivityView.logic";
 
@@ -283,5 +285,30 @@ describe("Sidebar.uiState", () => {
       activityScope: null,
       activityGroupMode: "time",
     });
+  });
+  it("applies a notification cleared on another client to the saved state and the open sidebar", () => {
+    persistSidebarUiState({
+      ...readSidebarUiState(),
+      activityViewEnabled: true,
+      dismissedThreadStatusKeyByThreadId: { "thread-1": "Pending Approval:turn-1" },
+    });
+    const received: Array<[string, string]> = [];
+    const unsubscribe = subscribeThreadStatusDismissals((threadKey, statusKey) => {
+      received.push([threadKey, statusKey]);
+    });
+
+    applyRemoteThreadStatusDismissal("thread-2", "Error:turn-7:boom");
+    unsubscribe();
+    applyRemoteThreadStatusDismissal("thread-3", "Error:turn-8:boom");
+
+    expect(received).toEqual([["thread-2", "Error:turn-7:boom"]]);
+    const saved = readSidebarUiState();
+    // A sidebar that mounts later starts with the cleared notifications, the rest kept.
+    expect(saved.dismissedThreadStatusKeyByThreadId).toEqual({
+      "thread-1": "Pending Approval:turn-1",
+      "thread-2": "Error:turn-7:boom",
+      "thread-3": "Error:turn-8:boom",
+    });
+    expect(saved.activityViewEnabled).toBe(true);
   });
 });

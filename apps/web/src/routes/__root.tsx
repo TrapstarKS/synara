@@ -83,7 +83,10 @@ const WhatsNewPopoutCard = lazy(() =>
   })),
 );
 import { useWhatsNew } from "../whatsNew/useWhatsNew";
-import { readSidebarUiState } from "../components/Sidebar.uiState";
+import {
+  applyRemoteThreadStatusDismissal,
+  readSidebarUiState,
+} from "../components/Sidebar.uiState";
 import { shouldRenderTerminalWorkspace } from "../components/ChatView.logic";
 import { terminalEventDispatcher } from "../components/terminal/terminalEventDispatcher";
 import { Button, dialogActionButtonClassName } from "../components/ui/button";
@@ -2826,9 +2829,11 @@ function EventRouter() {
     reconcileThreadSubscriptionsRef.current = (threadIds) =>
       enqueueThreadSubscriptionReconcile(threadIds);
 
-    setThreadSeenPublisher((threadId, seenAt) => {
+    setThreadSeenPublisher((threadId, seenAt, dismissedStatusKey) => {
       // Best effort: an older server without the method just leaves other clients unread.
-      void api.orchestration.markThreadSeen({ threadId, seenAt }).catch(() => undefined);
+      void api.orchestration
+        .markThreadSeen({ threadId, seenAt, ...(dismissedStatusKey ? { dismissedStatusKey } : {}) })
+        .catch(() => undefined);
     });
 
     // Kick off the target thread's detail subscription as soon as navigation begins,
@@ -2869,6 +2874,10 @@ function EventRouter() {
         // Another client read this thread. Applied to the store directly (not through the
         // store action) so it is not published back out.
         useStore.setState((state) => markThreadVisited(state, item.threadId, item.seenAt));
+        // A notification cleared there (an error or attention badge) clears here too.
+        if (item.dismissedStatusKey) {
+          applyRemoteThreadStatusDismissal(item.threadId, item.dismissedStatusKey);
+        }
         window.desktopBridge?.notifications.dismissThread?.(item.threadId);
         return;
       }

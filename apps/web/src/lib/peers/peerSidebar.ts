@@ -48,6 +48,37 @@ function peerScopedProjectId(environmentId: EnvironmentId, projectId: string): P
   return ProjectId.makeUnsafe(scopedKey(environmentId, projectId));
 }
 
+/** The computer a scoped peer thread id belongs to; null for any other id. */
+function peerScopedThreadEnvironmentId(id: string): string | null {
+  if (!id.startsWith("peer:[")) return null;
+  try {
+    const parsed: unknown = JSON.parse(id.slice("peer:".length));
+    return Array.isArray(parsed) && parsed.length === 2 && typeof parsed[0] === "string"
+      ? parsed[0]
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether the sidebar keeps a cleared notification for `threadKey`. A paired computer's thread
+ * is kept while it exists there, and while that computer's threads have not loaded (offline or
+ * still restoring), so its cleared badges do not come back when it reconnects.
+ */
+export function keepsPeerThreadStatusDismissal(
+  threadKey: string,
+  input: {
+    readonly peerThreadById: ReadonlyMap<ThreadId, unknown>;
+    readonly peerStateByEnvironmentId: AppState["peerStateByEnvironmentId"];
+  },
+): boolean {
+  const environmentId = peerScopedThreadEnvironmentId(threadKey);
+  if (environmentId === null) return false;
+  if (input.peerThreadById.has(ThreadId.makeUnsafe(threadKey))) return true;
+  return input.peerStateByEnvironmentId?.[environmentId as EnvironmentId] === undefined;
+}
+
 /** The chat route of a peer thread (`/computers/$environmentId/$threadId`). */
 export function peerThreadRoutePath(environmentId: EnvironmentId, threadId: ThreadId): string {
   return `/computers/${encodeURIComponent(environmentId)}/${encodeURIComponent(threadId)}`;

@@ -88,10 +88,14 @@ export function peerSeenAt(seenAt: string, completedAt: string | null | undefine
 
 /**
  * Marks a peer thread read here and on the computer that owns it, so its own sidebar and the
- * badge there clear too. The local copy moves first; the peer call is best effort, since the
+ * badge there clear too. `dismissedStatusKey` names a notification cleared with the read. The local copy moves first; the peer call is best effort, since the
  * peer's shell stream restores the true value if it never arrives.
  */
-export function markPeerThreadSeen(target: PeerThreadTarget, seenAt?: string): void {
+export function markPeerThreadSeen(
+  target: PeerThreadTarget,
+  seenAt?: string,
+  options?: { readonly dismissedStatusKey?: string | undefined },
+): void {
   const completedAt = getThreadFromState(
     selectEnvironmentState(useStore.getState(), target.environmentId) as AppState,
     target.threadId,
@@ -104,7 +108,12 @@ export function markPeerThreadSeen(target: PeerThreadTarget, seenAt?: string): v
       at,
     );
   void getSharedPeerEnvironmentApi(target.environmentId)
-    .request(ORCHESTRATION_WS_METHODS.markThreadSeen, { threadId: target.threadId, seenAt: at })
+    .request(ORCHESTRATION_WS_METHODS.markThreadSeen, {
+      threadId: target.threadId,
+      seenAt: at,
+      // A cleared notification (an error or attention badge) is cleared on that computer too.
+      ...(options?.dismissedStatusKey ? { dismissedStatusKey: options.dismissedStatusKey } : {}),
+    })
     .catch(() => undefined);
 }
 

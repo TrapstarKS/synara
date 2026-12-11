@@ -12,6 +12,7 @@ import {
 } from "@synara/contracts";
 import { useEffect } from "react";
 import { create } from "zustand";
+import { applyRemoteThreadStatusDismissal } from "../../components/Sidebar.uiState";
 import { resolvePeerEnvironmentId, selectEnvironmentState, useStore } from "../../store";
 import {
   LOCAL_ENVIRONMENT_API,
@@ -26,6 +27,7 @@ import {
 } from "./environmentRegistry";
 import { PeerConnectionTracker, type PeerConnectionState } from "./peerConnectionState";
 import { PeerFirstContact, openDefaultPeerProbe } from "./peerFirstContact";
+import { peerScopedThreadId } from "./peerSidebar";
 import { PeerSubscriptionManager, type PeerSubscriptionStore } from "./peerSubscriptions";
 import { isPeerThreadPaused, selectPeerThreadSession } from "./peerThreadPause";
 
@@ -45,8 +47,14 @@ export const appPeerSubscriptionStore: PeerSubscriptionStore = {
     useStore.getState().markEnvironmentThreadDetailSyncFailed({ environmentId, threadId }),
   clearThreadDetailFailure: (environmentId, threadId) =>
     useStore.getState().clearEnvironmentThreadDetailSyncFailure({ environmentId, threadId }),
-  markThreadSeen: (environmentId, threadId, seenAt) => {
+  markThreadSeen: (environmentId, threadId, seenAt, dismissedStatusKey) => {
     useStore.getState().markEnvironmentThreadVisited({ environmentId, threadId }, seenAt);
+    if (dismissedStatusKey) {
+      applyRemoteThreadStatusDismissal(
+        peerScopedThreadId(environmentId, threadId),
+        dismissedStatusKey,
+      );
+    }
   },
 };
 

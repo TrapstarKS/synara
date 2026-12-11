@@ -164,7 +164,11 @@ export function persistThreadVisitedState(
   }
 }
 
-type ThreadSeenPublisher = (threadId: ThreadId, seenAt: string) => void;
+type ThreadSeenPublisher = (
+  threadId: ThreadId,
+  seenAt: string,
+  dismissedStatusKey?: string | undefined,
+) => void;
 let threadSeenPublisher: ThreadSeenPublisher | null = null;
 
 /**
@@ -176,6 +180,12 @@ export function setThreadSeenPublisher(publisher: ThreadSeenPublisher | null): v
   threadSeenPublisher = publisher;
 }
 
-export function publishThreadSeen(threadId: ThreadId, seenAt: string): void {
-  threadSeenPublisher?.(threadId, seenAt);
+/** `dismissedStatusKey` names a notification this client cleared, so the others clear it too. */
+export function publishThreadSeen(
+  threadId: ThreadId,
+  seenAt: string,
+  dismissedStatusKey?: string | undefined,
+): void {
+  if (dismissedStatusKey) threadSeenPublisher?.(threadId, seenAt, dismissedStatusKey);
+  else threadSeenPublisher?.(threadId, seenAt);
 }

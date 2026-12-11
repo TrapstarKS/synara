@@ -48,8 +48,16 @@ export interface PeerSubscriptionStore {
   markThreadDetailFailed(environmentId: EnvironmentId, threadId: ThreadId): void;
   /** A retry is under way; the chat goes back to its loading state. */
   clearThreadDetailFailure(environmentId: EnvironmentId, threadId: ThreadId): void;
-  /** Another client of that computer read the thread: it reads as read here too. */
-  markThreadSeen(environmentId: EnvironmentId, threadId: ThreadId, seenAt: string): void;
+  /**
+   * Another client of that computer read the thread: it reads as read here too. A
+   * `dismissedStatusKey` is a notification cleared there, cleared here as well.
+   */
+  markThreadSeen(
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+    seenAt: string,
+    dismissedStatusKey?: string,
+  ): void;
 }
 
 export interface PeerSubscriptionManagerOptions {
@@ -391,7 +399,12 @@ export class PeerSubscriptionManager {
     if (!peer) return;
     // A read on that computer (or on another window of it) clears the unread mark here too.
     if (item.kind === "thread-seen") {
-      this.options.store.markThreadSeen(environmentId, item.threadId, item.seenAt);
+      this.options.store.markThreadSeen(
+        environmentId,
+        item.threadId,
+        item.seenAt,
+        item.dismissedStatusKey,
+      );
       return;
     }
     if (item.kind === "snapshot") {

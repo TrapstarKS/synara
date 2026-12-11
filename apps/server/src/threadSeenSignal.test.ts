@@ -48,3 +48,63 @@ it.effect("replays the newest read per thread to a client that was away", () =>
     ]);
   }),
 );
+
+it.effect("carries a cleared notification to the other clients and replays the newest one", () =>
+  Effect.gen(function* () {
+    const hub = makeThreadSeenHub();
+    const other = yield* hub.subscribe(2).pipe(Stream.take(1), Stream.runCollect, Effect.forkChild);
+    yield* Effect.yieldNow;
+    yield* Effect.yieldNow;
+
+    yield* hub.publish(1, seen("thread-a", "2026-12-09T10:05:00.000Z"));
+    // A paired computer clears the error badge with a read that is not newer.
+    yield* hub.publish(3, {
+      ...seen("thread-a", "2026-12-09T10:00:00.000Z"),
+      dismissedStatusKey: "Error:turn-1:boom",
+    });
+
+    assert.deepStrictEqual(yield* Fiber.join(other), [
+      { kind: "thread-seen", ...seen("thread-a", "2026-12-09T10:05:00.000Z") },
+    ]);
+    // The newest read stays, and the cleared notification is kept for clients that were away.
+    assert.deepStrictEqual(hub.replay(), [
+      {
+        kind: "thread-seen",
+        ...seen("thread-a", "2026-12-09T10:05:00.000Z"),
+        dismissedStatusKey: "Error:turn-1:boom",
+      },
+    ]);
+
+    // A later plain read keeps the last cleared notification.
+    yield* hub.publish(1, seen("thread-a", "2026-12-09T10:10:00.000Z"));
+    assert.deepStrictEqual(hub.replay(), [
+      {
+        kind: "thread-seen",
+        ...seen("thread-a", "2026-12-09T10:10:00.000Z"),
+        dismissedStatusKey: "Error:turn-1:boom",
+      },
+    ]);
+  }),
+);
+
+it.effect("delivers the cleared notification key live to the other clients", () =>
+  Effect.gen(function* () {
+    const hub = makeThreadSeenHub();
+    const other = yield* hub.subscribe(2).pipe(Stream.take(1), Stream.runCollect, Effect.forkChild);
+    yield* Effect.yieldNow;
+    yield* Effect.yieldNow;
+
+    yield* hub.publish(1, {
+      ...seen("thread-a", "2026-12-09T10:00:00.000Z"),
+      dismissedStatusKey: "Error:turn-1:boom",
+    });
+
+    assert.deepStrictEqual(yield* Fiber.join(other), [
+      {
+        kind: "thread-seen",
+        ...seen("thread-a", "2026-12-09T10:00:00.000Z"),
+        dismissedStatusKey: "Error:turn-1:boom",
+      },
+    ]);
+  }),
+);

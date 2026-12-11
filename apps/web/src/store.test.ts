@@ -1031,6 +1031,26 @@ describe("cross-client thread seen signal", () => {
       useStore.setState(useStore.getInitialState(), true);
     }
   });
+
+  it("publishes a cleared notification even when the read does not advance", () => {
+    const publish = vi.fn();
+    setThreadSeenPublisher(publish);
+    useStore.setState(makeState(makeThread({ lastVisitedAt: "2026-12-09T10:00:00.000Z" })));
+    try {
+      const threadId = ThreadId.makeUnsafe("thread-1");
+      useStore.getState().markThreadVisited(threadId, "2026-12-09T09:30:00.000Z", {
+        dismissedStatusKey: "Error:turn-1:boom",
+      });
+      expect(publish).toHaveBeenCalledExactlyOnceWith(
+        threadId,
+        "2026-12-09T09:30:00.000Z",
+        "Error:turn-1:boom",
+      );
+    } finally {
+      setThreadSeenPublisher(null);
+      useStore.setState(useStore.getInitialState(), true);
+    }
+  });
 });
 
 describe("store partitions by ThreadRef", () => {

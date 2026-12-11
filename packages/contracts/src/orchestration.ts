@@ -1529,10 +1529,19 @@ export type OrchestrationShellStreamEvent = typeof OrchestrationShellStreamEvent
 // Transient "a client read this thread" signal (#294). Never persisted and never
 // sequenced: it is only delivered live to shell subscribers that opted in with
 // `includeThreadSeen`, so older clients never see the new item kind.
+// A cleared sidebar notification (an error or attention badge) names the status it
+// dismissed, so every client of the owning computer, and a paired computer showing its
+// threads, hides the same badge. Older peers ignore the field and still apply the read.
+export const ThreadStatusDismissalKey = Schema.String.check(
+  Schema.isNonEmpty(),
+  Schema.isMaxLength(1024),
+);
+
 export const OrchestrationThreadSeenSignal = Schema.Struct({
   kind: Schema.Literal("thread-seen"),
   threadId: ThreadId,
   seenAt: IsoDateTime,
+  dismissedStatusKey: Schema.optional(ThreadStatusDismissalKey),
 });
 export type OrchestrationThreadSeenSignal = typeof OrchestrationThreadSeenSignal.Type;
 
@@ -3596,6 +3605,7 @@ export const OrchestrationUnsubscribeShellInput = Schema.Struct({});
 export const OrchestrationMarkThreadSeenInput = Schema.Struct({
   threadId: ThreadId,
   seenAt: IsoDateTime,
+  dismissedStatusKey: Schema.optional(ThreadStatusDismissalKey),
 });
 export type OrchestrationMarkThreadSeenInput = typeof OrchestrationMarkThreadSeenInput.Type;
 export type OrchestrationUnsubscribeShellInput = typeof OrchestrationUnsubscribeShellInput.Type;
