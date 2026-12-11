@@ -1188,5 +1188,7 @@
   "waitResult_partial_one": "{{finished}} de {{count}} hilo delegado terminó",
   "waitResult_partial_other": "{{finished}} de {{count}} hilos delegados terminaron",
   "waitResult_update": "Novedades de los hilos delegados",
-  "waitResult_sentToAgent": "Enviado al agente"
+  "waitResult_sentToAgent": "Enviado al agente",
+  "hubDelegation_label": "Delegación del Hub",
+  "hubDelegation_brief": "Instrucciones del coordinador"
 }

@@ -206,6 +206,10 @@ function unwrapBriefData(framed: string): string {
 const HUB_PROMPT_HEAD = "Synara Hub delegation.";
 const HUB_BRIEF_OPEN = "\n\nCoordinator brief:\n\n";
 const HUB_BRIEF_CLOSE = "\n\nOriginal human messages";
+// The server's HUB_WORKER_RETURN_CONTRACT, which newer prompts put between the brief and the
+// source messages; it is protocol, not part of the brief.
+const HUB_RETURN_CONTRACT =
+  /(?:^|\n\n)Return at most [\d,.\s]+ characters\. The first 400 must give the result[^\n]*$/u;
 
 /**
  * The coordinator's brief inside a Hub delegation's prompt (the server's renderHubWorkPrompt: the
@@ -219,7 +223,10 @@ export function hubWorkBriefFromPrompt(text: string): string | null {
   const start = open + HUB_BRIEF_OPEN.length;
   // The JSON after the brief has no raw newlines, so the last marker closes the brief.
   const close = text.lastIndexOf(HUB_BRIEF_CLOSE);
-  const brief = (close > start ? text.slice(start, close) : "").trim();
+  const brief = (close > start ? text.slice(start, close) : "")
+    .trim()
+    .replace(HUB_RETURN_CONTRACT, "")
+    .trim();
   return brief.length > 0 ? brief : null;
 }
 

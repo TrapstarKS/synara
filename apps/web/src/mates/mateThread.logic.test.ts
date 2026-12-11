@@ -685,6 +685,16 @@ describe("hubWorkBriefFromPrompt", () => {
     expect(hubWorkBriefFromPrompt(withoutItem)).toContain("QA-SOMMA");
   });
 
+  it("leaves out the return contract the server puts after the brief", () => {
+    const withContract = HUB_PROMPT.replace(
+      "Keep it short.\n\n",
+      "Keep it short.\n\nReturn at most 12,000 characters. The first 400 must give the result, the checks not run and the blockers. Then: changed files as path:line, and checks with results.\n\n",
+    );
+    expect(hubWorkBriefFromPrompt(withContract)).toBe(
+      "Reply “QA-SOMMA: add” and quote the markdown link [math.ts](math.ts).\n\nKeep it short.",
+    );
+  });
+
   it("is null for any other message", () => {
     expect(hubWorkBriefFromPrompt("Please fix the build")).toBeNull();
     expect(hubWorkBriefFromPrompt(PROMPT)).toBeNull();

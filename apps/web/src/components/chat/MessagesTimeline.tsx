@@ -97,6 +97,8 @@ import { SynaraThreadCreationCard } from "./SynaraThreadCreationCard";
 import { CanvasTurnCard } from "../canvas/CanvasTurnCard";
 import { WorkerMonitorNoticePill } from "./WorkerMonitorNoticePill";
 import { WaitResultMessageRow } from "./WaitResultMessageRow";
+import { HubDelegationMessageRow } from "./HubDelegationMessageRow";
+import { hubDelegationBrief } from "./hubDelegationMessage.logic";
 import {
   MatesHubBriefRow,
   MatesMessageFromRow,
@@ -2222,6 +2224,28 @@ export const MessagesTimeline = memo(function MessagesTimeline({
                 sentAt={row.message.createdAt}
                 threadId={threadId ? ThreadId.makeUnsafe(threadId) : null}
               />
+            );
+          }
+          // A Hub worker's delegation turn is mostly protocol: one muted row with the brief's
+          // first line; the agent received the full text, which the row still opens to. A turn
+          // carrying the source messages' attachments keeps the bubble that shows them.
+          const hubDelegation =
+            (row.message.attachments ?? []).length === 0 ? hubDelegationBrief(row.message) : null;
+          if (hubDelegation !== null) {
+            return (
+              <div className="flex w-full flex-col gap-3">
+                {showCrossTaskOrigin ? (
+                  <CrossTaskOriginLabel
+                    origin={crossTaskOrigin}
+                    {...(onOpenThread ? { onOpenSourceThread: onOpenThread } : {})}
+                  />
+                ) : null}
+                <HubDelegationMessageRow
+                  messageId={row.message.id}
+                  brief={hubDelegation}
+                  text={row.message.text}
+                />
+              </div>
             );
           }
           // A subagent's brief (and later messages from its parent) came from the

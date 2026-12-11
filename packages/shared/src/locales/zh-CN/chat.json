@@ -1188,5 +1188,7 @@
   "waitResult_partial_one": "{{count}} 个委派线程中已有 {{finished}} 个完成",
   "waitResult_partial_other": "{{count}} 个委派线程中已有 {{finished}} 个完成",
   "waitResult_update": "委派线程的更新",
-  "waitResult_sentToAgent": "已发送给智能体"
+  "waitResult_sentToAgent": "已发送给智能体",
+  "hubDelegation_label": "中心委派",
+  "hubDelegation_brief": "协调者简报"
 }

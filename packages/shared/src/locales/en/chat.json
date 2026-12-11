@@ -1301,5 +1301,7 @@
   "waitResult_partial_one": "{{finished}} of {{count}} delegated thread finished",
   "waitResult_partial_other": "{{finished}} of {{count}} delegated threads finished",
   "waitResult_update": "Update about delegated threads",
-  "waitResult_sentToAgent": "Sent to the agent"
+  "waitResult_sentToAgent": "Sent to the agent",
+  "hubDelegation_label": "Hub delegation",
+  "hubDelegation_brief": "Coordinator brief"
 }
