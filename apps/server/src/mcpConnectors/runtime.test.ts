@@ -1301,3 +1301,210 @@ describe("McpConnectorRuntime persistence", () => {
     ).toHaveLength(3);
   });
 });
+
+// Fixtures for the MRTR tests below (Google Docs' stateless confirmation shape).
+const owner = "sagw_session_owner";
+const initialize = (capabilities: Record<string, unknown>) => ({
+  jsonrpc: "2.0",
+  id: 0,
+  method: "initialize",
+  params: {
+    protocolVersion: "2025-11-25",
+    capabilities,
+    clientInfo: { name: "c", version: "1" },
+  },
+});
+const toolCall = {
+  jsonrpc: "2.0",
+  id: 5,
+  method: "tools/call",
+  params: { name: "read_doc", arguments: { documentId: "doc-1" } },
+};
+const needsElicitation = {
+  status: 400,
+  sessionId: null,
+  body: {
+    kind: "json" as const,
+    value: {
+      jsonrpc: "2.0",
+      id: 5,
+      error: {
+        code: -32021,
+        data: { requiredCapabilities: { elicitation: { form: {} } } },
+        message: "This action requires user confirmation.",
+      },
+    },
+  },
+};
+// Shape Google's Docs MCP server returns in stateless mode (2026-07-28).
+const inputRequired = (id: unknown) =>
+  ok({
+    jsonrpc: "2.0",
+    id,
+    result: {
+      _meta: { title: "Use this data?", isConfirmation: true },
+      content: [],
+      inputRequests: {
+        approval_choice: {
+          method: "elicitation/create",
+          params: {
+            mode: "form",
+            message: 'This agent wants to read "AVS Update 2". Allow?',
+            requestedSchema: {
+              type: "object",
+              properties: {
+                approval_choice: {
+                  type: "string",
+                  enum: ["ALLOW_ONCE", "DENY_ONCE"],
+                  enumNames: ["Allow once", "Don't allow"],
+                },
+              },
+              required: ["approval_choice"],
+            },
+          },
+        },
+      },
+      requestState: "opaque-state",
+      resultType: "input_required",
+    },
+  });
+
+describe("McpConnectorRuntime connector input (MRTR)", () => {
+  // Tests below install persistent implementations; clearAllMocks keeps them.
+  beforeEach(() => {
+    mocks.forward.mockReset();
+  });
+  async function connected(capabilities: Record<string, unknown>) {
+    const harness = makeRuntime();
+    const connector = await connectSupabase(harness);
+    mocks.forward.mockResolvedValueOnce(ok({ jsonrpc: "2.0", id: 0, result: {} }));
+    await harness.runtime.forward(connector.connectorId, {
+      method: "POST",
+      ownerToken: owner,
+      body: initialize(capabilities),
+    });
+    mocks.forward.mockClear();
+    return { harness, connector };
+  }
+
+  it("asks the session, then retries statelessly with the answer and request state", async () => {
+    const { harness, connector } = await connected({ elicitation: { form: {}, url: {} } });
+    mocks.forward
+      .mockResolvedValueOnce(needsElicitation)
+      .mockImplementationOnce(async (request) => inputRequired(request.body.id))
+      .mockImplementationOnce(async (request) =>
+        ok({
+          jsonrpc: "2.0",
+          id: request.body.id,
+          result: { content: [{ type: "text", text: "doc body" }], resultType: "complete" },
+        }),
+      );
+    const elicit = vi.fn(async () => ({
+      action: "accept" as const,
+      content: { approval_choice: "ALLOW_ONCE" },
+    }));
+
+    const result = await harness.runtime.forward(connector.connectorId, {
+      method: "POST",
+      ownerToken: owner,
+      body: toolCall,
+      sessionId: "client-session",
+      elicit,
+    });
+
+    expect(result).toEqual(
+      ok({ jsonrpc: "2.0", id: 5, result: { content: [{ type: "text", text: "doc body" }] } }),
+    );
+    expect(elicit).toHaveBeenCalledWith({
+      mode: "form",
+      message: 'This agent wants to read "AVS Update 2". Allow?',
+      requestedSchema: expect.any(Object),
+      _meta: {
+        "anthropic/permissionDisplay": { displayName: "Supabase", title: "Use this data?" },
+      },
+    });
+    const [, firstRound, retry] = mocks.forward.mock.calls.map(([request]) => request);
+    expect(firstRound).toMatchObject({
+      protocolVersion: "2026-07-28",
+      sessionId: undefined,
+      headers: { "mcp-method": "tools/call", "mcp-name": "read_doc" },
+      body: {
+        method: "tools/call",
+        params: {
+          name: "read_doc",
+          arguments: { documentId: "doc-1" },
+          _meta: {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": { elicitation: { form: {} } },
+          },
+        },
+      },
+    });
+    expect(firstRound.body.params).not.toHaveProperty("inputResponses");
+    expect(retry.body.id).not.toBe(firstRound.body.id);
+    expect(retry.body.params).toMatchObject({
+      inputResponses: {
+        approval_choice: { action: "accept", content: { approval_choice: "ALLOW_ONCE" } },
+      },
+      requestState: "opaque-state",
+    });
+  });
+
+  it("leaves the server's error alone when the session never declared elicitation", async () => {
+    const { harness, connector } = await connected({});
+    mocks.forward.mockResolvedValueOnce(needsElicitation);
+    const elicit = vi.fn();
+
+    const result = await harness.runtime.forward(connector.connectorId, {
+      method: "POST",
+      ownerToken: owner,
+      body: toolCall,
+      elicit,
+    });
+
+    expect(result).toEqual(needsElicitation);
+    expect(elicit).not.toHaveBeenCalled();
+    expect(mocks.forward).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the first answer when the server refuses stateless mode", async () => {
+    const { harness, connector } = await connected({ elicitation: {} });
+    mocks.forward.mockResolvedValueOnce(needsElicitation).mockResolvedValueOnce(
+      ok({
+        jsonrpc: "2.0",
+        id: 9,
+        error: { code: -32600, message: "Unsupported protocol version" },
+      }),
+    );
+
+    const result = await harness.runtime.forward(connector.connectorId, {
+      method: "POST",
+      ownerToken: owner,
+      body: toolCall,
+      elicit: vi.fn(),
+    });
+
+    expect(result).toEqual(needsElicitation);
+  });
+
+  it("stops a server that keeps asking", async () => {
+    const { harness, connector } = await connected({ elicitation: { form: {} } });
+    mocks.forward
+      .mockResolvedValueOnce(needsElicitation)
+      .mockImplementation(async (request) => inputRequired(request.body.id));
+    const elicit = vi.fn(async () => ({ action: "decline" as const }));
+
+    const result = await harness.runtime.forward(connector.connectorId, {
+      method: "POST",
+      ownerToken: owner,
+      body: toolCall,
+      elicit,
+    });
+
+    expect(result.body).toMatchObject({
+      kind: "json",
+      value: { id: 5, error: { message: "Supabase kept asking for more input." } },
+    });
+    expect(elicit).toHaveBeenCalledTimes(4);
+  });
+});

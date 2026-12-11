@@ -63,6 +63,17 @@ import {
   tokenExpiryMs,
 } from "./oauth.ts";
 import {
+  formElicitationParams,
+  inputRequiredOf,
+  MCP_MAX_INPUT_ROUNDS,
+  MCP_STATELESS_PROTOCOL_VERSION,
+  type McpElicit,
+  type McpElicitResult,
+  nativeToolCallParams,
+  needsConnectorInput,
+  withoutResultType,
+} from "./elicitation.ts";
+import {
   forwardMcpConnectorRequest,
   jsonRpcErrorResult,
   jsonRpcRequestIds,
@@ -337,6 +348,40 @@ export interface McpConnectorForwardRequest {
   readonly sessionId?: string | undefined;
   readonly protocolVersion?: string | undefined;
   readonly signal?: AbortSignal | undefined;
+  /**
+   * Asks the provider session for input (MCP `elicitation/create`). Offered by
+   * the HTTP route; used only when that session declared form elicitation.
+   */
+  readonly elicit?: McpElicit | undefined;
+}
+
+/** Upstream request shape for one stateless MRTR round. */
+interface UpstreamOverride {
+  readonly body: unknown;
+  readonly protocolVersion: string;
+  readonly headers: Readonly<Record<string, string>>;
+}
+
+const MAX_TRACKED_CLIENT_CAPABILITIES = 1024;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** `elicitation: {}` means form support (2025-06-18); newer clients name `form`. */
+function declaresFormElicitation(body: unknown): boolean {
+  if (!isPlainRecord(body) || body.method !== "initialize" || !isPlainRecord(body.params)) {
+    return false;
+  }
+  const capabilities = body.params.capabilities;
+  if (!isPlainRecord(capabilities) || !isPlainRecord(capabilities.elicitation)) return false;
+  const elicitation = capabilities.elicitation;
+  return Object.keys(elicitation).length === 0 || isPlainRecord(elicitation.form);
+}
+
+function withJsonRpcId(result: McpConnectorProxyResult, id: unknown): McpConnectorProxyResult {
+  if (result.body.kind !== "json" || !isPlainRecord(result.body.value)) return result;
+  return { ...result, status: 200, body: { kind: "json", value: { ...result.body.value, id } } };
 }
 
 export interface McpConnectorRuntimeDeps {
@@ -411,6 +456,9 @@ export class McpConnectorRuntime {
   private readonly refreshes = new Map<string, Promise<string>>();
   private writes: Promise<void> = Promise.resolve();
   private readonly now: () => number;
+  /** Provider sessions (owner token + connector) that declared form elicitation. */
+  private readonly elicitingClients = new Set<string>();
+  private mrtrCounter = 0;
 
   constructor(private readonly deps: McpConnectorRuntimeDeps) {
     this.now = deps.now ?? Date.now;
@@ -880,6 +928,107 @@ export class McpConnectorRuntime {
   ): Promise<McpConnectorProxyResult> {
     const local = this.document.stdio.find((entry) => entry.connectorId === connectorId);
     if (local) return this.stdio.forward(connectorId, { ...local, env: local.env ?? {} }, request);
+    const clientKey =
+      request.ownerToken !== undefined ? `${request.ownerToken}\u0000${connectorId}` : undefined;
+    if (clientKey !== undefined && declaresFormElicitation(request.body)) {
+      if (this.elicitingClients.size >= MAX_TRACKED_CLIENT_CAPABILITIES) {
+        const oldest = this.elicitingClients.values().next().value;
+        if (oldest !== undefined) this.elicitingClients.delete(oldest);
+      }
+      this.elicitingClients.add(clientKey);
+    }
+    const first = await this.forwardRemote(connectorId, request);
+    if (
+      request.method !== "POST" ||
+      request.elicit === undefined ||
+      clientKey === undefined ||
+      !this.elicitingClients.has(clientKey) ||
+      !needsConnectorInput(first)
+    ) {
+      return first;
+    }
+    return this.completeWithInput(connectorId, request, request.elicit, first);
+  }
+
+  /**
+   * Finishes a tool call the server paused for user input, using stateless
+   * multi round-trip requests: each `input_required` round's form requests are
+   * shown to the user through the provider session, then the call is retried
+   * with the answers and the server's opaque `requestState`.
+   */
+  private async completeWithInput(
+    connectorId: string,
+    request: McpConnectorForwardRequest,
+    elicit: McpElicit,
+    first: McpConnectorProxyResult,
+  ): Promise<McpConnectorProxyResult> {
+    const body = request.body;
+    if (
+      !isPlainRecord(body) ||
+      body.method !== "tools/call" ||
+      !isPlainRecord(body.params) ||
+      typeof body.params.name !== "string"
+    ) {
+      return first;
+    }
+    const originalParams = body.params;
+    const toolName = body.params.name;
+    const displayName = this.find(connectorId)?.name ?? "This connector";
+    let params = nativeToolCallParams(originalParams, this.deps.clientVersion);
+    for (let round = 0; ; round += 1) {
+      const result = await this.forwardRemote(connectorId, request, {
+        body: {
+          jsonrpc: "2.0",
+          id: `synara-mrtr-${++this.mrtrCounter}`,
+          method: "tools/call",
+          params,
+        },
+        protocolVersion: MCP_STATELESS_PROTOCOL_VERSION,
+        headers: { "mcp-method": "tools/call", "mcp-name": toolName },
+      });
+      const input = inputRequiredOf(result);
+      if (input === null) {
+        // A server without stateless support refuses the retry; keep its first answer.
+        if (
+          round === 0 &&
+          result.body.kind === "json" &&
+          isPlainRecord(result.body.value) &&
+          "error" in result.body.value
+        ) {
+          return first;
+        }
+        return withJsonRpcId(withoutResultType(result), body.id);
+      }
+      if (round >= MCP_MAX_INPUT_ROUNDS) {
+        return jsonRpcErrorResult(body, `${displayName} kept asking for more input.`);
+      }
+      const inputResponses: Record<string, McpElicitResult> = {};
+      for (const [key, inputRequest] of Object.entries(input.inputRequests)) {
+        const elicitation = formElicitationParams(inputRequest, {
+          displayName,
+          title: input.title,
+        });
+        if (elicitation === null) {
+          return jsonRpcErrorResult(
+            body,
+            `${displayName} asked for a kind of input Synara cannot show yet.`,
+          );
+        }
+        if (request.signal?.aborted) return jsonRpcErrorResult(body, "The request was cancelled.");
+        inputResponses[key] = await elicit(elicitation);
+      }
+      params = nativeToolCallParams(originalParams, this.deps.clientVersion, {
+        inputResponses,
+        ...(input.requestState !== undefined ? { requestState: input.requestState } : {}),
+      });
+    }
+  }
+
+  private async forwardRemote(
+    connectorId: string,
+    request: McpConnectorForwardRequest,
+    override?: UpstreamOverride,
+  ): Promise<McpConnectorProxyResult> {
     const connector = this.find(connectorId);
     if (!connector) {
       return jsonRpcErrorResult(
@@ -910,10 +1059,12 @@ export class McpConnectorRuntime {
         {
           url: current.url,
           method: request.method,
-          body: request.body,
-          sessionId: request.sessionId,
-          protocolVersion: request.protocolVersion,
+          body: override?.body ?? request.body,
+          // Stateless rounds carry no session: the server keeps none.
+          sessionId: override ? undefined : request.sessionId,
+          protocolVersion: override?.protocolVersion ?? request.protocolVersion,
           accessToken: sentToken,
+          ...(override ? { headers: override.headers } : {}),
           signal: request.signal,
         },
         current.name,

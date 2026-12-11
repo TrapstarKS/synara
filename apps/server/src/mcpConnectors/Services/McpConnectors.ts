@@ -23,6 +23,7 @@ import { Data, ServiceMap } from "effect";
 import type { Effect } from "effect";
 
 import type { HostedBotsCachePrincipal } from "../hostedBotsCache.ts";
+import type { McpElicitationStream } from "../elicitation.ts";
 import type { McpConnectorProxyResult } from "../proxy.ts";
 import type {
   McpConnectorApprovalOptions,
@@ -89,6 +90,13 @@ export interface McpConnectorsShape {
     connectorId: string,
     request: McpConnectorForwardRequest,
   ) => Effect.Effect<McpConnectorProxyResult>;
+  /** A channel for one tool call to ask the calling provider session for input. */
+  readonly openElicitationStream: (ownerToken: string) => McpElicitationStream;
+  /** Delivers a provider session's answer; false when it was not asked. */
+  readonly resolveElicitation: (
+    ownerToken: string,
+    message: { readonly id: string; readonly result?: unknown },
+  ) => boolean;
 }
 
 export class McpConnectors extends ServiceMap.Service<McpConnectors, McpConnectorsShape>()(

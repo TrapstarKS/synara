@@ -55,6 +55,7 @@ import type {
   McpSetServersResult,
   Options as ClaudeQueryOptions,
   ModelInfo,
+  OnElicitation,
   PermissionMode,
   PermissionResult,
   PermissionUpdate,
@@ -151,6 +152,7 @@ import {
 } from "../claudeCacheObservation.ts";
 import { compareSemverVersions } from "../providerMaintenance.ts";
 import { isImageGenerationToolName } from "../imageGenerationTool.ts";
+import { mcpElicitationQuestions, mcpElicitationResult } from "../mcpElicitation.ts";
 import { redactSensitiveJsonFields } from "../../sensitiveKeys.ts";
 import {
   Cause,
@@ -8467,47 +8469,25 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         };
 
         /**
-         * Handle AskUserQuestion tool calls by emitting a `user-input.requested`
-         * runtime event and waiting for the user to respond via `respondToUserInput`.
+         * Shows questions on the user-input card and waits for the answers.
+         * Shared by AskUserQuestion and MCP form elicitations; an abort or a
+         * finished subagent settles it as cancelled.
          */
-        const handleAskUserQuestion = (
+        const awaitUserInput = (
           context: ClaudeSessionContext,
-          toolInput: Record<string, unknown>,
-          callbackOptions: Parameters<CanUseTool>[2],
+          questions: ReadonlyArray<UserInputQuestion>,
+          options: {
+            readonly signal: AbortSignal;
+            readonly toolUseID?: string | undefined;
+            readonly agentID?: string | undefined;
+            readonly raw: { readonly method: string; readonly payload: unknown };
+          },
         ) =>
           Effect.gen(function* () {
-            if (
-              callbackOptions.signal.aborted ||
-              context.stopped ||
-              (callbackOptions.agentID !== undefined &&
-                context.terminalTaskIds.has(callbackOptions.agentID))
-            ) {
-              return {
-                behavior: "deny",
-                message: "User cancelled tool execution.",
-              } satisfies PermissionResult;
-            }
             const requestId = ApprovalRequestId.makeUnsafe(yield* Random.nextUUIDv4);
             const interactionTurnId =
               context.turnState?.turnId ??
-              (callbackOptions.agentID !== undefined ? context.lastTurnId : undefined);
-
-            // Parse questions from the SDK's AskUserQuestion input.
-            const rawQuestions = Array.isArray(toolInput.questions) ? toolInput.questions : [];
-            const questions: Array<UserInputQuestion> = rawQuestions.map(
-              (q: Record<string, unknown>, idx: number) => ({
-                id: typeof q.header === "string" ? q.header : `q-${idx}`,
-                header: typeof q.header === "string" ? q.header : `Question ${idx + 1}`,
-                question: typeof q.question === "string" ? q.question : "",
-                options: Array.isArray(q.options)
-                  ? q.options.map((opt: Record<string, unknown>) => ({
-                      label: typeof opt.label === "string" ? opt.label : "",
-                      description: typeof opt.description === "string" ? opt.description : "",
-                    }))
-                  : [],
-                multiSelect: typeof q.multiSelect === "boolean" ? q.multiSelect : false,
-              }),
-            );
+              (options.agentID !== undefined ? context.lastTurnId : undefined);
 
             const resultDeferred = yield* Deferred.make<PendingUserInputResult>();
             const settledDeferred = yield* Deferred.make<PendingUserInputResult>();
@@ -8516,10 +8496,8 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               result: resultDeferred,
               settled: settledDeferred,
               ...(interactionTurnId !== undefined ? { turnId: interactionTurnId } : {}),
-              ...(callbackOptions.toolUseID ? { providerItemId: callbackOptions.toolUseID } : {}),
-              ...(callbackOptions.agentID !== undefined
-                ? { agentId: callbackOptions.agentID }
-                : {}),
+              ...(options.toolUseID ? { providerItemId: options.toolUseID } : {}),
+              ...(options.agentID !== undefined ? { agentId: options.agentID } : {}),
               settlementStarted: false,
             };
 
@@ -8540,19 +8518,16 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               requestId: asRuntimeRequestId(requestId),
               payload: { questions },
               providerRefs: nativeProviderRefs(context, {
-                providerItemId: callbackOptions.toolUseID,
+                providerItemId: options.toolUseID,
               }),
               raw: {
                 source: "claude.sdk.permission",
-                method: "canUseTool/AskUserQuestion",
-                payload: { toolName: "AskUserQuestion", input: toolInput },
+                method: options.raw.method,
+                payload: options.raw.payload,
               },
             });
 
-            if (
-              callbackOptions.agentID !== undefined &&
-              context.terminalTaskIds.has(callbackOptions.agentID)
-            ) {
+            if (options.agentID !== undefined && context.terminalTaskIds.has(options.agentID)) {
               yield* settlePendingUserInput(context, requestId, pendingInput, {
                 answers: {},
                 cancelled: true,
@@ -8568,18 +8543,68 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                 }),
               );
             };
-            callbackOptions.signal.addEventListener("abort", onAbort, { once: true });
+            options.signal.addEventListener("abort", onAbort, { once: true });
             // Abort may have happened during event publication, before registration.
-            if (callbackOptions.signal.aborted) onAbort();
+            if (options.signal.aborted) onAbort();
 
             // Block until the user provides answers.
-            const result = yield* Deferred.await(resultDeferred).pipe(
+            return yield* Deferred.await(resultDeferred).pipe(
               Effect.ensuring(
                 Effect.sync(() => {
-                  callbackOptions.signal.removeEventListener("abort", onAbort);
+                  options.signal.removeEventListener("abort", onAbort);
                 }),
               ),
             );
+          });
+
+        /**
+         * Handle AskUserQuestion tool calls by emitting a `user-input.requested`
+         * runtime event and waiting for the user to respond via `respondToUserInput`.
+         */
+        const handleAskUserQuestion = (
+          context: ClaudeSessionContext,
+          toolInput: Record<string, unknown>,
+          callbackOptions: Parameters<CanUseTool>[2],
+        ) =>
+          Effect.gen(function* () {
+            if (
+              callbackOptions.signal.aborted ||
+              context.stopped ||
+              (callbackOptions.agentID !== undefined &&
+                context.terminalTaskIds.has(callbackOptions.agentID))
+            ) {
+              return {
+                behavior: "deny",
+                message: "User cancelled tool execution.",
+              } satisfies PermissionResult;
+            }
+
+            // Parse questions from the SDK's AskUserQuestion input.
+            const rawQuestions = Array.isArray(toolInput.questions) ? toolInput.questions : [];
+            const questions: Array<UserInputQuestion> = rawQuestions.map(
+              (q: Record<string, unknown>, idx: number) => ({
+                id: typeof q.header === "string" ? q.header : `q-${idx}`,
+                header: typeof q.header === "string" ? q.header : `Question ${idx + 1}`,
+                question: typeof q.question === "string" ? q.question : "",
+                options: Array.isArray(q.options)
+                  ? q.options.map((opt: Record<string, unknown>) => ({
+                      label: typeof opt.label === "string" ? opt.label : "",
+                      description: typeof opt.description === "string" ? opt.description : "",
+                    }))
+                  : [],
+                multiSelect: typeof q.multiSelect === "boolean" ? q.multiSelect : false,
+              }),
+            );
+
+            const result = yield* awaitUserInput(context, questions, {
+              signal: callbackOptions.signal,
+              toolUseID: callbackOptions.toolUseID,
+              agentID: callbackOptions.agentID,
+              raw: {
+                method: "canUseTool/AskUserQuestion",
+                payload: { toolName: "AskUserQuestion", input: toolInput },
+              },
+            });
 
             if (result.cancelled) {
               return {
@@ -8598,6 +8623,43 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               },
             } satisfies PermissionResult;
           });
+
+        /**
+         * MCP servers (Google Workspace confirmations, for example) ask for input
+         * through form elicitations. Without this handler the SDK declines them.
+         * URL-mode elicitations are declined: Synara has no browser-auth card yet.
+         */
+        const onElicitation: OnElicitation = (request, { signal }) =>
+          Effect.runPromise(
+            Effect.gen(function* () {
+              const context = yield* Ref.get(contextRef);
+              if (!context || context.stopped || signal.aborted) {
+                return { action: "cancel" } as const;
+              }
+              if (request.mode === "url" || !request.requestedSchema) {
+                return { action: "decline" } as const;
+              }
+              const elicitation = {
+                message: request.message,
+                requestedSchema: request.requestedSchema,
+                header: request.displayName ?? request.title ?? request.serverName,
+              };
+              const questions = mcpElicitationQuestions(elicitation);
+              if (questions.length === 0) return { action: "decline" } as const;
+              const outcome = yield* awaitUserInput(context, questions, {
+                signal,
+                raw: {
+                  method: "onElicitation",
+                  payload: {
+                    serverName: request.serverName,
+                    message: request.message,
+                    requestedSchema: request.requestedSchema,
+                  },
+                },
+              });
+              return mcpElicitationResult(elicitation, outcome);
+            }),
+          ).catch(() => ({ action: "cancel" as const }));
 
         // Host-side PreToolUse hook: the only SDK channel that reaches a RUNNING
         // subagent (inbound messages with parent_tool_use_id become main-thread
@@ -9311,6 +9373,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             UserPromptSubmit: [{ hooks: [repeatedFailureHook] }, { hooks: [trapFastCheckHook] }],
           },
           canUseTool,
+          onElicitation,
           env: withClaudeArtifactOptIn(claudeSdkEnv, providerOptions?.enableArtifacts),
           spawnClaudeCodeProcess: bindClaudeProcessOwner(
             processOwner,

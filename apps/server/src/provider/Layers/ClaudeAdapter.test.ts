@@ -14686,6 +14686,78 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
     );
   });
 
+  it.effect("shows an MCP form elicitation as a question card and returns the choice", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const session = yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: "claudeAgent",
+        runtimeMode: "full-access",
+      });
+      yield* Stream.take(adapter.streamEvents, 3).pipe(Stream.runDrain);
+
+      const onElicitation = harness.getLastCreateQueryInput()?.options.onElicitation;
+      assert.equal(typeof onElicitation, "function");
+      if (!onElicitation) return;
+
+      const answerPromise = onElicitation(
+        {
+          serverName: "googledocs_connector",
+          displayName: "Google Docs",
+          title: "Use this data?",
+          mode: "form",
+          message: "This agent wants to read a shared doc. Allow?",
+          requestedSchema: {
+            type: "object",
+            properties: {
+              approval_choice: {
+                type: "string",
+                enum: ["ALLOW_ONCE", "DENY_ONCE"],
+                enumNames: ["Allow once", "Don't allow"],
+              },
+            },
+            required: ["approval_choice"],
+          },
+        },
+        { signal: new AbortController().signal, requestId: "elicit-1" },
+      );
+
+      const requested = yield* Stream.runHead(adapter.streamEvents);
+      assert.equal(requested._tag, "Some");
+      if (requested._tag !== "Some" || requested.value.type !== "user-input.requested") return;
+      const [question] = requested.value.payload.questions;
+      assert.equal(question?.header, "Google Docs");
+      assert.deepEqual(
+        question?.options.map((option) => [option.value, option.label]),
+        [
+          ["ALLOW_ONCE", "Allow once"],
+          ["DENY_ONCE", "Don't allow"],
+        ],
+      );
+
+      yield* adapter.respondToUserInput(
+        session.threadId,
+        ApprovalRequestId.makeUnsafe(requested.value.requestId!),
+        { approval_choice: "ALLOW_ONCE" },
+      );
+      const answer = yield* Effect.promise(() => answerPromise);
+      assert.deepEqual(answer, { action: "accept", content: { approval_choice: "ALLOW_ONCE" } });
+
+      // URL-mode requests have no card yet and are declined without asking.
+      const urlAnswer = yield* Effect.promise(() =>
+        onElicitation(
+          { serverName: "x", mode: "url", message: "Sign in", url: "https://example.com" },
+          { signal: new AbortController().signal, requestId: "elicit-2" },
+        ),
+      );
+      assert.deepEqual(urlAnswer, { action: "decline" });
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
   it.effect("coerces multi-select array answers into comma-separated strings", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {

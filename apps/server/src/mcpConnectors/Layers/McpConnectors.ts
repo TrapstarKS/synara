@@ -19,6 +19,7 @@ import { isServerBetaFeatureEnabled } from "../../betaFeatureGate.ts";
 import { createLogger } from "../../logger.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { HostedBotsCache } from "../hostedBotsCache.ts";
+import { McpElicitationBridge, McpElicitationStream } from "../elicitation.ts";
 import { jsonRpcErrorResult } from "../proxy.ts";
 import { McpConnectorFailure, McpConnectorRuntime } from "../runtime.ts";
 import {
@@ -61,6 +62,7 @@ export const makeMcpConnectors = (options: { readonly enabled?: boolean } = {}) 
     const credentials = yield* AgentGatewayCredentials;
     const settings = Option.getOrUndefined(yield* Effect.serviceOption(ServerSettingsService));
 
+    const elicitations = new McpElicitationBridge();
     const runtime = new McpConnectorRuntime({
       ownerActive: (token) => credentials.verifySession(token) !== null,
       load: () =>
@@ -251,13 +253,21 @@ export const makeMcpConnectors = (options: { readonly enabled?: boolean } = {}) 
               message: "This version of Synara does not support connectors.",
             }),
       forward: (connectorId, request) =>
-        Effect.tryPromise((signal) => runtime.forward(connectorId, { ...request, signal })).pipe(
+        Effect.tryPromise((signal) =>
+          runtime.forward(connectorId, {
+            ...request,
+            signal: request.signal ? AbortSignal.any([signal, request.signal]) : signal,
+          }),
+        ).pipe(
           Effect.catch(() =>
             Effect.succeed(
               jsonRpcErrorResult(request.body, "Synara could not forward this request."),
             ),
           ),
         ),
+      openElicitationStream: (ownerToken) =>
+        new McpElicitationStream(elicitations, ownerToken, () => crypto.randomUUID()),
+      resolveElicitation: (ownerToken, message) => elicitations.resolve(ownerToken, message),
     } satisfies McpConnectorsShape;
   });
 

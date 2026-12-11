@@ -38,6 +38,8 @@ export interface McpConnectorUpstreamRequest {
   readonly sessionId?: string | undefined;
   readonly protocolVersion?: string | undefined;
   readonly accessToken?: string | undefined;
+  /** Stateless (MRTR) routing headers such as `Mcp-Method` and `Mcp-Name`. */
+  readonly headers?: Readonly<Record<string, string>> | undefined;
   readonly signal?: AbortSignal | undefined;
 }
 
@@ -232,6 +234,7 @@ export async function forwardMcpConnectorRequest(
   if (request.sessionId) headers.set("mcp-session-id", request.sessionId);
   if (request.protocolVersion) headers.set("mcp-protocol-version", request.protocolVersion);
   if (request.accessToken) headers.set("authorization", `Bearer ${request.accessToken}`);
+  for (const [name, value] of Object.entries(request.headers ?? {})) headers.set(name, value);
 
   let collector: SseJsonRpcCollector | undefined;
   let response: OutboundHttpResponse;

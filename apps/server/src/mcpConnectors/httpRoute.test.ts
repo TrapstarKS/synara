@@ -11,6 +11,7 @@ import {
   AgentGatewayCredentials,
   type AgentGatewayCredentialsShape,
 } from "../agentGateway/Services/AgentGatewayCredentials.ts";
+import { McpElicitationBridge, McpElicitationStream } from "./elicitation.ts";
 import { mcpConnectorsRouteLayer, renderConnectorCallbackPage } from "./httpRoute.ts";
 import type { McpConnectorForwardRequest } from "./runtime.ts";
 import { McpConnectors, type McpConnectorsShape } from "./Services/McpConnectors.ts";
@@ -62,8 +63,13 @@ async function withConnectorServer(
             }
           : null,
     } as unknown as AgentGatewayCredentialsShape;
+    const elicitations = new McpElicitationBridge();
+    let elicitIds = 0;
     const connectors: McpConnectorsShape = {
       enabled: options.enabled,
+      openElicitationStream: (ownerToken) =>
+        new McpElicitationStream(elicitations, ownerToken, () => String(++elicitIds)),
+      resolveElicitation: (ownerToken, message) => elicitations.resolve(ownerToken, message),
       list: () => Effect.succeed([]),
       readHostedWorkspace: () => Effect.die("unused"),
       readHostedBots: () => Effect.die("unused"),
@@ -84,6 +90,21 @@ async function withConnectorServer(
       },
       forward: (connectorId, request) => {
         forwarded.push({ connectorId, request });
+        const body = request.body as { method?: string; id?: unknown } | undefined;
+        if (body?.method === "tools/call" && request.elicit) {
+          const elicit = request.elicit;
+          return Effect.promise(async () => {
+            const answer = await elicit({ message: "Allow?", requestedSchema: {} });
+            return {
+              status: 200,
+              sessionId: null,
+              body: {
+                kind: "json" as const,
+                value: { jsonrpc: "2.0", id: body.id, result: { answer } },
+              },
+            };
+          });
+        }
         if (request.method === "DELETE") {
           return Effect.succeed({
             status: 200,
@@ -164,7 +185,68 @@ async function withConnectorServer(
 
 const call = { jsonrpc: "2.0", id: 1, method: "tools/list" };
 
+async function readSseMessages(
+  response: Response,
+  onMessage: (message: Record<string, unknown>) => Promise<void> | void,
+): Promise<void> {
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    buffer += decoder.decode(value, { stream: true });
+    let end: number;
+    while ((end = buffer.indexOf("\n\n")) >= 0) {
+      const frame = buffer.slice(0, end);
+      buffer = buffer.slice(end + 2);
+      const data = frame.split("\n").find((line) => line.startsWith("data: "));
+      if (data) await onMessage(JSON.parse(data.slice(6)) as Record<string, unknown>);
+    }
+  }
+}
+
 describe("mcpConnectorsRouteLayer", () => {
+  it("streams a connector's elicitation to the session and returns the answered result", async () => {
+    await withConnectorServer({ enabled: true }, async ({ origin }) => {
+      const post = (body: unknown) =>
+        fetch(`${origin}/mcp/connectors/mcp_conn_1`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${VALID_TOKEN}`, "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+      const response = await post({ jsonrpc: "2.0", id: 7, method: "tools/call", params: {} });
+      expect(response.headers.get("content-type")).toContain("text/event-stream");
+      const messages: Array<Record<string, unknown>> = [];
+      await readSseMessages(response, async (message) => {
+        messages.push(message);
+        if (message.method === "elicitation/create") {
+          const answer = await post({
+            jsonrpc: "2.0",
+            id: message.id,
+            result: { action: "accept", content: { approval_choice: "ALLOW_ONCE" } },
+          });
+          expect(answer.status).toBe(202);
+        }
+      });
+      expect(messages).toEqual([
+        {
+          jsonrpc: "2.0",
+          id: "synara-elicit-1",
+          method: "elicitation/create",
+          params: { message: "Allow?", requestedSchema: {} },
+        },
+        {
+          jsonrpc: "2.0",
+          id: 7,
+          result: {
+            answer: { action: "accept", content: { approval_choice: "ALLOW_ONCE" } },
+          },
+        },
+      ]);
+    });
+  });
+
   it("revokes a bot's connector immediately for existing HTTP and stdio proxy bearers", async () => {
     let connectorIds: readonly string[] | null = null;
     await withConnectorServer(
@@ -247,6 +329,8 @@ describe("mcpConnectorsRouteLayer", () => {
             body: call,
             sessionId: "client-session",
             protocolVersion: "2025-06-18",
+            elicit: expect.any(Function),
+            signal: expect.any(AbortSignal),
           },
         },
       ]);

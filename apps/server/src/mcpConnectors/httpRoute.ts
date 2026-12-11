@@ -10,7 +10,7 @@
  *
  * @module mcpConnectors/httpRoute
  */
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Stream } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
 
 import { readMcpJsonBody } from "../agentGateway/httpRoute.ts";
@@ -18,9 +18,10 @@ import { AGENT_GATEWAY_CONNECTORS_PATH } from "../agentGateway/Layers/AgentGatew
 import { AgentGatewayCredentials } from "../agentGateway/Services/AgentGatewayCredentials.ts";
 import { extractBearerToken } from "../agentGateway/bearerToken.ts";
 import { MCP_CONNECTOR_OAUTH_CALLBACK_PATH } from "./Layers/McpConnectors.ts";
+import { isElicitationResponse } from "./elicitation.ts";
 import type { McpConnectorProxyResult } from "./proxy.ts";
 import type { McpConnectorCallbackOutcome } from "./runtime.ts";
-import { McpConnectors } from "./Services/McpConnectors.ts";
+import { McpConnectors, type McpConnectorsShape } from "./Services/McpConnectors.ts";
 import { ProjectAgentService } from "../projectAgent/Services/ProjectAgentService.ts";
 import { ProjectAgentRepository } from "../persistence/Services/ProjectAgentRepository.ts";
 import { projectAgentConnectorIds } from "../projectAgent/connectorAccess.ts";
@@ -196,16 +197,72 @@ const postRoute = HttpRouter.add(
         { status: 400 },
       );
     }
-    const result = yield* access.connectors.forward(access.connectorId, {
-      method: "POST",
-      ownerToken: access.ownerToken,
-      body: body.body,
-      sessionId: access.sessionId,
-      protocolVersion: access.protocolVersion,
-    });
-    return toHttpResponse(result);
+    // The provider session answering an elicitation Synara relayed earlier.
+    if (isElicitationResponse(body.body)) {
+      access.connectors.resolveElicitation(access.ownerToken, body.body);
+      return HttpServerResponse.empty({ status: 202 });
+    }
+    return yield* forwardWithElicitation(access, body.body);
   }),
 );
+
+/**
+ * Plain request/response until the connector asks for user input; from the
+ * first elicitation on, the answer becomes an SSE stream that carries the
+ * `elicitation/create` requests and finally the tool result. The forward runs
+ * detached so a streamed call outlives this handler; a client that leaves
+ * before streaming starts still cancels it.
+ */
+const forwardWithElicitation = (
+  access: {
+    readonly connectors: McpConnectorsShape;
+    readonly connectorId: string;
+    readonly ownerToken: string;
+    readonly sessionId: string | undefined;
+    readonly protocolVersion: string | undefined;
+  },
+  body: unknown,
+) =>
+  Effect.gen(function* () {
+    const controller = new AbortController();
+    const channel = access.connectors.openElicitationStream(access.ownerToken);
+    const forwarded = Effect.runPromise(
+      access.connectors.forward(access.connectorId, {
+        method: "POST",
+        ownerToken: access.ownerToken,
+        body,
+        sessionId: access.sessionId,
+        protocolVersion: access.protocolVersion,
+        elicit: channel.elicit,
+        signal: controller.signal,
+      }),
+    );
+    void forwarded.then(
+      (result) => channel.finish(result),
+      () => channel.close(),
+    );
+    const outcome = yield* Effect.promise(() =>
+      Promise.race([
+        forwarded.then((result) => ({ kind: "done" as const, result })),
+        channel.opened.then(() => ({ kind: "stream" as const })),
+      ]),
+    ).pipe(
+      Effect.onInterrupt(() =>
+        Effect.sync(() => {
+          controller.abort();
+          channel.close();
+        }),
+      ),
+    );
+    if (outcome.kind === "done") {
+      channel.close();
+      return toHttpResponse(outcome.result);
+    }
+    return HttpServerResponse.stream(
+      Stream.fromAsyncIterable(channel.chunks(), (cause) => cause),
+      { contentType: "text/event-stream", headers: { "cache-control": "no-cache" } },
+    );
+  });
 
 const deleteRoute = HttpRouter.add(
   "DELETE",

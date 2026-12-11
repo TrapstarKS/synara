@@ -47,7 +47,9 @@ Running sessions keep the connector set they started with. A disconnected connec
 remaining calls with a JSON-RPC error.
 
 Third-party tool calls follow each provider's normal approval flow. Codex still cancels MCP
-elicitation requests other than tool approvals.
+elicitation requests other than tool approvals. Claude shows MCP form elicitations (for example
+Google Workspace's "Use this data?" confirmation) as a question card and returns the choice;
+URL-mode elicitations are declined.
 
 ## Catalog
 
@@ -114,8 +116,12 @@ Ambient Synara credentials and provider API keys are stripped; explicitly config
 values reach only the local MCP subprocess. Removal closes its processes before reporting success.
 
 Running chats keep their current connector set: newly added connectors are **available in new
-threads**. Gateway forwarding supports request/response MCP calls; server-initiated sampling,
-elicitation and standalone notification streams are not supported. Session revocation is swept
+threads**. Gateway forwarding supports request/response MCP calls; server-initiated sampling
+and standalone notification streams are not supported. Stateless servers that pause a
+`tools/call` for user input (MRTR `input_required`, protocol `2026-07-28`) are completed by the
+gateway when the provider session declared form elicitation: each form request is relayed to the
+session as `elicitation/create` over an SSE answer, and the call is retried upstream with the
+answers and the server's opaque `requestState` (at most four rounds, 15 minutes per question). Session revocation is swept
 in the background, while explicit disconnect and stdio-client shutdown close sessions directly.
 
 ## Paired devices
@@ -177,6 +183,7 @@ scopes rather than every scope in discovery, adds `access_type=offline` and
 rotation in the existing secret-store path.
 
 A remote server requesting an unsupported client method such as
-`elicitation/create` during an SSE call now produces a prompt error instead of
-waiting for the full timeout or silently approving it. The proxy does not run
+`elicitation/create` inside its own SSE stream (stateful servers) still produces a
+prompt error instead of waiting for the full timeout or silently approving it;
+stateless `input_required` results go through the confirmation path above. The proxy does not run
 sensitive actions on the user's behalf without the supported confirmation path.
