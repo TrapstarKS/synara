@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [1.0.64] — 2026-12-11
+
+- **Hubs stop hanging during context compaction**: a message that reaches a Claude thread while it is compacting (a hub delegation or a child update) now waits until compaction ends instead of leaving the turn stuck forever. A compaction that makes no progress for 10 minutes fails the turn with a visible error and the next message resumes on a fresh process.
+- **No more "claim expired without a durable acceptance result"**: a slow provider start keeps its delivery claim alive, so hubs running on their own are no longer blocked by that error. Threads already blocked need "Unblock thread" once.
+- **Stale "1 running" fixed**: a hub worker that ends interrupted without filing a result is marked failed and frees its slot instead of counting as running forever; finished hubs stay in Recent in the All devices view.
+- **Hub delegation as one compact row**: the "Synara Hub delegation" brief in a worker thread shows as a short expandable row instead of a large bubble.
+- **Clearing a notice syncs between computers**: clearing an error, approval, input or plan notice on one computer clears it on the computer that owns the thread, and it no longer comes back.
+- **Agents can reach paired computers again**: agent tools with a paired computer's environmentId negotiate the connection like the app window does, instead of failing with peer_offline.
+
 ## [1.0.63] — 2026-12-11
 
 - **Google connectors ask before reading shared files**: when Google Docs or Drive needs your consent (for example a doc owned by someone else), Claude threads show a "Google Docs" question card with Allow once / Always allow / Don't allow instead of failing with "this client does not support form elicitation".
