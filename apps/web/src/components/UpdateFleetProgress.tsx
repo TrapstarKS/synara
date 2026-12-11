@@ -17,6 +17,7 @@ export function UpdateFleetProgress({
   machineLabel,
   onRetry,
   onLater,
+  onInstallNow,
   className,
 }: {
   progress: FleetProgress;
@@ -26,18 +27,23 @@ export function UpdateFleetProgress({
   onRetry?: () => void;
   /** Stops this app's countdown; the download stays. */
   onLater?: () => void;
+  /** Stops waiting for running threads: restart now and resume them. */
+  onInstallNow?: () => void;
   className?: string;
 }) {
   const { t } = useTranslation();
   const failedCount = progress.failed.length;
   const slowest = progress.slow[0] ?? null;
   const running = !progress.settled;
+  const waiting = progress.countdown ? null : progress.waitingForThreads;
   const action =
     progress.countdown && onLater
       ? { label: t("workspace:updateFleet_later"), onClick: onLater }
-      : failedCount > 0 && progress.settled && onRetry
-        ? { label: t("common:common_retry"), onClick: onRetry }
-        : null;
+      : waiting && onInstallNow
+        ? { label: t("workspace:updateFleet_updateNow"), onClick: onInstallNow }
+        : failedCount > 0 && progress.settled && onRetry
+          ? { label: t("common:common_retry"), onClick: onRetry }
+          : null;
 
   return (
     <div
@@ -68,7 +74,14 @@ export function UpdateFleetProgress({
           </span>
         </StatusChip>
       )}
-      {slowest && !progress.countdown ? (
+      {waiting ? (
+        <span className="min-w-0 truncate text-ui-xs text-muted-foreground">
+          {waiting.count === null
+            ? t("workspace:updateFleet_progressWaitingUnknown")
+            : t("workspace:updateFleet_progressWaiting", { count: waiting.count })}
+        </span>
+      ) : null}
+      {slowest && !progress.countdown && !waiting ? (
         <span className="min-w-0 truncate text-ui-xs text-muted-foreground">
           {t("workspace:updateFleet_progressSlow", {
             machine: machineLabel(slowest.machineId),

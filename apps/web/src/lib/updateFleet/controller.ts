@@ -53,6 +53,8 @@ export interface FleetRunControllerInput {
 export interface FleetRunController {
   /** "Later" on the countdown: this app keeps its download and does not restart. */
   later(): void;
+  /** Stops waiting for running threads: this app restarts now and resumes them. */
+  installNow(): void;
   /** Stops every step that has not started; a committed remote install cannot be undone. */
   cancel(): void;
   readonly done: Promise<FleetRunState>;
@@ -63,6 +65,7 @@ export function startFleetRunController(input: FleetRunControllerInput): FleetRu
   const storage = input.storage ?? defaultStorage;
   const run = new AbortController();
   const later = new AbortController();
+  const installNow = new AbortController();
   let view: FleetRunView = {
     state: { machines: [] },
     starts: {},
@@ -79,10 +82,15 @@ export function startFleetRunController(input: FleetRunControllerInput): FleetRu
     ...effects,
     // "Later" ends only this app's step; the remotes already went through.
     installLocal: (localMode, signal, onState) =>
-      effects.installLocal(localMode, AbortSignal.any([signal, later.signal]), (state) => {
-        onState?.(state);
-        publish({ local: state });
-      }),
+      effects.installLocal(
+        localMode,
+        AbortSignal.any([signal, later.signal]),
+        (state) => {
+          onState?.(state);
+          publish({ local: state });
+        },
+        installNow.signal,
+      ),
   };
 
   const record = (state: FleetRunState) =>
@@ -110,6 +118,7 @@ export function startFleetRunController(input: FleetRunControllerInput): FleetRu
 
   return {
     later: () => later.abort(),
+    installNow: () => installNow.abort(),
     cancel: () => run.abort(),
     done,
   };

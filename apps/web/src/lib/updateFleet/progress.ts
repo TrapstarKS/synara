@@ -36,6 +36,8 @@ export interface FleetProgress {
   readonly slow: readonly FleetProgressSlowMachine[];
   /** This app's restart countdown; "Later" stops it and keeps the download. */
   readonly countdown: { readonly remainingSeconds: number } | null;
+  /** This app is waiting for its running threads to finish before it restarts. */
+  readonly waitingForThreads: { readonly count: number | null } | null;
 }
 
 function machineSignature(machine: FleetMachineRunState): string {
@@ -152,6 +154,8 @@ export function selectFleetProgress(input: {
     failed,
     slow,
     countdown,
+    waitingForThreads:
+      local?.phase === "waiting" && localRestarting ? { count: local.count } : null,
   };
 }
 

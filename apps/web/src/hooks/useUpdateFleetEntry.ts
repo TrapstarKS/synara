@@ -139,10 +139,11 @@ export function useUpdateFleetEntry(input: {
             ? LOCAL_ENVIRONMENT_API
             : getSharedPeerEnvironmentApi(row.machine.id as EnvironmentId),
         callerFlavor: flavor,
-        installLocal: (localMode, signal, onState) =>
+        installLocal: (localMode, signal, onState, installNow) =>
           runLocalUpdateLast({
             mode: localMode,
             signal,
+            ...(installNow ? { installNow } : {}),
             effects: {
               install: () => installLocalRef.current(),
               restartWithResume: restartWithRunningChatsResume,

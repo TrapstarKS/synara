@@ -66,8 +66,15 @@ export async function runLocalUpdateLast(input: {
   mode: LocalUpdateMode;
   signal: AbortSignal;
   effects: LocalUpdateStepEffects;
+  /** Aborted when the owner chooses "Update now": stop waiting for idle and restart with resume. */
+  installNow?: AbortSignal;
 }): Promise<LocalUpdateStepResult> {
-  const { mode, signal, effects } = input;
+  const { signal, effects } = input;
+  const installNow = input.installNow;
+  const forcedNow = () => installNow?.aborted === true;
+  const effectiveMode = (): LocalUpdateMode => (forcedNow() ? "now" : input.mode);
+  // A wait also ends when the owner chooses "Update now".
+  const waitSignal = installNow ? AbortSignal.any([signal, installNow]) : signal;
   const readStatus = effects.readStatus ?? readServerStatus;
   const wait = effects.wait ?? abortableWait;
   const emit = effects.onState ?? (() => {});
@@ -84,16 +91,16 @@ export async function runLocalUpdateLast(input: {
     return { idle: action === "install", count: waiting?.count ?? null };
   };
   const waitUntilIdle = async () => {
-    while (!signal.aborted) {
+    while (!signal.aborted && !forcedNow()) {
       const gate = await readGate();
-      if (gate.idle || signal.aborted) return;
+      if (gate.idle || signal.aborted || forcedNow()) return;
       emit({ phase: "waiting", count: gate.count });
-      await wait(DESKTOP_UPDATE_IDLE_RECHECK_MS, signal);
+      await wait(DESKTOP_UPDATE_IDLE_RECHECK_MS, waitSignal);
     }
   };
 
   for (;;) {
-    if (mode === "when-idle") await waitUntilIdle();
+    if (effectiveMode() === "when-idle") await waitUntilIdle();
     for (let remainingMs = LOCAL_UPDATE_COUNTDOWN_MS; remainingMs > 0 && !signal.aborted; ) {
       emit({ phase: "countdown", remainingMs });
       const tick = Math.min(COUNTDOWN_TICK_MS, remainingMs);
@@ -101,7 +108,7 @@ export async function runLocalUpdateLast(input: {
       remainingMs -= tick;
     }
     if (signal.aborted) return "later";
-    if (mode === "now") break;
+    if (effectiveMode() === "now") break;
     // Work may have started during the countdown; only an idle answer installs.
     const gate = await readGate();
     if (signal.aborted) return "later";
@@ -109,7 +116,7 @@ export async function runLocalUpdateLast(input: {
   }
 
   emit({ phase: "installing" });
-  if (mode === "now") {
+  if (effectiveMode() === "now") {
     await (effects.restartWithResume ?? restartWithRunningChatsResume)(effects.install);
   } else {
     effects.install();

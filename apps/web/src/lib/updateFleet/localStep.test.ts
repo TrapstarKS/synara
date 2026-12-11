@@ -77,6 +77,36 @@ describe("runLocalUpdateLast", () => {
     expect(t.restartWithResume).not.toHaveBeenCalled();
   });
 
+  it("when-idle: Update now while threads keep running restarts through the resume path", async () => {
+    const controller = new AbortController();
+    const installNow = new AbortController();
+    const states: LocalUpdateStepState[] = [];
+    const install = vi.fn();
+    const restartWithResume = vi.fn(async (run: () => void) => run());
+    let waits = 0;
+    const run = runLocalUpdateLast({
+      mode: "when-idle",
+      signal: controller.signal,
+      installNow: installNow.signal,
+      effects: {
+        install,
+        // Threads never finish: without Update now this would wait forever.
+        readStatus: async () => busy(4),
+        restartWithResume,
+        wait: async () => {
+          waits += 1;
+          if (waits === 3) installNow.abort();
+        },
+        onState: (state) => states.push(state),
+      },
+    });
+    await expect(run).resolves.toBe("installed");
+    expect(states.filter((s) => s.phase === "waiting").length).toBeGreaterThan(0);
+    expect(states.at(-1)).toEqual({ phase: "installing" });
+    expect(restartWithResume).toHaveBeenCalledWith(install);
+    expect(install).toHaveBeenCalledTimes(1);
+  });
+
   it("when-idle: an unreadable status keeps waiting until Later", async () => {
     let waits = 0;
     const t = setup("when-idle", [null], (_ms, controller) => {

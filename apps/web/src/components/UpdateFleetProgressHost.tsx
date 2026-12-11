@@ -42,6 +42,7 @@ export function UpdateFleetProgressHost() {
         progress={progress}
         machineLabel={(machineId) => labels[machineId] ?? machineId}
         onLater={controller.later}
+        onInstallNow={controller.installNow}
         {...(session.retry ? { onRetry: retryFleetRun } : {})}
       />
     </div>

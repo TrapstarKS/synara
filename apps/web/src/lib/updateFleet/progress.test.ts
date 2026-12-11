@@ -102,6 +102,24 @@ describe("selectFleetProgress", () => {
     expect(selectFleetProgress({ state, starts, now: 60 * 60_000 }).slow).toEqual([]);
   });
 
+  it("reports this app waiting for running threads so Update now can be offered", () => {
+    const installing = run(machine("local", { phase: "installing" }, { local: true }));
+    const starts = nextFleetPhaseStarts({}, installing, 0);
+    const waiting = selectFleetProgress({
+      state: installing,
+      starts,
+      now: 60 * 60_000,
+      local: { phase: "waiting", count: 3 },
+    });
+    expect(waiting.waitingForThreads).toEqual({ count: 3 });
+    expect(waiting.settled).toBe(false);
+    expect(waiting.slow).toEqual([]);
+    expect(
+      selectFleetProgress({ state: installing, starts, now: 0, local: { phase: "installing" } })
+        .waitingForThreads,
+    ).toBeNull();
+  });
+
   it("shows the local countdown only while this app's install step runs", () => {
     const installing = run(
       machine("a", { phase: "done" }),

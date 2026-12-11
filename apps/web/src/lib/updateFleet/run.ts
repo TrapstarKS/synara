@@ -190,6 +190,8 @@ export interface FleetRunEffects {
     mode: FleetRunMode,
     signal: AbortSignal,
     onState?: (state: LocalUpdateStepState) => void,
+    /** Aborted when the owner chooses "Update now" while this app waits for idle. */
+    installNow?: AbortSignal,
   ): Promise<LocalUpdateStepResult>;
   wait(ms: number, signal: AbortSignal): Promise<void>;
   now(): number;
