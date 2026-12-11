@@ -5,7 +5,8 @@
 // Exports: buildAllDevicesModel, resolveAllDevicesActivityIso, resolveAllDevicesWorkingSinceIso,
 //          formatAllDevicesElapsed, ALL_DEVICES_RECENT_LIMIT, ALL_DEVICES_LOCAL_COMPUTER_KEY
 //          Hubs: each Hub of any computer is one row. Working while a member runs; Recent
-//          while it has an unseen result. Its member threads are never listed on their own.
+//          once it finished: first those with an unseen result, then the latest quiet ones up
+//          to the recent limit. Its member threads are never listed on their own.
 
 import type { ProjectAgentSummary, ThreadId } from "@synara/contracts";
 
@@ -75,7 +76,7 @@ export interface AllDevicesModel {
   /** Hubs with running members, one row each; listed before the working threads. */
   workingHubs: AllDevicesHub[];
   working: SidebarThreadSummary[];
-  /** Hubs that finished with an unseen result; listed before the recent threads. */
+  /** Finished Hubs, unseen results first; listed before the recent threads. */
   recentHubs: AllDevicesHub[];
   /** Pinned, then unread, then the latest other rows up to the recent limit. */
   recent: SidebarThreadSummary[];
@@ -169,14 +170,20 @@ function needsYou(thread: SidebarThreadSummary, status: ThreadStatusPill | null)
   return status?.label === "Error" && hasUnseenCompletion(thread);
 }
 
-/** Groups the Hubs into rows: a Hub with running members is Working, a finished one Recent. */
+/**
+ * Groups the Hubs into rows: a Hub with running members is Working, a finished one Recent.
+ * A finished Hub whose result was already seen stays in Recent like a read thread, up to
+ * `recentLimit` finished Hubs in all; it never vanishes the moment its result is read.
+ */
 export function buildAllDevicesHubs(
   hubs: readonly AllDevicesHubInput[],
   statusOf: (thread: SidebarThreadSummary) => ThreadStatusPill | null,
   isInWorkingGrace?: (thread: SidebarThreadSummary) => boolean,
+  recentLimit = ALL_DEVICES_RECENT_LIMIT,
 ): { working: AllDevicesHub[]; finished: AllDevicesHub[] } {
   const working: AllDevicesHub[] = [];
-  const finished: AllDevicesHub[] = [];
+  const unseen: AllDevicesHub[] = [];
+  const quiet: AllDevicesHub[] = [];
   for (const hub of hubs) {
     const statuses = hub.statusThreads.map((thread) => statusOf(thread));
     const runningCount = hub.statusThreads.filter(
@@ -200,16 +207,18 @@ export function buildAllDevicesHubs(
       }, ""),
     };
     if (runningCount > 0) working.push(row);
-    else if (activity?.label === "Completed") finished.push(row);
+    else if (activity?.label === "Completed") unseen.push(row);
+    else quiet.push(row);
   }
   working.sort(
     (left, right) => right.runningCount - left.runningCount || left.key.localeCompare(right.key),
   );
-  finished.sort(
-    (left, right) =>
-      parseMs(right.activityIso) - parseMs(left.activityIso) || left.key.localeCompare(right.key),
-  );
-  return { working, finished };
+  const byLatestActivity = (left: AllDevicesHub, right: AllDevicesHub) =>
+    parseMs(right.activityIso) - parseMs(left.activityIso) || left.key.localeCompare(right.key);
+  unseen.sort(byLatestActivity);
+  quiet.sort(byLatestActivity);
+  const room = Math.max(0, recentLimit - unseen.length);
+  return { working, finished: [...unseen, ...quiet.slice(0, room)] };
 }
 
 export function buildAllDevicesModel(input: AllDevicesInput): AllDevicesModel {
@@ -244,6 +253,7 @@ export function buildAllDevicesModel(input: AllDevicesInput): AllDevicesModel {
     ),
     input.statusOf,
     input.isInWorkingGrace,
+    input.recentLimit,
   );
 
   const needs: SidebarThreadSummary[] = [];

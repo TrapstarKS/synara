@@ -484,6 +484,11 @@ interface ClaudeTurnState {
   readonly explicitCompaction?: { readonly nativeSessionId: string; boundaryObserved: boolean };
   // Set while a "Compacting context" progress row awaits its compact boundary.
   compactionInProgress?: boolean;
+  // Steers that arrived while the CLI was compacting. A message written to the
+  // CLI mid-compaction can leave it silent for good, and the model cannot read
+  // it before the compaction ends anyway, so it is held and written once the
+  // compaction ends (boundary, a non-compacting status, or the turn's end).
+  compactionHeldSteers?: SDKUserMessage[];
   readonly assistantTextBlocks: Map<number, AssistantTextBlockState>;
   readonly reasoningBlocks: Map<
     string,
@@ -768,6 +773,8 @@ interface ClaudeSessionContext {
   // Context-size warnings already emitted for this session (once per threshold).
   readonly emittedContextUsageWarnings: Set<string>;
   stopped: boolean;
+  // Root only. Clock time of the last SDK message of any kind (compaction stall watchdog).
+  lastSdkMessageAtMs?: number;
   // Unrecognized SDK message kinds already surfaced as a runtime warning. Newer
   // Claude SDKs stream high-frequency telemetry (e.g. `thinking_tokens`); de-duping
   // here keeps a single unknown kind from flooding the conversation timeline.
@@ -1054,6 +1061,8 @@ export interface ClaudeAdapterLiveOptions {
   readonly workflowRuntimePollIntervalMs?: number;
   // Waits before each automatic retry of an edge-blocked turn. Tests shrink them.
   readonly edgeBlockRetryDelaysMs?: ReadonlyArray<number>;
+  // How long a compacting CLI may stay silent before its turn fails. Tests shrink it.
+  readonly compactionStallTimeoutMs?: number;
   // Refreshes the stored Claude login before an expired-login turn is retried.
   // Defaults to `claude auth status` under the shared auth-status lock.
   readonly refreshClaudeCredential?: (input: {
@@ -2009,6 +2018,15 @@ const CLAUDE_INTERRUPT_TIMEOUT = Duration.seconds(10);
 // Moving foreground work aside for a steer is best effort: the steer is already
 // queued, so a wedged CLI must not hold the stream handler that requested it.
 const CLAUDE_STEER_BACKGROUND_TIMEOUT = Duration.seconds(10);
+// A compaction is one summarizing model request; it normally ends within a few
+// minutes. A CLI that has said nothing at all for this long while compacting,
+// with no tool running, is wedged: the turn fails visibly and the process is
+// replaced instead of leaving the thread "working" until someone notices.
+export const CLAUDE_COMPACTION_STALL_TIMEOUT_MS = 10 * 60_000;
+// Checks run this many times per timeout window.
+const CLAUDE_COMPACTION_STALL_CHECKS_PER_WINDOW = 20;
+export const CLAUDE_COMPACTION_STALL_ERROR =
+  "Claude stopped responding while compacting the conversation context, so Synara ended this turn and restarted the Claude session. Send your message again to continue.";
 export const buildEmbeddedClaudeSystemPromptAppend = (
   gatewayControlAvailable: boolean,
   enableComputerControl = false,
@@ -3778,7 +3796,82 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           },
           providerRefs: nativeProviderRefs(context),
         });
+        if (context.subagentRoot === undefined) {
+          yield* watchCompactionStall(context, turnState.turnId);
+        }
       });
+
+    // Writes the steers held during a compaction to the CLI, in arrival order.
+    // A stopped session drops them with the rest of its prompt queue.
+    const releaseCompactionHeldSteers = (context: ClaudeSessionContext): void => {
+      const turnState = context.turnState;
+      const held = turnState?.compactionHeldSteers;
+      if (!turnState || !held) return;
+      delete turnState.compactionHeldSteers;
+      if (context.stopped) return;
+      for (const message of held) {
+        Queue.offerUnsafe(context.promptQueue, { type: "message", message });
+      }
+    };
+
+    // Bounded detection of a CLI that went silent mid-compaction. It only acts
+    // while the same turn is still compacting with no tool running and the CLI
+    // has sent nothing at all for CLAUDE_COMPACTION_STALL_TIMEOUT; any message,
+    // the boundary, or the turn's end disarms it.
+    const watchCompactionStall = (context: ClaudeSessionContext, turnId: TurnId) =>
+      Effect.gen(function* () {
+        const armedAtMs = yield* Clock.currentTimeMillis;
+        const timeoutMs = options?.compactionStallTimeoutMs ?? CLAUDE_COMPACTION_STALL_TIMEOUT_MS;
+        const checkInterval = Duration.millis(
+          Math.max(1, Math.floor(timeoutMs / CLAUDE_COMPACTION_STALL_CHECKS_PER_WINDOW)),
+        );
+        while (true) {
+          yield* Effect.sleep(checkInterval);
+          const current = context.turnState;
+          if (
+            context.stopped ||
+            sessions.get(context.session.threadId) !== context ||
+            current?.turnId !== turnId ||
+            current.compactionInProgress !== true
+          ) {
+            return;
+          }
+          const nowMs = yield* Clock.currentTimeMillis;
+          const quietSinceMs = Math.max(armedAtMs, context.lastSdkMessageAtMs ?? 0);
+          if (
+            nowMs - quietSinceMs < timeoutMs ||
+            context.inFlightTools.size > 0 ||
+            context.pendingTurnRetry?.turnId === turnId
+          ) {
+            continue;
+          }
+          const undelivered = current.compactionHeldSteers?.length ?? 0;
+          delete current.compactionHeldSteers;
+          yield* Effect.logWarning("claude.compaction.stalled", {
+            threadId: context.session.threadId,
+            turnId,
+            quietForMs: nowMs - quietSinceMs,
+            undeliveredSteers: undelivered,
+          });
+          const errorMessage =
+            undelivered > 0
+              ? `${CLAUDE_COMPACTION_STALL_ERROR} ${undelivered === 1 ? "1 message" : `${undelivered} messages`} sent during the compaction did not reach Claude.`
+              : CLAUDE_COMPACTION_STALL_ERROR;
+          yield* emitRuntimeError(context, errorMessage);
+          yield* completeTurn(context, "failed", errorMessage);
+          // The wedged process cannot be trusted with the next prompt; the next
+          // message starts a fresh one that resumes the native session.
+          yield* stopSessionInternal(context, { emitExitEvent: true }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("claude.compaction.stall_stop_failed", {
+                threadId: context.session.threadId,
+                cause: Cause.pretty(cause),
+              }),
+            ),
+          );
+          return;
+        }
+      }).pipe(Effect.forkIn(adapterScope), Effect.asVoid);
 
     const emitFailedCompactionProgress = (
       context: ClaudeSessionContext,
@@ -4324,8 +4417,10 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
     ): Effect.Effect<void> =>
       Effect.gen(function* () {
         // Only the live turn owns steers. One the CLI still holds runs as its
-        // own next turn, where foreground work no longer delays it.
+        // own next turn, where foreground work no longer delays it. Steers held
+        // for a compaction that never reported its end go the same way.
         context.pendingSteers.clear();
+        releaseCompactionHeldSteers(context);
         // An admitted launch that another hook or the permission check denied
         // never starts and gets no post-tool hook; free its slot at turn end.
         if (context.subagentRoot === undefined) {
@@ -6864,6 +6959,8 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           }
           case "status":
             if (message.status === "compacting") yield* emitCompactionProgress(context);
+            // Any other status means the CLI is no longer compacting.
+            else releaseCompactionHeldSteers(context);
             yield* offerRuntimeEvent(context, {
               ...base,
               type: "session.state.changed",
@@ -6879,6 +6976,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               context.turnState.explicitCompaction.boundaryObserved = true;
             }
             if (context.turnState) context.turnState.compactionInProgress = false;
+            releaseCompactionHeldSteers(context);
             // The summary may drop the main TrapFast block; resend it next turn.
             context.trapFast = { ...context.trapFast, mainDelivered: false };
             context.autoDelegationGuidanceDelivered = false;
@@ -7591,6 +7689,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
       message: SDKMessage,
     ): Effect.Effect<void, ProviderAdapterProcessError> =>
       Effect.gen(function* () {
+        context.lastSdkMessageAtMs = yield* Clock.currentTimeMillis;
         yield* logNativeSdkMessage(context, message);
 
         // Claude also sets parent_tool_use_id on async Bash progress, so route only
@@ -10567,7 +10666,8 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           // The queue is unbounded. Keep ownership validation and admission in
           // one callback so cooperative yielding cannot admit this steer to T2.
           const admission = yield* Effect.sync(() => {
-            if (!originalTurn()) return "stale";
+            const current = originalTurn();
+            if (!current) return "stale";
             const pending = context.pendingTurnRetry;
             const waitingSteers =
               pending?.turnId === liveTurnState.turnId
@@ -10575,6 +10675,8 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                 : undefined;
             if (waitingSteers) {
               waitingSteers.push(steerMessage);
+            } else if (current.compactionInProgress === true) {
+              (current.compactionHeldSteers ??= []).push(steerMessage);
             } else if (
               !Queue.offerUnsafe(context.promptQueue, { type: "message", message: steerMessage })
             ) {

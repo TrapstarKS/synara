@@ -1053,6 +1053,50 @@ tests("Hub work provenance, ownership and lifecycle", (it) => {
       }),
   );
 
+  it.effect("fails an item whose worker turn was interrupted before it reported a result", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("interrupted-without-result");
+      yield* h.service.submit(h.input);
+      const claimed = yield* h.service.claimNext(h.projectId);
+      yield* h.service.attachWorker({ workItemId: claimed!.id, workerThreadId: h.workerId });
+      // While the turn still runs the item stays working and holds its slot.
+      h.setShells([
+        finishedShell(
+          h,
+          { session: { status: "running", updatedAt: now, activeTurnId: null, lastError: null } },
+          { state: "running", completedAt: null },
+        ),
+      ]);
+      yield* h.service.reconcile(h.projectId);
+      assert.equal((yield* h.repository.get(claimed!.id))?.state, "working");
+      // The provider went silent mid-compaction and the turn ended interrupted.
+      h.setShells([
+        finishedShell(
+          h,
+          {
+            session: { status: "interrupted", updatedAt: now, activeTurnId: null, lastError: null },
+          },
+          { state: "interrupted" },
+        ),
+      ]);
+      yield* h.service.reconcile(h.projectId);
+      const failed = yield* h.repository.get(claimed!.id);
+      assert.equal(failed?.state, "failed");
+      assert.equal(failed?.slotHeld, false);
+      assert.include(failed?.resultSummary ?? "", "interrupted before it reported a result");
+      // Reconciling again changes nothing, and a follow-up can still reopen it.
+      yield* h.service.reconcile(h.projectId);
+      assert.equal((yield* h.repository.get(claimed!.id))?.revision, failed?.revision);
+      assert.isNotNull(
+        yield* h.service.admitFollowup({
+          threadId: h.workerId,
+          commandId: CommandId.makeUnsafe("after-interrupt:send"),
+          messageId: "after-interrupt:message",
+        }),
+      );
+    }),
+  );
+
   it.effect("does not cancel finished work when its worker thread is archived or removed", () =>
     Effect.gen(function* () {
       const h = yield* harness("completed-not-cancelled");

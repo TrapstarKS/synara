@@ -319,7 +319,7 @@ describe("All devices hub rows", () => {
     expect(ids(model.recent)).not.toContain("hub-done");
   });
 
-  it("omits a quiet Hub entirely and keeps its members out of every section", () => {
+  it("keeps a finished Hub whose result was seen in Recent, without its members", () => {
     const model = buildAllDevicesModel({
       threads: everything,
       statusOf,
@@ -328,7 +328,9 @@ describe("All devices hub rows", () => {
       hubs: [quietHub],
     });
     expect(model.workingHubs).toEqual([]);
-    expect(model.recentHubs).toEqual([]);
+    // Reading the result must not make the finished Hub disappear from the view.
+    expect(model.recentHubs.map((row) => [row.key, row.runningCount])).toEqual([["quiet", 0]]);
+    expect(model.recentHubs[0]?.activity).toBeNull();
     const listed = [...model.needsYou, ...model.working, ...model.recent, ...model.settled];
     expect(ids(listed)).not.toContain("hub-quiet-a");
     expect(ids(listed)).not.toContain("hub-quiet-b");
@@ -411,5 +413,26 @@ describe("buildAllDevicesHubs", () => {
     expect(result.working.map((row) => row.key)).toEqual(["two", "one"]);
     expect(result.finished.map((row) => row.key)).toEqual(["new", "old"]);
     expect(result.finished[0]?.activityIso).toBe(resolveAllDevicesActivityIso(newerDone));
+  });
+
+  it("lists unseen Hubs first, then the latest quiet ones up to the recent limit", () => {
+    const hubOf = (thread: SidebarThreadSummary): AllDevicesHubInput => ({
+      key: String(thread.id),
+      name: String(thread.id),
+      computerKey: ALL_DEVICES_LOCAL_COMPUTER_KEY,
+      hostName: null,
+      coordinatorThreadId: thread.id,
+      statusThreads: [thread],
+      summary: null,
+      onOpen: () => undefined,
+    });
+    const hubs = [
+      hubOf(makeThread("quiet-new", "read", 1)),
+      hubOf(makeThread("quiet-mid", "read", 20)),
+      hubOf(makeThread("quiet-old", "read", 90)),
+      hubOf(makeThread("unseen-old", "unread", 60)),
+    ];
+    const result = buildAllDevicesHubs(hubs, statusOf, undefined, 3);
+    expect(result.finished.map((row) => row.key)).toEqual(["unseen-old", "quiet-new", "quiet-mid"]);
   });
 });

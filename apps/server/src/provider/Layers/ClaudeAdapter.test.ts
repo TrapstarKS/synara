@@ -81,6 +81,7 @@ import { ClaudeAdapter, type ClaudeAdapterShape } from "../Services/ClaudeAdapte
 import {
   buildEmbeddedClaudeSystemPromptAppend,
   CLAUDE_AUTO_DELEGATION_BLOCK,
+  CLAUDE_COMPACTION_STALL_ERROR,
   claudeHomeEnvironment,
   makeClaudeAdapterLive as makeClaudeAdapterLiveBase,
   type ClaudeAdapterLiveOptions,
@@ -498,6 +499,7 @@ function makeHarness(config?: {
   readonly baseDir?: string;
   readonly workflowRuntimePollIntervalMs?: number;
   readonly edgeBlockRetryDelaysMs?: ReadonlyArray<number>;
+  readonly compactionStallTimeoutMs?: number;
   readonly refreshClaudeCredential?: ClaudeAdapterLiveOptions["refreshClaudeCredential"];
   readonly onCreate?: (options: ClaudeQueryOptions) => void;
 }) {
@@ -532,6 +534,9 @@ function makeHarness(config?: {
       : {}),
     ...(config?.edgeBlockRetryDelaysMs !== undefined
       ? { edgeBlockRetryDelaysMs: config.edgeBlockRetryDelaysMs }
+      : {}),
+    ...(config?.compactionStallTimeoutMs !== undefined
+      ? { compactionStallTimeoutMs: config.compactionStallTimeoutMs }
       : {}),
     ...(config?.refreshClaudeCredential
       ? { refreshClaudeCredential: config.refreshClaudeCredential }
@@ -746,6 +751,15 @@ function emitExpiredLoginLeg(
     text: "Failed to authenticate. API Error: 401 OAuth access token has expired. Re-authenticate to continue.",
     usage,
   });
+}
+
+/** Text of a prompt the adapter wrote to the Claude CLI. */
+function writtenPromptText(message: IteratorResult<SDKUserMessage>): string | undefined {
+  if (message.done) return undefined;
+  const content = message.value.message.content;
+  if (typeof content === "string") return content;
+  const first = content[0];
+  return first?.type === "text" ? first.text : undefined;
 }
 
 function emitCompactionBoundary(
@@ -13270,6 +13284,186 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
       );
     },
   );
+
+  describe("a message that arrives while Claude compacts", () => {
+    const nativeSessionId = "550e8400-e29b-41d4-a716-446655440000";
+    const promptText = writtenPromptText;
+    // Real time: the prompt iterator is a promise the TestClock does not drive.
+    const settlesSoon = (promise: Promise<unknown>) =>
+      Effect.promise(
+        () =>
+          new Promise<boolean>((resolve) => {
+            promise.then(
+              () => resolve(true),
+              () => resolve(true),
+            );
+            setTimeout(() => resolve(false), 50);
+          }),
+      );
+    // Starts a turn and returns once the adapter has published its compaction row.
+    const startCompactingTurn = (harness: ReturnType<typeof makeHarness>) =>
+      Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        const events: Array<ProviderRuntimeEvent> = [];
+        const compacting = yield* Deferred.make<void>();
+        const exited = yield* Deferred.make<void>();
+        yield* adapter.streamEvents.pipe(
+          Stream.runForEach((event) => {
+            events.push(event);
+            if (event.type === "session.exited") return Deferred.succeed(exited, undefined);
+            return event.type === "item.updated" && event.payload.itemType === "context_compaction"
+              ? Deferred.succeed(compacting, undefined)
+              : Effect.void;
+          }),
+          Effect.forkChild,
+        );
+        const session = yield* adapter.startSession({
+          threadId: THREAD_ID,
+          provider: "claudeAgent",
+          runtimeMode: "full-access",
+          resumeCursor: { resume: nativeSessionId },
+        });
+        const turn = yield* adapter.sendTurn({
+          threadId: session.threadId,
+          input: "Hub delegation",
+          attachments: [],
+        });
+        const iterator = harness.getLastCreateQueryInput()!.prompt[Symbol.asyncIterator]();
+        assert.equal(promptText(yield* Effect.promise(() => iterator.next())), "Hub delegation");
+        harness.query.emit({
+          type: "system",
+          subtype: "status",
+          status: "compacting",
+          session_id: nativeSessionId,
+          uuid: "auto-compacting",
+        } as unknown as SDKMessage);
+        yield* Deferred.await(compacting);
+        return { adapter, events, exited, iterator, session, turn };
+      });
+
+    it.effect("holds the steer until the compaction ends, then writes it to Claude", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const { adapter, iterator, session, turn } = yield* startCompactingTurn(harness);
+        const steered = yield* adapter.steerTurn({
+          threadId: session.threadId,
+          input: "Second hub delegation",
+          attachments: [],
+        });
+        assert.equal(String(steered.turnId), String(turn.turnId));
+
+        const next = iterator.next();
+        assert.isFalse(yield* settlesSoon(next), "the steer reached Claude mid-compaction");
+
+        emitCompactionBoundary(harness.query, nativeSessionId, "auto-boundary", {
+          trigger: "auto",
+        });
+        assert.equal(promptText(yield* Effect.promise(() => next)), "Second hub delegation");
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    });
+
+    it.effect("writes a held steer when the turn ends without a compaction boundary", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const { adapter, iterator, session } = yield* startCompactingTurn(harness);
+        yield* adapter.steerTurn({
+          threadId: session.threadId,
+          input: "Child thread update",
+          attachments: [],
+        });
+        const next = iterator.next();
+        assert.isFalse(yield* settlesSoon(next));
+        emitSuccessResult(harness.query, nativeSessionId, "result-without-boundary", {
+          input_tokens: 1,
+          output_tokens: 0,
+        });
+        // The CLI runs it as its own next turn, as with any steer it had not read.
+        assert.equal(promptText(yield* Effect.promise(() => next)), "Child thread update");
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    });
+
+    // The watchdog runs on the adapter's own (real) clock; tests shrink its window.
+    const realSleep = (ms: number) =>
+      Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+
+    it.effect("fails the turn and replaces the process when Claude stays silent", () => {
+      const harness = makeHarness({ compactionStallTimeoutMs: 200 });
+      return Effect.gen(function* () {
+        const { adapter, events, exited, session, turn } = yield* startCompactingTurn(harness);
+        yield* adapter.steerTurn({
+          threadId: session.threadId,
+          input: "Second hub delegation",
+          attachments: [],
+        });
+
+        yield* Deferred.await(exited);
+        const completed = events.find((event) => event.type === "turn.completed");
+        assert.equal(completed?.type, "turn.completed");
+        if (completed?.type === "turn.completed") {
+          assert.equal(String(completed.turnId), String(turn.turnId));
+          assert.equal(completed.payload.state, "failed");
+          assert.include(completed.payload.errorMessage ?? "", CLAUDE_COMPACTION_STALL_ERROR);
+          assert.include(completed.payload.errorMessage ?? "", "1 message");
+        }
+        // The spinner row closes and the wedged process is retired.
+        assert.isDefined(
+          events.find(
+            (event) =>
+              event.type === "item.completed" && event.payload.itemType === "context_compaction",
+          ),
+        );
+        assert.isFalse(yield* adapter.hasSession(THREAD_ID));
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    });
+
+    it.effect("keeps a compaction alive while Claude still sends messages", () => {
+      const harness = makeHarness({ compactionStallTimeoutMs: 200 });
+      return Effect.gen(function* () {
+        const { adapter, events } = yield* startCompactingTurn(harness);
+        // Background work keeps talking while the main conversation compacts.
+        for (let beat = 0; beat < 6; beat += 1) {
+          yield* realSleep(80);
+          harness.query.emit({
+            type: "system",
+            subtype: "status",
+            status: "compacting",
+            session_id: nativeSessionId,
+            uuid: `still-compacting-${beat}`,
+          } as unknown as SDKMessage);
+        }
+        assert.isUndefined(events.find((event) => event.type === "turn.completed"));
+        assert.isTrue(yield* adapter.hasSession(THREAD_ID));
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    });
+
+    it.effect("leaves a compaction alone once its boundary arrives", () => {
+      const harness = makeHarness({ compactionStallTimeoutMs: 100 });
+      return Effect.gen(function* () {
+        const { adapter, events } = yield* startCompactingTurn(harness);
+        emitCompactionBoundary(harness.query, nativeSessionId, "auto-boundary-ok", {
+          trigger: "auto",
+        });
+        yield* realSleep(400);
+        assert.isUndefined(events.find((event) => event.type === "turn.completed"));
+        assert.isTrue(yield* adapter.hasSession(THREAD_ID));
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    });
+  });
 
   it.effect.each([
     { boundary: true, expected: ["item.updated"] },

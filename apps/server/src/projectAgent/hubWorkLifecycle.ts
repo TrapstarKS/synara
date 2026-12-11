@@ -50,16 +50,31 @@ function admissionHasSettled(input: HubWorkLifecycleInput): boolean {
  * work being tracked: an admitted follow-up only owns turns that began or ended after the
  * admission, so an older completed turn never finishes a follow-up that has not run yet.
  */
-function latestTurnFinishedWork(input: HubWorkLifecycleInput): boolean {
+function latestTurnOwnedByWork(input: HubWorkLifecycleInput): boolean {
   const { record, shell } = input;
   const turn = shell?.latestTurn;
-  if (!turn || turn.state !== "completed") return false;
+  if (!turn) return false;
   if (record.admittedAt === null) return true;
   return (
     turn.requestedAt >= record.admittedAt ||
     (turn.completedAt !== null && turn.completedAt >= record.admittedAt)
   );
 }
+
+function latestTurnFinishedWork(input: HubWorkLifecycleInput): boolean {
+  return input.shell?.latestTurn?.state === "completed" && latestTurnOwnedByWork(input);
+}
+
+/** The worker filed a structured result during the latest turn. */
+function reportedDuringLatestTurn(input: HubWorkLifecycleInput): boolean {
+  const { shell, worker } = input;
+  return Boolean(
+    worker?.resultAt && shell?.latestTurn && worker.resultAt >= shell.latestTurn.requestedAt,
+  );
+}
+
+const INTERRUPTED_WITHOUT_RESULT =
+  "The worker's turn was interrupted before it reported a result (stopped, lost its session, or stalled).";
 
 function completedUpdate(input: HubWorkLifecycleInput): Partial<HubWorkRecord> {
   const { record, shell, worker } = input;
@@ -125,5 +140,13 @@ export function resolveHubWorkLifecycle(
   // whether or not the worker also filed a structured report. A completed item stays
   // open for follow-ups (admission accepts it) but is no longer reported as idle.
   if (latestTurnFinishedWork(input)) return { ...update, ...completedUpdate(input) };
+  // An interrupted turn (a stop, a lost session, a stalled provider) ended the work.
+  // Without a filed result it failed: reporting it as idle kept it counted as
+  // unfinished work nobody would ever pick up. A follow-up can still reopen it.
+  if (shell.latestTurn?.state === "interrupted" && latestTurnOwnedByWork(input)) {
+    return reportedDuringLatestTurn(input)
+      ? { ...update, ...completedUpdate(input) }
+      : { ...update, state: "failed", resultSummary: INTERRUPTED_WITHOUT_RESULT };
+  }
   return { ...update, state: "idle" };
 }
