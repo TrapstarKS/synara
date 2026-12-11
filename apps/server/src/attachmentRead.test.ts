@@ -7,7 +7,7 @@ import { SERVER_READ_ATTACHMENT_MAX_BYTES } from "@synara/contracts";
 import { Effect, Layer, Option } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { readAttachmentImage, sniffRasterImageMimeType } from "./attachmentRead";
+import { readAttachmentImage, readFileImage, sniffRasterImageMimeType } from "./attachmentRead";
 import { ServerConfig, type ServerConfigShape } from "./config";
 import {
   ManagedAttachmentRepository,
@@ -74,5 +74,45 @@ describe("readAttachmentImage", () => {
     PNG.copy(large);
     await FS.writeFile(Path.join(attachmentsDir, "large.png"), large);
     expect(await read("large")).toEqual({ refusal: "too-large" });
+  });
+});
+
+describe("readFileImage", () => {
+  it("reads an absolute image path and a relative one inside the thread folder", async () => {
+    await FS.mkdir(Path.join(attachmentsDir, "docs"));
+    await FS.writeFile(Path.join(attachmentsDir, "docs", "shot.png"), PNG);
+    const expected = { result: { mimeType: "image/png", dataBase64: PNG.toString("base64") } };
+    expect(await readFileImage({ path: Path.join(attachmentsDir, "docs", "shot.png") })).toEqual(
+      expected,
+    );
+    expect(await readFileImage({ path: "docs/shot.png", cwd: attachmentsDir })).toEqual(expected);
+  });
+
+  it("keeps a relative path inside its folder and refuses what is not an image", async () => {
+    const outside = await FS.mkdtemp(Path.join(OS.tmpdir(), "synara-file-image-outside-"));
+    try {
+      await FS.writeFile(Path.join(outside, "secret.png"), PNG);
+      await FS.symlink(Path.join(outside, "secret.png"), Path.join(attachmentsDir, "link.png"));
+      expect(
+        await readFileImage({
+          path: `../${Path.basename(outside)}/secret.png`,
+          cwd: attachmentsDir,
+        }),
+      ).toEqual({ refusal: "not-found" });
+      expect(await readFileImage({ path: "link.png", cwd: attachmentsDir })).toEqual({
+        refusal: "not-found",
+      });
+      // A relative path needs an absolute folder to resolve against.
+      expect(await readFileImage({ path: "link.png" })).toEqual({ refusal: "not-found" });
+    } finally {
+      await FS.rm(outside, { recursive: true, force: true });
+    }
+    await FS.writeFile(Path.join(attachmentsDir, "notes.png"), "# not an image");
+    expect(await readFileImage({ path: Path.join(attachmentsDir, "notes.png") })).toEqual({
+      refusal: "unsupported-type",
+    });
+    expect(await readFileImage({ path: Path.join(attachmentsDir, "missing.png") })).toEqual({
+      refusal: "not-found",
+    });
   });
 });

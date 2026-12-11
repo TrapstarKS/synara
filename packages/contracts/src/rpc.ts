@@ -566,6 +566,7 @@ import {
   ServerGetComposerCatalogResult,
   ServerReadAttachmentInput,
   ServerReadAttachmentResult,
+  ServerReadFileImageInput,
   ServerUploadAttachmentInput,
   ServerUploadAttachmentResult,
   ServerConsumeCodexResetCreditInput,
@@ -1733,6 +1734,12 @@ export const WsServerGetComposerCatalogRpc = Rpc.make(WS_METHODS.serverGetCompos
 
 export const WsServerReadAttachmentRpc = Rpc.make(WS_METHODS.serverReadAttachment, {
   payload: ServerReadAttachmentInput,
+  success: ServerReadAttachmentResult,
+  error: WsRpcError,
+});
+
+export const WsServerReadFileImageRpc = Rpc.make(WS_METHODS.serverReadFileImage, {
+  payload: ServerReadFileImageInput,
   success: ServerReadAttachmentResult,
   error: WsRpcError,
 });
@@ -3386,6 +3393,7 @@ const WsServerProviderFeatureRpcGroup = RpcGroup.make(
   WsServerGetEnvironmentRpc,
   WsServerGetComposerCatalogRpc,
   WsServerReadAttachmentRpc,
+  WsServerReadFileImageRpc,
   WsServerUploadAttachmentRpc,
   WsServerDesktopUpdateStatusRpc,
   WsServerDesktopUpdateRpc,

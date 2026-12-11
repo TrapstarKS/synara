@@ -926,6 +926,17 @@ export const ServerReadAttachmentResult = Schema.Struct({
 export type ServerReadAttachmentResult = typeof ServerReadAttachmentResult.Type;
 
 /**
+ * A paired computer shows one image file of this one (a markdown image or a file link in a
+ * thread of this computer) through its bridge: same bytes, ceiling and raster-only rule as
+ * `server.readAttachment`. `path` is absolute, or relative to `cwd`.
+ */
+export const ServerReadFileImageInput = Schema.Struct({
+  path: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
+  cwd: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096))),
+});
+export type ServerReadFileImageInput = typeof ServerReadFileImageInput.Type;
+
+/**
  * A paired computer attaches an image or file to a message for a thread of this one
  * (`server.uploadAttachment`). The bridge carries only WebSocket frames, never HTTP uploads, so
  * the bytes travel base64-encoded in one request. The ceiling keeps that frame below the

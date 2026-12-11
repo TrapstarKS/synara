@@ -19,6 +19,7 @@ import {
 } from "../chatRouteRestore";
 import { EnvironmentId, ThreadId } from "@synara/contracts";
 import ChatView from "../components/ChatView";
+import { PeerFileOpenerProvider } from "../components/chat/PeerFilePreviewSheet";
 import { SplashScreen } from "../components/SplashScreen";
 import { EnvironmentApiProvider } from "../lib/peers/EnvironmentApiProvider";
 import { usePeerThreadSubscription } from "../lib/peers/PeerEnvironmentSubscriptions";
@@ -95,8 +96,12 @@ function PeerChatSurface(props: { environmentId: EnvironmentId; threadId: Thread
   usePeerThreadSubscription(online ? props.environmentId : null, props.threadId);
   return (
     <EnvironmentApiProvider environmentId={props.environmentId}>
-      {/* Keyed so switching computers never carries one chat's view state into another. */}
-      <ChatView key={props.environmentId} threadId={props.threadId} />
+      {/* File links open in a read-only sheet that reads through the peer, since this route has
+          no workspace dock of its own. */}
+      <PeerFileOpenerProvider environmentId={props.environmentId} threadId={props.threadId}>
+        {/* Keyed so switching computers never carries one chat's view state into another. */}
+        <ChatView key={props.environmentId} threadId={props.threadId} />
+      </PeerFileOpenerProvider>
     </EnvironmentApiProvider>
   );
 }

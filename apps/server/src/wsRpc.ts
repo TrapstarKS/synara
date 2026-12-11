@@ -198,7 +198,7 @@ import {
   isTrustedLocalServerToken,
   runWithRemoteAdmission,
 } from "./auth/remoteAccess";
-import { readAttachmentImage } from "./attachmentRead";
+import { readAttachmentImage, readFileImage } from "./attachmentRead";
 import { ManagedAttachmentRepository } from "./persistence/Services/ManagedAttachments";
 import {
   ServerAuth,
@@ -3722,6 +3722,26 @@ const makeWsRpcHandlersLayer = () =>
                           : read.refusal === "unsupported-type"
                             ? "Only images can be shown on another computer."
                             : "Attachment not found.",
+                      retryable: false,
+                    }),
+                  ),
+            ),
+          ),
+        // A paired computer's way to show an image file of this computer (markdown images and
+        // file links of a thread here); read-only, bounded, raster-only.
+        [WS_METHODS.serverReadFileImage]: (input) =>
+          Effect.promise(() => readFileImage(input)).pipe(
+            Effect.flatMap((read) =>
+              "result" in read
+                ? Effect.succeed(read.result)
+                : Effect.fail(
+                    new WsRpcError({
+                      message:
+                        read.refusal === "too-large"
+                          ? "The image is too large to show on another computer."
+                          : read.refusal === "unsupported-type"
+                            ? "Only images can be shown on another computer."
+                            : "Image file not found.",
                       retryable: false,
                     }),
                   ),

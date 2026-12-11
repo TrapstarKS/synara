@@ -247,6 +247,8 @@ export function LocalImageErrorCard(props: {
 export function LocalImagePreview(props: {
   src: string;
   cwd: string | null | undefined;
+  /** A URL that already serves the bytes (a paired computer's file); skips the local route. */
+  resourceUrl?: string | undefined;
   previewGrant?: string | null | undefined;
   cacheKey?: string | number | undefined;
   alt: string;
@@ -260,6 +262,7 @@ export function LocalImagePreview(props: {
   const { downloadUrl, downloadName, status, imgProps } = useLocalImagePreview({
     src: props.src,
     cwd: props.cwd,
+    resourceUrl: props.resourceUrl,
     previewGrant: props.previewGrant,
     cacheKey: props.cacheKey,
     onPreviewReady: props.onPreviewReady,

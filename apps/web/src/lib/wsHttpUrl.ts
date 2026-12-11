@@ -236,6 +236,21 @@ export function toPeerAttachmentPreviewUrl(environmentId: string, attachmentId: 
   );
 }
 
+/**
+ * An image file of a paired computer (a markdown image or file link of one of its threads),
+ * read through this computer's bridge. `path` is the owner's path: absolute, or relative to
+ * `cwd`, the owner's workspace.
+ */
+export function toPeerFileImageUrl(
+  environmentId: string,
+  path: string,
+  cwd?: string | null | undefined,
+): string {
+  const query = new URLSearchParams({ path });
+  if (cwd) query.set("cwd", cwd);
+  return resolveWsHttpUrl(`/peers/${encodeURIComponent(environmentId)}/file-image?${query}`);
+}
+
 const MANAGED_ATTACHMENT_ID_PATTERN = /^att_v2_[0-9a-f]{32}$/;
 
 /**

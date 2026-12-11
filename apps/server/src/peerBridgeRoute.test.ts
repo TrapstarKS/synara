@@ -38,6 +38,7 @@ import {
   bindPeerIdentityInCompanion,
   decodePeerAttachmentImage,
   peerAttachmentIdParam,
+  peerFileImageQuery,
   MOBILE_BRIDGE_SECRET_HEADER,
   peerBridgeLinkUrl,
   makePeerBridgeRouteLayer,
@@ -812,5 +813,25 @@ describe("peer feature link query", () => {
         new URLSearchParams("x-synara-client-build=0.0.0&token=fixture"),
       ),
     ).toBe("ws://127.0.0.1:1/mobile/bridge/peer-1/ws/bootstrap");
+  });
+});
+
+describe("peer bridge file image query", () => {
+  it("reads the path and optional folder from the query", () => {
+    expect(peerFileImageQuery("/peers/env/file-image?path=%2FUsers%2Fme%2Fshot.png")).toEqual({
+      path: "/Users/me/shot.png",
+    });
+    expect(peerFileImageQuery("/peers/env/file-image?path=docs%2Fa.png&cwd=%2Frepo")).toEqual({
+      path: "docs/a.png",
+      cwd: "/repo",
+    });
+  });
+
+  it("refuses a missing, oversized or NUL-carrying path", () => {
+    expect(peerFileImageQuery("/peers/env/file-image")).toBeNull();
+    expect(peerFileImageQuery("/peers/env/file-image?path=%20")).toBeNull();
+    expect(peerFileImageQuery(`/peers/env/file-image?path=${"a".repeat(4097)}`)).toBeNull();
+    expect(peerFileImageQuery("/peers/env/file-image?path=a%00.png")).toBeNull();
+    expect(peerFileImageQuery("/peers/env/file-image?path=a.png&cwd=%2Fr%00")).toBeNull();
   });
 });

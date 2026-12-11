@@ -9,10 +9,14 @@
 // recognized by their bytes are returned, and only up to SERVER_READ_ATTACHMENT_MAX_BYTES,
 // so the reader can serve them from its own origin without running anything.
 
+import * as NodeFs from "node:fs/promises";
+import path from "node:path";
+
 import {
   SERVER_READ_ATTACHMENT_MAX_BYTES,
   type ServerReadAttachmentInput,
   type ServerReadAttachmentResult,
+  type ServerReadFileImageInput,
 } from "@synara/contracts";
 import { Effect, FileSystem, Option } from "effect";
 
@@ -87,3 +91,44 @@ export const readAttachmentImage = (input: ServerReadAttachmentInput) =>
       result: { mimeType, dataBase64: Buffer.from(bytes).toString("base64") },
     } as const satisfies { readonly result: ServerReadAttachmentResult };
   });
+
+/**
+ * `server.readFileImage`: one image file of this computer for a paired computer's window (a
+ * markdown image or a file link in a thread of this one). An absolute path is read as is (the
+ * owner lets paired computers read files); a relative one must stay inside `cwd`. Same size
+ * ceiling and raster-only rule as attachments.
+ */
+export async function readFileImage(
+  input: ServerReadFileImageInput,
+): Promise<
+  { readonly result: ServerReadAttachmentResult } | { readonly refusal: ReadAttachmentRefusal }
+> {
+  const requested = input.path.trim();
+  if (!requested || requested.includes("\0")) return { refusal: "not-found" };
+  let filePath: string;
+  if (path.isAbsolute(requested)) {
+    filePath = path.resolve(requested);
+  } else {
+    const cwd = input.cwd?.trim();
+    if (!cwd || !path.isAbsolute(cwd)) return { refusal: "not-found" };
+    const realCwd = await NodeFs.realpath(cwd).catch(() => null);
+    if (!realCwd) return { refusal: "not-found" };
+    filePath = path.resolve(realCwd, requested);
+    const realFile = await NodeFs.realpath(filePath).catch(() => null);
+    const inside = (target: string) => {
+      const relative = path.relative(realCwd, target);
+      return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
+    };
+    if (!realFile || !inside(filePath) || !inside(realFile)) return { refusal: "not-found" };
+  }
+  const info = await NodeFs.stat(filePath).catch(() => null);
+  if (!info?.isFile()) return { refusal: "not-found" };
+  if (info.size > SERVER_READ_ATTACHMENT_MAX_BYTES) return { refusal: "too-large" };
+  const bytes = await NodeFs.readFile(filePath).catch(() => null);
+  if (!bytes) return { refusal: "not-found" };
+  // The file may have grown between stat and read.
+  if (bytes.byteLength > SERVER_READ_ATTACHMENT_MAX_BYTES) return { refusal: "too-large" };
+  const mimeType = sniffRasterImageMimeType(bytes);
+  if (!mimeType) return { refusal: "unsupported-type" };
+  return { result: { mimeType, dataBase64: bytes.toString("base64") } };
+}

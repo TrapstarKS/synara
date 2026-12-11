@@ -20,7 +20,12 @@ import {
 import { createLocalFileClipboardSource } from "~/lib/desktopClipboard";
 import { showFileReferenceContextMenu } from "~/lib/fileReferenceContextMenu";
 import type { ProjectCreateLocalFilePreviewGrantResult } from "@synara/contracts";
-import { toAttachmentPreviewUrl } from "~/lib/wsHttpUrl";
+import {
+  toAttachmentPreviewUrl,
+  toPeerAttachmentPreviewUrl,
+  toPeerFileImageUrl,
+} from "~/lib/wsHttpUrl";
+import { useEnvironmentApi } from "~/lib/peers/EnvironmentApiProvider";
 import {
   isLocalPreviewGrantUsable,
   projectLocalPreviewGrantQueryOptions,
@@ -92,13 +97,21 @@ function GeneratedMarkdownImageContent(
       mounted.current = false;
     };
   }, []);
+  // A paired computer's thread names that computer's files: they load through this
+  // computer's bridge instead of the local preview route.
+  const environment = useEnvironmentApi();
+  const peerEnvironmentId = environment.kind === "peer" ? environment.environmentId : null;
   // Managed attachments retain their opaque host-bound URL; never send them through local-file RPCs.
   const resourceUrl = useMemo(
     () =>
       props.attachmentId
-        ? toAttachmentPreviewUrl(`/attachments/${encodeURIComponent(props.attachmentId)}`)
-        : undefined,
-    [props.attachmentId],
+        ? peerEnvironmentId
+          ? toPeerAttachmentPreviewUrl(peerEnvironmentId, props.attachmentId)
+          : toAttachmentPreviewUrl(`/attachments/${encodeURIComponent(props.attachmentId)}`)
+        : peerEnvironmentId
+          ? toPeerFileImageUrl(peerEnvironmentId, normalizeMarkdownImagePath(src), cwd)
+          : undefined,
+    [props.attachmentId, peerEnvironmentId, src, cwd],
   );
   const sourcePath = resourceUrl ? null : normalizeMarkdownImagePath(src);
   const [needsGrant, setNeedsGrant] = useState(false);

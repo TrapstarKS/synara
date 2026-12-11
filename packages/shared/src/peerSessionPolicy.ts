@@ -38,11 +38,14 @@ export const PEER_WS_METHOD_ACCESS = {
   editorDebugStart: "deny",
   editorDebugAction: "deny",
   editorDebugPoll: "deny",
-  projectsReadFile: "deny",
+  // Read-only file access for the owner's paired computers (owner decision 2026-12-11): file
+  // links and markdown files of a remote thread open in the reading window. Never writes.
+  projectsReadFile: "allow",
   projectsSubscribeFileChange: "deny",
   projectsResolveWorkspaceFileReferences: "deny",
   projectsResolveOutOfRootFileReference: "deny",
-  projectsCreateLocalFilePreviewGrant: "deny",
+  // A read grant for an absolute path outside the thread's workspace, used by projectsReadFile.
+  projectsCreateLocalFilePreviewGrant: "allow",
   projectsWriteFile: "deny",
   projectsRunDevServer: "deny",
   projectsStopDevServer: "deny",
@@ -105,6 +108,8 @@ export const PEER_WS_METHOD_ACCESS = {
   serverGetComposerCatalog: "allow",
   // Images of a thread the peer already reads, bounded and raster-only (DEV-54).
   serverReadAttachment: "allow",
+  // Image files of this computer (markdown images, file links), bounded and raster-only.
+  serverReadFileImage: "allow",
   // Attaches an image or file to a message for a thread of this computer: bounded, raster-only
   // images, staged for the sending session like the HTTP upload a local window uses.
   serverUploadAttachment: "allow",
@@ -348,7 +353,8 @@ export const PEER_WS_METHOD_ACCESS = {
   remoteThreadHandoffExport: "deny",
   remoteThreadHandoffReceive: "deny",
   remoteThreadHandoffWorkspace: "deny",
-  projectsResolveEntry: "deny",
+  // File or folder check before a file link opens; read-only.
+  projectsResolveEntry: "allow",
   filesystemCreateFolder: "deny",
   serverGetMcpConnectorProposal: "allow",
   serverCompleteMcpConnectorAuthorization: "deny",

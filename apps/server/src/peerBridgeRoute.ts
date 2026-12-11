@@ -97,6 +97,9 @@ export const PEER_BRIDGE_WS_PATH = "/peers/:environmentId/ws";
 export const PEER_BRIDGE_NEGOTIATE_PATH = "/peers/:environmentId/ws/negotiate";
 /** The bridge's only HTTP read (DEV-54): a conversation image, fetched over the WS link. */
 export const PEER_BRIDGE_ATTACHMENT_PATH = "/peers/:environmentId/attachments/:attachmentId";
+/** An image file of the peer, by `path` (absolute, or relative to `cwd`) in the query. */
+export const PEER_BRIDGE_FILE_IMAGE_PATH = "/peers/:environmentId/file-image";
+const PEER_FILE_IMAGE_PATH_MAX_LENGTH = 4096;
 
 /** Same shape as the contract's `ServerReadAttachmentInput`: no dot, slash or separator. */
 const attachmentIdPattern = /^[A-Za-z0-9_-]{1,256}$/;
@@ -155,6 +158,25 @@ export function peerAttachmentIdParam(
     return null;
   }
   return attachmentIdPattern.test(id) ? id : null;
+}
+
+/** The `server.readFileImage` payload a file-image request names; `null` refuses it. */
+export function peerFileImageQuery(
+  requestUrl: string,
+): { readonly path: string; readonly cwd?: string } | null {
+  let url: URL;
+  try {
+    url = new URL(requestUrl, "http://peer.invalid");
+  } catch {
+    return null;
+  }
+  const filePath = url.searchParams.get("path")?.trim();
+  const cwd = url.searchParams.get("cwd")?.trim();
+  const valid = (value: string) =>
+    value.length > 0 && value.length <= PEER_FILE_IMAGE_PATH_MAX_LENGTH && !value.includes("\0");
+  if (!filePath || !valid(filePath) || (cwd !== undefined && cwd !== "" && !valid(cwd)))
+    return null;
+  return cwd ? { path: filePath, cwd } : { path: filePath };
 }
 
 export interface PeerAttachmentImage {
@@ -498,12 +520,10 @@ export const makePeerBridgeRouteLayer = (
       // The bridge's only HTTP read (DEV-54). The bytes cross as one `server.readAttachment`
       // response over a fresh link and reach the renderer from this origin, so no URL or
       // credential of the other computer reaches the DOM.
-      yield* router.add(
-        "GET",
-        PEER_BRIDGE_ATTACHMENT_PATH,
+      // Both image reads share one path: admit the peer, open a fresh link, check its
+      // identity, ask once, and serve only the checked raster bytes.
+      const servePeerImage = (request: { readonly tag: string; readonly payload: unknown }) =>
         Effect.gen(function* () {
-          const attachmentId = peerAttachmentIdParam(yield* HttpRouter.params);
-          if (!attachmentId) return HttpServerResponse.text("Not Found", { status: 404 });
           const admission = yield* admitPeer;
           if (admission._tag === "Refused") return admission.response;
           const { authenticated, peerId, secret, url } = admission;
@@ -543,8 +563,8 @@ export const makePeerBridgeRouteLayer = (
                     target,
                     {
                       id: ATTACHMENT_READ_REQUEST_ID,
-                      tag: WS_METHODS.serverReadAttachment,
-                      payload: { attachmentId },
+                      tag: request.tag,
+                      payload: request.payload,
                     },
                     ATTACHMENT_READ_TIMEOUT_MS,
                   ),
@@ -568,6 +588,27 @@ export const makePeerBridgeRouteLayer = (
                 read,
               )
             : yield* read;
+        }).pipe(Effect.catch(sessionFailureResponse));
+      yield* router.add(
+        "GET",
+        PEER_BRIDGE_ATTACHMENT_PATH,
+        Effect.gen(function* () {
+          const attachmentId = peerAttachmentIdParam(yield* HttpRouter.params);
+          if (!attachmentId) return HttpServerResponse.text("Not Found", { status: 404 });
+          return yield* servePeerImage({
+            tag: WS_METHODS.serverReadAttachment,
+            payload: { attachmentId },
+          });
+        }).pipe(Effect.catch(sessionFailureResponse)),
+      );
+      // An image file of the peer (markdown image or file link of one of its threads).
+      yield* router.add(
+        "GET",
+        PEER_BRIDGE_FILE_IMAGE_PATH,
+        Effect.gen(function* () {
+          const payload = peerFileImageQuery((yield* HttpServerRequest.HttpServerRequest).url);
+          if (!payload) return HttpServerResponse.text("Not Found", { status: 404 });
+          return yield* servePeerImage({ tag: WS_METHODS.serverReadFileImage, payload });
         }).pipe(Effect.catch(sessionFailureResponse)),
       );
     }),

@@ -110,6 +110,11 @@ describe("peerSessionPolicy", () => {
         WS_METHODS.projectAgentListDocuments,
         WS_METHODS.projectAgentReadDocument,
         WS_METHODS.subscribeProjectAgentEvents,
+        // Read-only file access between paired computers (owner decision, 2026-12-11).
+        WS_METHODS.projectsReadFile,
+        WS_METHODS.projectsCreateLocalFilePreviewGrant,
+        WS_METHODS.projectsResolveEntry,
+        WS_METHODS.serverReadFileImage,
       ].toSorted(),
     );
   });

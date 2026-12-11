@@ -52,6 +52,8 @@ import { showFileReferenceContextMenu } from "~/lib/fileReferenceContextMenu";
 import { gitWorkingTreeDiffQueryOptions } from "~/lib/gitReactQuery";
 import { DownloadIcon, FileIcon, PlusIcon } from "~/lib/icons";
 import { buildLocalImageUrl, localImageFileName } from "~/lib/localImageUrls";
+import { useEnvironmentApi } from "~/lib/peers/EnvironmentApiProvider";
+import { toPeerFileImageUrl } from "~/lib/wsHttpUrl";
 import { toggleMarkdownTaskMarker } from "~/lib/markdownTaskList";
 import { isRpcCapacityExceededError } from "~/lib/expensiveReadRetry";
 import {
@@ -625,10 +627,19 @@ export function WorkspaceFilePreview(props: WorkspaceFilePreviewProps) {
     markdownPreviewDefault;
   const htmlPreviewEnabled =
     props.htmlPreviewEnabled ?? htmlPreviewOverrides.get(markdownPreviewKey) ?? false;
+  // A paired computer's thread opens that computer's files: text and grants come from its
+  // API, images through this computer's bridge. Nothing here can write to it.
+  const environment = useEnvironmentApi();
+  const peerEnvironmentId = environment.kind === "peer" ? environment.environmentId : null;
+  const peerImageUrl =
+    peerEnvironmentId && fileIsImage && filePath !== null
+      ? toPeerFileImageUrl(peerEnvironmentId, filePath, workspaceRoot)
+      : undefined;
   const localPreviewGrantQuery = useQuery(
     projectLocalPreviewGrantQueryOptions({
       path: filePath,
-      enabled: fileNeedsLocalPreviewGrant,
+      enabled: fileNeedsLocalPreviewGrant && peerImageUrl === undefined,
+      environment,
     }),
   );
   const localPreviewGrant =
@@ -647,6 +658,7 @@ export function WorkspaceFilePreview(props: WorkspaceFilePreviewProps) {
       cwd: props.workspaceRoot,
       relativePath: filePath,
       previewGrant: localPreviewGrant,
+      environment,
       // Images, videos and PDFs are binary: they stream through the local-image
       // route instead of the text file-read RPC.
       enabled:
@@ -704,7 +716,8 @@ export function WorkspaceFilePreview(props: WorkspaceFilePreviewProps) {
   useProjectFileChangeSubscription({
     cwd: workspaceRoot,
     relativePath: watchedWorkspaceRelativePath,
-    enabled: liveRevalidationEnabled && watchedWorkspaceRelativePath !== null,
+    // A paired computer's file is not watched: its change feed stays on that computer.
+    enabled: liveRevalidationEnabled && watchedWorkspaceRelativePath !== null && !peerEnvironmentId,
     onChange: handleWatchedFileChange,
   });
 
@@ -1265,6 +1278,7 @@ export function WorkspaceFilePreview(props: WorkspaceFilePreviewProps) {
             key={binaryPreviewKey}
             src={filePath}
             cwd={props.workspaceRoot}
+            resourceUrl={peerImageUrl}
             previewGrant={localPreviewGrant}
             cacheKey={binaryPreviewRevision}
             alt={basenameOfPath(filePath)}

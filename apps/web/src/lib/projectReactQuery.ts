@@ -10,10 +10,25 @@ import type {
   ProjectSearchEntriesResult,
   ProjectSearchLocalEntriesResult,
 } from "@synara/contracts";
-import { PROJECT_SEARCH_CONTENT_MIN_QUERY_LENGTH, ThreadId } from "@synara/contracts";
+import { PROJECT_SEARCH_CONTENT_MIN_QUERY_LENGTH, ThreadId, WS_METHODS } from "@synara/contracts";
 import { isLocalAbsolutePath } from "@synara/shared/path";
 import { queryOptions, type QueryClient } from "@tanstack/react-query";
 import { ensureNativeApi } from "~/nativeApi";
+import type { EnvironmentApi } from "./peers/environmentApi";
+
+/**
+ * The computer that owns the file. A paired computer's thread reads its files through that
+ * computer's API (read-only); `null`, absent or the local handle read this computer's files.
+ */
+export type FileReadEnvironment = Pick<EnvironmentApi, "kind" | "environmentId" | "request">;
+
+function peerFileEnvironment(
+  environment: FileReadEnvironment | null | undefined,
+): (FileReadEnvironment & { readonly environmentId: string }) | null {
+  return environment?.kind === "peer" && environment.environmentId
+    ? (environment as FileReadEnvironment & { readonly environmentId: string })
+    : null;
+}
 import {
   EXPENSIVE_READ_RETRY_OPTIONS,
   expensiveReadErrorRefetchInterval,
@@ -287,19 +302,34 @@ export function projectReadFileQueryOptions(input: {
   previewGrant?: string | null | undefined;
   enabled?: boolean;
   staleTime?: number;
+  environment?: FileReadEnvironment | null | undefined;
 }) {
   const effectiveCwd =
     input.cwd ??
     (input.relativePath !== null && isLocalAbsolutePath(input.relativePath)
       ? ABSOLUTE_LOCAL_READ_CWD
       : null);
+  const peer = peerFileEnvironment(input.environment);
   return queryOptions<ProjectReadFileResult>({
-    queryKey: projectQueryKeys.readFile(input.cwd, input.relativePath),
+    queryKey: peer
+      ? ([...projectQueryKeys.readFile(input.cwd, input.relativePath), peer.environmentId] as const)
+      : projectQueryKeys.readFile(input.cwd, input.relativePath),
     queryFn: async ({ signal }) => {
-      const api = ensureNativeApi();
       if (!effectiveCwd || !input.relativePath) {
         throw new Error("Workspace file read is unavailable.");
       }
+      if (peer) {
+        return peer.request<ProjectReadFileResult>(
+          WS_METHODS.projectsReadFile,
+          {
+            cwd: effectiveCwd,
+            relativePath: input.relativePath,
+            ...(input.previewGrant ? { previewGrant: input.previewGrant } : {}),
+          },
+          { signal },
+        );
+      }
+      const api = ensureNativeApi();
       return api.projects.readFile(
         {
           cwd: effectiveCwd,
@@ -380,18 +410,31 @@ export function projectLocalPreviewGrantQueryOptions(input: {
   threadId?: string | null | undefined;
   enabled?: boolean;
   staleTime?: number;
+  environment?: FileReadEnvironment | null | undefined;
 }) {
+  const peer = peerFileEnvironment(input.environment);
+  const key = projectQueryKeys.localPreviewGrant(
+    input.path,
+    input.cwd ?? null,
+    input.threadId ?? null,
+  );
   return queryOptions<ProjectCreateLocalFilePreviewGrantResult>({
-    queryKey: projectQueryKeys.localPreviewGrant(
-      input.path,
-      input.cwd ?? null,
-      input.threadId ?? null,
-    ),
+    queryKey: peer ? ([...key, peer.environmentId] as const) : key,
     queryFn: async () => {
-      const api = ensureNativeApi();
       if (!input.path) {
         throw new Error("Local file preview grant is unavailable.");
       }
+      if (peer) {
+        // The grant belongs to the computer that owns the file; its own read accepts it.
+        return peer.request<ProjectCreateLocalFilePreviewGrantResult>(
+          WS_METHODS.projectsCreateLocalFilePreviewGrant,
+          {
+            path: input.path,
+            ...(input.cwd ? { cwd: input.cwd } : {}),
+          },
+        );
+      }
+      const api = ensureNativeApi();
       return api.projects.createLocalFilePreviewGrant({
         path: input.path,
         ...(input.cwd ? { cwd: input.cwd } : {}),
