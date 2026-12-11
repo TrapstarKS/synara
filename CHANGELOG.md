@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.0.66] — 2026-12-11
+
+- **Hubs no longer jump ahead in Recent**: in All devices, finished Hubs take their place by time among the recent threads (unread first, then the rest, newest first), so a Hub idle for days no longer sits above a thread from minutes ago.
+- **Clear a Hub's notification**: right-click a Hub row in All devices and pick Clear notification to mark its unseen results as read, also on the paired computer that owns it.
+- Includes 1.0.65, which was not published.
+
 ## [1.0.65] — 2026-12-11
 
 - **Auto stays on one model per thread**: a follow-up in a Claude Auto thread keeps the model and now also the effort of the previous turn, so the prompt cache is reused (changing either re-reads the whole context). A heavier follow-up no longer escalates on its own; its "Auto" row says the model was kept and that a new thread routes it to a stronger one. The model Auto picked shows in the composer ("Auto · <model>") and in the Auto row of each turn.
