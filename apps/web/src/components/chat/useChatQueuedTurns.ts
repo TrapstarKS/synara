@@ -117,6 +117,8 @@ interface ChatQueuedTurnsInput {
   pendingUserInputs: ReturnType<typeof useChatPendingInteractions>["pendingUserInputs"];
   sendInFlightRef: RefObject<boolean>;
   sendPreflightInFlightRef: RefObject<boolean>;
+  /** A paired computer's turn still runs with no active turn id: hold the queue for it. */
+  holdForRunningTurn?: boolean;
 }
 
 export function useChatQueuedTurns({
@@ -158,6 +160,7 @@ export function useChatQueuedTurns({
   pendingUserInputs,
   sendInFlightRef,
   sendPreflightInFlightRef,
+  holdForRunningTurn,
 }: ChatQueuedTurnsInput) {
   const hasPendingCacheReview =
     hasPendingCacheReviewInput === true || activeThread?.claudeCacheReview != null;
@@ -546,6 +549,7 @@ export function useChatQueuedTurns({
         queuedTurnCount: queuedComposerTurns.length,
         threadError: activeThread?.error,
         now: Date.now(),
+        holdForRunningTurn: holdForRunningTurn === true,
       })
     ) {
       return;
@@ -619,6 +623,7 @@ export function useChatQueuedTurns({
     activeThread?.usageLimitRecovery,
     dispatchQueuedComposerTurn,
     hasPendingCacheReview,
+    holdForRunningTurn,
     isConnecting,
     isLocalDraftThread,
     isQueuePaused,

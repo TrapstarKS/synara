@@ -56,6 +56,7 @@ function resolveHold(overrides: {
   messages?: readonly ChatMessage[];
   queuedTurnCount?: number;
   now?: number;
+  holdForRunningTurn?: boolean;
 }): boolean {
   return resolveQueuedComposerAutoDispatchHold({
     localDispatch: overrides.localDispatch === undefined ? localDispatch : overrides.localDispatch,
@@ -71,6 +72,9 @@ function resolveHold(overrides: {
     queuedTurnCount: overrides.queuedTurnCount ?? 1,
     threadError: null,
     ...(overrides.now === undefined ? {} : { now: overrides.now }),
+    ...(overrides.holdForRunningTurn === undefined
+      ? {}
+      : { holdForRunningTurn: overrides.holdForRunningTurn }),
   });
 }
 
@@ -151,5 +155,32 @@ describe("resolveQueuedComposerAutoDispatchHold", () => {
       }),
     ).toBe(true);
     expect(resolveHold({ now })).toBe(false);
+  });
+
+  it("holds a paired computer's queue while its turn runs without an active turn id", () => {
+    const runningNoTurnId: Thread["session"] = {
+      ...gapSession!,
+      status: "running",
+      orchestrationStatus: "running",
+    };
+    const settledTurn = { ...gapLatestTurn!, state: "completed" as const };
+    // Without the hold, a running session missing its turn id drains at once.
+    expect(
+      resolveHold({
+        localDispatch: null,
+        phase: "running",
+        session: runningNoTurnId,
+        latestTurn: settledTurn,
+      }),
+    ).toBe(false);
+    expect(
+      resolveHold({
+        localDispatch: null,
+        phase: "running",
+        session: runningNoTurnId,
+        latestTurn: settledTurn,
+        holdForRunningTurn: true,
+      }),
+    ).toBe(true);
   });
 });

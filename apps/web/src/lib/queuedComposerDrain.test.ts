@@ -677,6 +677,33 @@ describe("queued composer drain watcher", () => {
     );
   });
 
+  // Its open chat drains a peer chat's queue through that computer; the background watcher,
+  // which only sends to this computer, must never pick it up.
+  it("leaves a queue whose thread is not in the local store alone", async () => {
+    const peerThreadId = ThreadId.makeUnsafe("thread-peer");
+    useComposerDraftStore
+      .getState()
+      .enqueueQueuedTurn(peerThreadId, makeQueuedChatTurn("queued-peer"));
+    await flushDrain();
+    await flushDrain();
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  // A peer chat's thread lives in that computer's store partition, not the local one.
+  it("pauses the queue on Stop from the chat's own thread when it is not in the local store", () => {
+    const peerThreadId = ThreadId.makeUnsafe("thread-peer");
+    useComposerDraftStore
+      .getState()
+      .enqueueQueuedTurn(peerThreadId, makeQueuedChatTurn("queued-peer"));
+    holdQueuedComposerTurnsForStop(peerThreadId, {
+      session: makeSession("running", LIVE_TURN_ID),
+      latestTurn: makeLatestTurn("running"),
+    });
+    expect(
+      useComposerDraftStore.getState().draftsByThreadId[peerThreadId]?.queueStoppedTurnId,
+    ).toBe(LIVE_TURN_ID);
+  });
+
   it("withdraws the stop hold when the stop request fails", async () => {
     seedThread(
       makeThread({

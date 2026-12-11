@@ -173,8 +173,12 @@ export async function runLockedQueuedComposerAutoDispatch(input: {
  * Records a user Stop so the thread's waiting queue pauses instead of sending
  * when the stopped turn ends. Returns an undo for a stop request that failed.
  */
-export function holdQueuedComposerTurnsForStop(threadId: ThreadId): () => void {
-  const thread = getThreadFromState(useStore.getState(), threadId);
+/** `thread` is the chat's own copy; a peer chat's thread is not in the local store. */
+export function holdQueuedComposerTurnsForStop(
+  threadId: ThreadId,
+  threadOverride?: Pick<Thread, "session" | "latestTurn"> | null,
+): () => void {
+  const thread = threadOverride ?? getThreadFromState(useStore.getState(), threadId);
   const stoppedTurnId = thread?.session?.activeTurnId ?? thread?.latestTurn?.turnId ?? null;
   const drafts = useComposerDraftStore.getState();
   const previousStoppedTurnId = drafts.draftsByThreadId[threadId]?.queueStoppedTurnId ?? null;

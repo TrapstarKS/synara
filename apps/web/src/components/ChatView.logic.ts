@@ -52,6 +52,8 @@ import {
   type WorktreeSetupStepId,
 } from "../types";
 import {
+  type ComposerFileAttachment,
+  type ComposerImageAttachment,
   type DraftThreadEnvMode,
   type DraftThreadState,
   type QueuedComposerChatTurn,
@@ -1859,6 +1861,8 @@ export function resolveQueuedComposerAutoDispatchHold(input: {
   queuedTurnCount: number;
   threadError: string | null | undefined;
   now?: number;
+  /** A paired computer's turn still runs with no active turn id: the queue waits for it. */
+  holdForRunningTurn?: boolean;
 }): boolean {
   const isSendBusy =
     input.localDispatch !== null &&
@@ -1883,7 +1887,9 @@ export function resolveQueuedComposerAutoDispatchHold(input: {
     ...(input.now === undefined ? {} : { now: input.now }),
   });
   return shouldHoldQueuedComposerAutoDispatch({
-    hasQueueableLiveTurn: input.phase === "running" && input.session?.activeTurnId != null,
+    hasQueueableLiveTurn:
+      (input.phase === "running" && input.session?.activeTurnId != null) ||
+      input.holdForRunningTurn === true,
     phase: input.phase,
     isSendBusy,
     isConnecting: input.isConnecting,
@@ -2886,6 +2892,57 @@ export function buildRemoteFollowUpTurnStart(input: {
     interactionMode: input.interactionMode,
     ...(input.sourceProposedPlan ? { sourceProposedPlan: input.sourceProposedPlan } : {}),
     createdAt: input.createdAt,
+  };
+}
+
+/**
+ * The composer queue entry for a peer chat's follow-up written while that computer's turn runs.
+ * It waits in the same queue as a local follow-up (Steer, Edit, Delete, pause on Stop) and goes
+ * out through the peer when the turn settles. It carries only what a peer send carries (text,
+ * images, files); the model and modes stay the thread's own there, as on every peer send.
+ */
+export function buildPeerQueuedComposerTurn(input: {
+  readonly id: string;
+  readonly createdAt: string;
+  readonly text: string;
+  readonly images: ReadonlyArray<ComposerImageAttachment>;
+  readonly files: ReadonlyArray<ComposerFileAttachment>;
+  readonly thread: Pick<Thread, "modelSelection" | "runtimeMode" | "interactionMode">;
+}): QueuedComposerChatTurn | null {
+  const trimmed = input.text.trim();
+  const previewText =
+    trimmed.length > 0
+      ? trimmed
+      : input.images[0]
+        ? `Image: ${input.images[0].name}`
+        : input.files[0]
+          ? `File: ${input.files[0].name}`
+          : "";
+  if (previewText.length === 0) return null;
+  const modelSelection = input.thread.modelSelection;
+  return {
+    id: input.id,
+    kind: "chat",
+    createdAt: input.createdAt,
+    previewText,
+    prompt: input.text,
+    images: [...input.images],
+    files: [...input.files],
+    assistantSelections: [],
+    browserAnnotations: [],
+    terminalContexts: [],
+    fileComments: [],
+    pastedTexts: [],
+    pullRequestContexts: [],
+    skills: [],
+    mentions: [],
+    selectedProvider: modelSelection.provider,
+    selectedModel: modelSelection.model,
+    selectedPromptEffort: resolvePromptEffortFromModelSelection(modelSelection),
+    modelSelection,
+    runtimeMode: input.thread.runtimeMode,
+    interactionMode: input.thread.interactionMode,
+    envMode: "local",
   };
 }
 

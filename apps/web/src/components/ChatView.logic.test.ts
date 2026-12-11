@@ -27,6 +27,7 @@ import { makeReadModelThread, makeState, makeThread } from "../storeTestFixtures
 import {
   buildRemoteEditAndResendCommand,
   buildRemoteFollowUpTurnStart,
+  buildPeerQueuedComposerTurn,
   resolveRemoteComposerSendRoute,
   withPeerAttachmentPreviews,
   buildThreadApprovalRespondCommand,
@@ -3878,6 +3879,66 @@ describe("resolveRemoteComposerSendRoute", () => {
         settledPlanMarkdown: null,
       }),
     ).toEqual({ kind: "message", text: "keep going" });
+  });
+});
+
+describe("buildPeerQueuedComposerTurn", () => {
+  const thread = {
+    modelSelection: { provider: "claudeAgent", model: "claude-opus-5-5" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+  } as Pick<Thread, "modelSelection" | "runtimeMode" | "interactionMode">;
+
+  // Regression: a peer chat's follow-up written during a running turn went straight to the
+  // other computer instead of waiting in the composer queue like a local one.
+  it("queues the text with the thread's own model and modes", () => {
+    const queued = buildPeerQueuedComposerTurn({
+      id: "queued-1",
+      createdAt: "2026-12-11T00:00:00.000Z",
+      text: "  then run the tests  ",
+      images: [],
+      files: [],
+      thread,
+    });
+    expect(queued).toMatchObject({
+      id: "queued-1",
+      kind: "chat",
+      previewText: "then run the tests",
+      prompt: "  then run the tests  ",
+      selectedProvider: "claudeAgent",
+      selectedModel: "claude-opus-5-5",
+      modelSelection: thread.modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      envMode: "local",
+    });
+  });
+
+  it("previews an attachment-only entry and refuses an empty one", () => {
+    const file = {
+      id: "file-1",
+      name: "notes.md",
+    } as unknown as QueuedComposerChatTurn["files"][number];
+    expect(
+      buildPeerQueuedComposerTurn({
+        id: "queued-2",
+        createdAt: "2026-12-11T00:00:00.000Z",
+        text: "",
+        images: [],
+        files: [file],
+        thread,
+      })?.previewText,
+    ).toBe("File: notes.md");
+    expect(
+      buildPeerQueuedComposerTurn({
+        id: "queued-3",
+        createdAt: "2026-12-11T00:00:00.000Z",
+        text: "   ",
+        images: [],
+        files: [],
+        thread,
+      }),
+    ).toBeNull();
   });
 });
 

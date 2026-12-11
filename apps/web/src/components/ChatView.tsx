@@ -149,6 +149,7 @@ import {
   type DraftThreadEnvMode,
 } from "../composerDraftStore";
 import { composerDraftHasUnsentContent } from "../composerDraftDomain";
+import { stageQueuedComposerImageBlobs } from "../composerDraftAttachments";
 import { useComposerFocusRequestStore } from "../composerFocusRequestStore";
 import {
   buildGoalSlashCommandPrompt,
@@ -340,6 +341,7 @@ import {
   isChatPeerComputerOffline,
   resolveChatThreadControls,
   resolveRemoteComposerSendRoute,
+  buildPeerQueuedComposerTurn,
   scopeChatStoreSelector,
   selectChatEnvironmentState,
 } from "./ChatView.logic";
@@ -2269,8 +2271,13 @@ export default function ChatView({
   // sessions; this keeps the composer usable until it does.
   // Once Synara has acknowledged a send, the queue can also hold follow-ups
   // during the gap before the provider reports its active turn.
+  // A paired computer's Claude turn can read as running with no active turn id between steps;
+  // while its latest turn is unsettled, a follow-up still waits in this composer's queue instead of
+  // going out to sit, shown as sent, in that computer's server queue.
+  const peerTurnStillRunning = peerEnvironmentId !== null && hasLiveTurn && !latestTurnSettled;
   const canQueueFollowUp =
     (hasLiveTurn && activeThread?.session?.activeTurnId != null) ||
+    peerTurnStillRunning ||
     (isAwaitingTurnStart && !isSendBusy);
   const {
     automationProjects,
@@ -4482,7 +4489,7 @@ export default function ChatView({
     const dispatchCommand = readEnvironmentDispatchCommand(environmentApi);
     if (!dispatchCommand || !activeThread) return;
     // A user Stop pauses the waiting queue instead of sending it after the turn.
-    const releaseQueueHold = holdQueuedComposerTurnsForStop(activeThread.id);
+    const releaseQueueHold = holdQueuedComposerTurnsForStop(activeThread.id, activeThread);
     await dispatchCommand({
       type: "thread.turn.interrupt",
       requestedBy: "user",
@@ -5221,6 +5228,7 @@ export default function ChatView({
     hasPendingCacheReview: activeThread?.claudeCacheReview != null,
     sendInFlightRef,
     sendPreflightInFlightRef,
+    holdForRunningTurn: peerTurnStillRunning,
   });
 
   // A provider or account picked in the composer over the thread's own one
@@ -5598,10 +5606,25 @@ export default function ChatView({
         return sendNewChatToPeerComputer(composerPeerTarget);
       }
       if (peerEnvironmentId) {
-        // A peer chat sends its text once, through the peer. Queue drains never send to it:
-        // only a person pressing Send does.
+        // A peer chat sends through the peer, with the same composer queue as a local chat.
         args[0]?.preventDefault();
-        if (args[2] !== undefined || !activeThread) return false;
+        if (!activeThread) return false;
+        const queuedTurn = args[2];
+        if (queuedTurn !== undefined) {
+          // A queue drain or a Steer on a queued row: send that entry, never the live draft.
+          if (queuedTurn.kind !== "chat") return false;
+          const sent = await onSendRemoteFollowUp({
+            text: queuedTurn.prompt,
+            dispatchMode: args[1] ?? "queue",
+            failureMessage: t("chat:remoteFollowUpSendFailed"),
+            uncertainMessage: t("chat:remoteFollowUpUncertain"),
+            images: queuedTurn.images,
+            files: queuedTurn.files,
+          });
+          // Holds the next queued entry until that computer reports this turn started.
+          if (sent) beginLocalDispatch();
+          return sent;
+        }
         const route = resolveRemoteComposerSendRoute({
           text: composerEditorRef.current?.readSnapshot().value ?? promptRef.current,
           hasOpenQuestion: activePendingProgress !== null,
@@ -5611,22 +5634,56 @@ export default function ChatView({
         if (route.kind === "answer-question") return onSubmitActivePendingUserInputText(route.text);
         if (isPreparingComposerImages) return false;
         const threadIdForSend = activeThread.id;
+        // The key handler already applied Ctrl/Cmd+Enter's opposite choice.
+        const dispatchMode =
+          args[1] ??
+          resolveFollowUpDispatchMode({
+            behavior: settings.followUpBehavior,
+            hasLiveTurn,
+          });
+        if (canQueueFollowUp && dispatchMode === "queue" && !route.planFollowUp) {
+          // Waits in this composer's queue while that computer's turn runs, as a local one does.
+          const queuedTurnId = randomUUID();
+          const queuedImages = await stageQueuedComposerImageBlobs({
+            threadId: threadIdForSend,
+            queuedTurnId,
+            images: composerImages,
+          }).catch(() => null);
+          if (queuedImages === null) {
+            setThreadError(
+              threadIdForSend,
+              "Could not save queued images. Your draft is still available.",
+            );
+            return false;
+          }
+          const peerQueuedTurn = buildPeerQueuedComposerTurn({
+            id: queuedTurnId,
+            createdAt: new Date().toISOString(),
+            text: route.text,
+            images: queuedImages,
+            files: composerFiles,
+            thread: activeThread,
+          });
+          if (!peerQueuedTurn) return false;
+          enqueueQueuedComposerTurn(threadIdForSend, peerQueuedTurn);
+          setThreadError(threadIdForSend, null);
+          clearComposerInput(threadIdForSend);
+          return true;
+        }
         const accepted = await onSendRemoteFollowUp({
           text: route.text,
           ...(route.planFollowUp ? { planFollowUp: route.planFollowUp } : {}),
-          // The key handler already applied Ctrl/Cmd+Enter's opposite choice.
-          dispatchMode:
-            args[1] ??
-            resolveFollowUpDispatchMode({
-              behavior: settings.followUpBehavior,
-              hasLiveTurn,
-            }),
+          dispatchMode,
           failureMessage: t("chat:remoteFollowUpSendFailed"),
           uncertainMessage: t("chat:remoteFollowUpUncertain"),
           images: composerImages,
           files: composerFiles,
         });
-        if (accepted) clearComposerInput(threadIdForSend);
+        if (accepted) {
+          clearComposerInput(threadIdForSend);
+          // Until that computer reports the turn, a further Send waits in the queue.
+          beginLocalDispatch();
+        }
         return accepted;
       }
       if (showComposerResume && args[2] === undefined) {
@@ -5648,6 +5705,8 @@ export default function ChatView({
       activePendingProgress,
       activeProposedPlan,
       activeThread,
+      beginLocalDispatch,
+      canQueueFollowUp,
       claudeSwitchKey,
       clearComposerInput,
       composerEditorRef,
@@ -5655,6 +5714,7 @@ export default function ChatView({
       composerImages,
       composerPeerTarget,
       composerReply,
+      enqueueQueuedComposerTurn,
       hasLiveTurn,
       isNativeSubagentMessagingUnavailable,
       isPeerComputerOffline,
