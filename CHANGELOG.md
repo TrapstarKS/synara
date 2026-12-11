@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.0.69] — 2026-12-11
+
+- **The server no longer crashes when several Claude threads keep a warm cache**: with more than two idle Claude threads whose cache was still warm, those threads kept handing the server back and forth until it ran out of stack and exited. Every running thread then showed "did not respond within 120000ms" or "claim expired without a durable acceptance result" and needed Unblock. Warm threads now stay alive without displacing each other.
+- **Hubs no longer stay running on a "Resume from summary" card**: when a Hub or delegated thread received an agent message and Claude's context had changed in the meantime, Synara asked a person to review the cache, so the thread waited forever. Agent messages now compact and send on their own.
+- **Restarting Synara from an agent keeps your threads resumable**: an agent's Claude account folder and session markers are no longer passed to the restarted server, so threads saved in your normal Claude folder keep resuming.
+
 ## [1.0.68] — 2026-12-11
 
 - **The server no longer stops every few minutes**: a log record that could not be formatted ended Synara's server on macOS and Windows, interrupting every running thread. Such a record is now written as plain text and the server keeps running.

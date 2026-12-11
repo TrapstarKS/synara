@@ -1,6 +1,6 @@
 {
   "name": "@synara/desktop",
-  "version": "1.0.68",
+  "version": "1.0.69",
   "private": true,
   "main": "dist-electron/main.js",
   "scripts": {
