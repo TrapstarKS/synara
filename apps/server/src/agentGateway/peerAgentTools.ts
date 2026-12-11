@@ -11,7 +11,15 @@
 // gateway bearer, session token or local path is ever put on the wire. Everything
 // the remote returns is data; it is decoded or reduced to known fields and marked untrusted.
 
-import { EnvironmentId, PEER_AGENT_TOOLS, WS_PEER_ACTOR_AGENT } from "@synara/contracts";
+import {
+  EnvironmentId,
+  PEER_AGENT_TOOLS,
+  WS_COMPATIBILITY_QUERY,
+  WS_PEER_ACTOR_AGENT,
+  WS_PROTOCOL_EPOCH,
+  WS_PROTOCOL_MAX_REVISION,
+  WS_PROTOCOL_MIN_REVISION,
+} from "@synara/contracts";
 import { Effect } from "effect";
 import type WebSocket from "ws";
 
@@ -19,7 +27,9 @@ import {
   environmentIdPattern,
   findCompanionPeer,
   listCompanionPeers,
+  negotiateOverPeerLink,
   openPeerBridgeSocket,
+  peerBridgeLinkUrl,
   PeerBridgeRefused,
   type CompanionPeerListing,
   type PeerBridgeConnector,
@@ -35,6 +45,7 @@ import { peerRunners } from "./peerAgentRunners";
 import { mcpToolResultJson } from "./protocol";
 import { errorText, ToolInputError } from "./toolInput";
 import { GatewayToolError, gatewayToolErrorResult, type ToolEntry } from "./toolRuntime";
+import { version as serverBuild } from "../../package.json" with { type: "json" };
 
 export { PEER_AGENT_ERROR_CODES, PeerAgentBridgeError };
 
@@ -70,22 +81,60 @@ export interface PeerAgentBridge {
  * Bridge client over the companion: only the bridge secret and the fixed `agent` actor
  * leave this process, so the other computer never treats an agent tool as its owner.
  */
-export function makePeerAgentBridge(target: PeerBridgeConnector): PeerAgentBridge {
+export function makePeerAgentBridge(
+  target: PeerBridgeConnector,
+  onRefused: (reason: string) => void = () => {},
+): PeerAgentBridge {
+  const open = async (url: string, secret: string, step: string) => {
+    try {
+      // An agent tool is never a human on the other computer (BOTN-D09).
+      return await openPeerBridgeSocket(url, secret, WS_PEER_ACTOR_AGENT);
+    } catch (error) {
+      const status = error instanceof PeerBridgeRefused ? error.status : 0;
+      onRefused(`${step}: ${status ? `companion answered ${status}` : errorText(error)}`);
+      // 404: no such peer or no bridge credential; 403: removed or re-paired mid-handshake.
+      if (status === 404 || status === 403) throw peerRevoked();
+      throw peerOffline();
+    }
+  };
   return {
     open: async (computerId) => {
       const secret = await target.readSecret();
-      if (!secret) throw peerOffline();
-      const peerId = await target.resolvePeerId(computerId);
-      if (!peerId) throw peerRevoked();
-      try {
-        // An agent tool is never a human on the other computer (BOTN-D09).
-        return await openPeerBridgeSocket(target.bridgeUrl(peerId), secret, WS_PEER_ACTOR_AGENT);
-      } catch (error) {
-        // 404: no such peer or no bridge credential; 403: removed or re-paired mid-handshake.
-        if (error instanceof PeerBridgeRefused && (error.status === 404 || error.status === 403))
-          throw peerRevoked();
+      if (!secret) {
+        onRefused("bridge secret missing");
         throw peerOffline();
       }
+      const peerId = await target.resolvePeerId(computerId);
+      if (!peerId) throw peerRevoked();
+      const bridgeUrl = target.bridgeUrl(peerId);
+      // The remote `/ws` admits only a negotiated session, so negotiate on its bootstrap
+      // socket first, exactly like the renderer's link (peerBridgeRoute).
+      const bootstrap = await open(peerBridgeLinkUrl(bridgeUrl, "bootstrap"), secret, "bootstrap");
+      let answer;
+      try {
+        answer = await negotiateOverPeerLink(bootstrap, {
+          protocolEpoch: WS_PROTOCOL_EPOCH,
+          minRevision: WS_PROTOCOL_MIN_REVISION,
+          maxRevision: WS_PROTOCOL_MAX_REVISION,
+          clientBuild: serverBuild,
+          requiredCapabilities: [],
+        });
+      } finally {
+        bootstrap.terminate();
+      }
+      if (answer?.status !== 200) {
+        onRefused(
+          answer ? `negotiation refused: ${answer.body.message}` : "negotiation got no answer",
+        );
+        throw peerOffline();
+      }
+      const query = new URLSearchParams({
+        [WS_COMPATIBILITY_QUERY.clientBuild]: serverBuild,
+        [WS_COMPATIBILITY_QUERY.protocolEpoch]: String(answer.body.protocolEpoch),
+        [WS_COMPATIBILITY_QUERY.protocolRevision]: String(answer.body.negotiatedRevision),
+        [WS_COMPATIBILITY_QUERY.serverInstanceId]: answer.body.serverInstanceId,
+      });
+      return open(peerBridgeLinkUrl(bridgeUrl, "feature", query), secret, "feature");
     },
   };
 }

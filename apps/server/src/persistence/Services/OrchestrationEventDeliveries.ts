@@ -148,6 +148,16 @@ export interface OrchestrationEventDeliveryRepositoryShape {
     readonly error: string;
     readonly updatedAt: string;
   }) => Effect.Effect<boolean, PersistenceSqlError>;
+  /**
+   * Extends a live claim the caller still owns. False once the claim was
+   * settled, requeued or taken over, so a heartbeat never revives it.
+   */
+  readonly renewClaim: (input: {
+    readonly consumerName: string;
+    readonly eventSequence: number;
+    readonly claimOwner: string;
+    readonly claimExpiresAt: string;
+  }) => Effect.Effect<boolean, PersistenceSqlError>;
   readonly requeueExpired: (input: {
     readonly consumerName: string;
     readonly eventSequence: number;

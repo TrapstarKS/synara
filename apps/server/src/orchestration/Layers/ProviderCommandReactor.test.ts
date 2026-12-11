@@ -596,6 +596,7 @@ describe("ProviderCommandReactor", () => {
     readonly startReactor?: boolean;
     readonly interruptTurn?: ProviderServiceShape["interruptTurn"];
     readonly commandEventTimeout?: Duration.Duration;
+    readonly claimRenewInterval?: Duration.Duration;
     readonly preTurnBaselineTimeout?: Duration.Duration;
     readonly cacheResponseTimeout?: Duration.Duration;
     readonly gatewayOperationCompletionWaitTimeout?: Duration.Duration;
@@ -3868,6 +3869,48 @@ describe("ProviderCommandReactor", () => {
       expect(await Effect.runPromise(h.engine.dispatch(a.command))).toEqual(receipt);
       await h.drain();
       expect(h.sendTurn).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps renewing a slow send's claim so it is never classified as abandoned", async () => {
+      const h = await createHarness({
+        startReactor: false,
+        claimRenewInterval: Duration.millis(20),
+      });
+      const a = await seedAwait(h);
+      await a.finish();
+      const sendGate = Effect.runSync(Deferred.make<{ threadId: ThreadId; turnId: TurnId }>());
+      h.sendTurn.mockImplementationOnce(() => Deferred.await(sendGate));
+      await Effect.runPromise(h.engine.dispatch(a.command));
+      const starting = h.startReactor();
+      await waitFor(() => h.sendTurn.mock.calls.length === 1);
+      const readClaim = async () =>
+        (
+          await Effect.runPromise(
+            h.sql<{ state: string; claimExpiresAt: string | null }>`
+              SELECT state, claim_expires_at AS "claimExpiresAt"
+              FROM orchestration_event_deliveries
+              WHERE state = 'inflight'`,
+          )
+        )[0];
+      const first = await readClaim();
+      expect(first?.state).toBe("inflight");
+      await waitFor(async () => {
+        const latest = await readClaim();
+        return Boolean(latest?.claimExpiresAt && latest.claimExpiresAt > first!.claimExpiresAt!);
+      });
+      await Effect.runPromise(
+        Deferred.succeed(sendGate, {
+          threadId: a.command.threadId,
+          turnId: asTurnId("slow-send-accepted"),
+        }),
+      );
+      await starting;
+      await h.drain();
+      const states = await Effect.runPromise(
+        h.sql<{ state: string }>`SELECT state FROM orchestration_event_deliveries`,
+      );
+      expect(states.map((row) => row.state)).not.toContain("uncertain");
+      expect(await readClaim()).toBeUndefined();
     });
 
     it("interrupts the actual accepted turn when stop races the awaited send", async () => {

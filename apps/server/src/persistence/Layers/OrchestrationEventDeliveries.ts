@@ -174,6 +174,20 @@ const makeRepository = Effect.gen(function* () {
       Effect.mapError(toPersistenceSqlError("OrchestrationEventDelivery.markTerminalFailure")),
     );
 
+  const renewClaim: OrchestrationEventDeliveryRepositoryShape["renewClaim"] = (input) =>
+    sql<{ readonly eventSequence: number }>`
+      UPDATE orchestration_event_deliveries
+      SET claim_expires_at = ${input.claimExpiresAt}
+      WHERE consumer_name = ${input.consumerName}
+        AND event_sequence = ${input.eventSequence}
+        AND state = 'inflight'
+        AND claim_owner = ${input.claimOwner}
+      RETURNING event_sequence AS "eventSequence"
+    `.pipe(
+      Effect.map((rows) => rows.length === 1),
+      Effect.mapError(toPersistenceSqlError("OrchestrationEventDelivery.renewClaim")),
+    );
+
   const requeueExpired: OrchestrationEventDeliveryRepositoryShape["requeueExpired"] = (input) =>
     sql<{ readonly eventSequence: number }>`
       UPDATE orchestration_event_deliveries
@@ -425,6 +439,7 @@ const makeRepository = Effect.gen(function* () {
     getDelivery,
     claim,
     markRetryable,
+    renewClaim,
     requeueExpired,
     markTerminalFailure,
     complete,

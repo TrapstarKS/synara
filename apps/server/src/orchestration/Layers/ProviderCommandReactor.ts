@@ -791,6 +791,11 @@ const isRecoverySendEvent = (event: OrchestrationEvent): event is RecoverySendEv
 const HANDLED_TURN_START_KEY_MAX = 10_000;
 const HANDLED_TURN_START_KEY_TTL = Duration.minutes(30);
 const PROVIDER_COMMAND_CLAIM_LEASE_MS = 30_000;
+// A command may legitimately run longer than one lease (provider startup,
+// waiting on the process-wide lock, a 120 s event deadline). The owner renews
+// its claim well before expiry so a live attempt is never mistaken for one an
+// earlier process abandoned, which would block the thread as "uncertain".
+const PROVIDER_COMMAND_CLAIM_RENEW_INTERVAL = Duration.millis(PROVIDER_COMMAND_CLAIM_LEASE_MS / 3);
 // A turn intent that never acquired a delivery claim was never sent to the
 // provider. Recover recent intents after a quick crash, but do not wake an old
 // user message after the app has been closed long enough for a claim lease to
@@ -1235,6 +1240,8 @@ function buildGeneratedWorktreeBranchName(raw: string): string {
 
 export interface ProviderCommandReactorLiveOptions {
   readonly commandEventTimeout?: Duration.Duration;
+  /** How often a running command renews its delivery claim (tests shorten it). */
+  readonly claimRenewInterval?: Duration.Duration;
   readonly preTurnBaselineTimeout?: Duration.Duration;
   readonly cacheResponseTimeout?: Duration.Duration;
   readonly usageLimitBindingReadTimeout?: Duration.Duration;
@@ -1248,6 +1255,7 @@ export interface ProviderCommandReactorLiveOptions {
 
 interface ProviderCommandReactorConfigShape {
   readonly commandEventTimeout: Duration.Duration;
+  readonly claimRenewInterval: Duration.Duration;
   readonly preTurnBaselineTimeout: Duration.Duration;
   readonly cacheResponseTimeout: Duration.Duration;
   readonly usageLimitBindingReadTimeout: Duration.Duration;
@@ -1281,6 +1289,7 @@ function matchesProviderSessionState(
 const make = Effect.gen(function* () {
   const {
     commandEventTimeout,
+    claimRenewInterval,
     preTurnBaselineTimeout,
     cacheResponseTimeout,
     usageLimitBindingReadTimeout,
@@ -11768,6 +11777,38 @@ const make = Effect.gen(function* () {
       yield* requireCursorAdvance(event);
     });
 
+    /**
+     * Runs `effect` while renewing this process's claim on the delivery. The
+     * heartbeat stops with the effect, or as soon as the claim is no longer
+     * ours (settled, requeued or taken over). A failed renewal write keeps
+     * trying; the lease simply expires if the store stays unavailable.
+     */
+    const withClaimHeartbeat = <A, E, R>(
+      eventSequence: number,
+      claimOwner: string,
+      effect: Effect.Effect<A, E, R>,
+    ): Effect.Effect<A, E, R> => {
+      const renew: Effect.Effect<void> = Effect.sleep(claimRenewInterval).pipe(
+        Effect.andThen(
+          Effect.suspend(() =>
+            deliveryRepository.renewClaim({
+              consumerName: PROVIDER_COMMAND_REACTOR_CONSUMER,
+              eventSequence,
+              claimOwner,
+              claimExpiresAt: new Date(Date.now() + PROVIDER_COMMAND_CLAIM_LEASE_MS).toISOString(),
+            }),
+          ),
+        ),
+        Effect.orElseSucceed(() => true),
+        Effect.flatMap((stillOwned) => (stillOwned ? renew : Effect.void)),
+      );
+      // A child fiber, not a new scope: the wrapped send may fork into the caller's scope.
+      return Effect.gen(function* () {
+        const heartbeat = yield* Effect.forkChild(renew);
+        return yield* effect.pipe(Effect.ensuring(Fiber.interrupt(heartbeat)));
+      });
+    };
+
     const processClaimedProviderIntent = Effect.fnUntraced(function* (event: ProviderIntentEvent) {
       const threadId = event.payload.threadId;
       const handoff = readProviderHandoff(event);
@@ -11937,70 +11978,74 @@ const make = Effect.gen(function* () {
         // remain interruptible and retain ordinary persistence-failure handling.
         // Other model updates can start a provider without that inner deadline
         // and must continue through the generic bounded path.
-        const workerResult = yield* handoff
-          ? (blockedHandoff
-              ? Effect.gen(function* () {
-                  const thread = yield* resolveThreadShell(threadId);
-                  if (!thread) return;
-                  yield* failProviderHandoff(
-                    handoff,
-                    PROVIDER_DELIVERY_BLOCK_SUMMARY,
-                    handoff.occurredAt,
-                  );
-                })
-              : processDomainEvent(event)
-            ).pipe(Effect.exit, Effect.flatMap(reduceProviderCallExit))
-          : runBoundedProviderCall({
-              label: `The provider command '${event.type}'`,
-              // A cache choice owns a durable delivery outside the ordered source.
-              // Native compaction and its follow-up get a longer finite deadline;
-              // a provider that never answers must still release its durable claim.
-              timeout: cacheResponse ? cacheResponseTimeout : commandEventTimeout,
-              call:
-                cacheResponse &&
-                event.type === "thread.claude-cache-response-requested" &&
-                event.payload.decision === "continue"
-                  ? Effect.gen(function* () {
-                      yield* cancelClaudeCompactionFromJournal(
-                        event.payload.threadId,
-                        event.sequence,
-                        cacheResponse.cancelled,
-                      );
-                      if (yield* Deferred.isDone(cacheResponse.cancelled)) {
-                        yield* setClaudeCacheReview(
+        const workerResult = yield* withClaimHeartbeat(
+          event.sequence,
+          claimOwner,
+          handoff
+            ? (blockedHandoff
+                ? Effect.gen(function* () {
+                    const thread = yield* resolveThreadShell(threadId);
+                    if (!thread) return;
+                    yield* failProviderHandoff(
+                      handoff,
+                      PROVIDER_DELIVERY_BLOCK_SUMMARY,
+                      handoff.occurredAt,
+                    );
+                  })
+                : processDomainEvent(event)
+              ).pipe(Effect.exit, Effect.flatMap(reduceProviderCallExit))
+            : runBoundedProviderCall({
+                label: `The provider command '${event.type}'`,
+                // A cache choice owns a durable delivery outside the ordered source.
+                // Native compaction and its follow-up get a longer finite deadline;
+                // a provider that never answers must still release its durable claim.
+                timeout: cacheResponse ? cacheResponseTimeout : commandEventTimeout,
+                call:
+                  cacheResponse &&
+                  event.type === "thread.claude-cache-response-requested" &&
+                  event.payload.decision === "continue"
+                    ? Effect.gen(function* () {
+                        yield* cancelClaudeCompactionFromJournal(
                           event.payload.threadId,
-                          {
-                            ...event.payload.review,
-                            status: "failed",
-                            error: "The saved send was cancelled before delivery.",
-                          },
-                          event.payload.review.reviewId,
+                          event.sequence,
+                          cacheResponse.cancelled,
                         );
-                        return yield* new ProviderAdapterValidationError({
-                          provider: "claudeAgent",
-                          operation: "thread.turn.start",
-                          issue: "The saved send was cancelled before delivery.",
-                        });
-                      }
-                      return yield* processDomainEvent(event).pipe(
-                        Effect.raceFirst(
-                          Deferred.await(cacheResponse.cancelled).pipe(
-                            // Controls or prompt enqueue may already have reached the
-                            // provider. Cancellation releases the lease for Stop, but
-                            // must not manufacture proof that the send was rejected.
-                            Effect.andThen(
-                              Effect.die(
-                                new Error(
-                                  "The saved send was interrupted before acceptance could be confirmed.",
+                        if (yield* Deferred.isDone(cacheResponse.cancelled)) {
+                          yield* setClaudeCacheReview(
+                            event.payload.threadId,
+                            {
+                              ...event.payload.review,
+                              status: "failed",
+                              error: "The saved send was cancelled before delivery.",
+                            },
+                            event.payload.review.reviewId,
+                          );
+                          return yield* new ProviderAdapterValidationError({
+                            provider: "claudeAgent",
+                            operation: "thread.turn.start",
+                            issue: "The saved send was cancelled before delivery.",
+                          });
+                        }
+                        return yield* processDomainEvent(event).pipe(
+                          Effect.raceFirst(
+                            Deferred.await(cacheResponse.cancelled).pipe(
+                              // Controls or prompt enqueue may already have reached the
+                              // provider. Cancellation releases the lease for Stop, but
+                              // must not manufacture proof that the send was rejected.
+                              Effect.andThen(
+                                Effect.die(
+                                  new Error(
+                                    "The saved send was interrupted before acceptance could be confirmed.",
+                                  ),
                                 ),
                               ),
                             ),
                           ),
-                        ),
-                      );
-                    })
-                  : processDomainEvent(event),
-            });
+                        );
+                      })
+                    : processDomainEvent(event),
+              }),
+        );
         if (workerResult._tag === "timeout") {
           // The delivery lock is single-permit and process-wide, so an attempt
           // that never returns is a total outage. Settle it as uncertain and
@@ -13510,6 +13555,7 @@ export const makeProviderCommandReactorLive = (options?: ProviderCommandReactorL
     Layer.provide(
       Layer.succeed(ProviderCommandReactorConfig, {
         commandEventTimeout: options?.commandEventTimeout ?? PROVIDER_COMMAND_EVENT_TIMEOUT,
+        claimRenewInterval: options?.claimRenewInterval ?? PROVIDER_COMMAND_CLAIM_RENEW_INTERVAL,
         preTurnBaselineTimeout,
         cacheResponseTimeout,
         usageLimitBindingReadTimeout,

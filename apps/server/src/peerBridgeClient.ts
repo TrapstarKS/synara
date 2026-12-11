@@ -14,7 +14,12 @@ import * as FS from "node:fs/promises";
 
 import {
   type ExecutionEnvironmentDescriptor,
+  WS_BOOTSTRAP_METHOD,
+  WS_COMPATIBILITY_QUERY,
   WS_PEER_ACTOR_HEADER,
+  type WsBootstrapNegotiateInput,
+  WsBootstrapNegotiateResult,
+  WsCompatibilityError,
   type WsPeerActor,
 } from "@synara/contracts";
 import { desktopFlavorFromBundleId } from "@synara/shared/betaFeatures";
@@ -22,6 +27,7 @@ import {
   SYNARA_DESKTOP_BUNDLE_ID_ENV,
   synaraMobileCompanionLocation,
 } from "@synara/shared/desktopIdentity";
+import { Option, Schema } from "effect";
 import { WebSocket } from "ws";
 
 import { serverEnvironmentChannel } from "./environment/Layers/ServerEnvironment";
@@ -238,4 +244,111 @@ export function openPeerBridgeSocket(
       resolve(target);
     });
   });
+}
+
+/** Far above any renderer request id, so the probe never collides with one. */
+const IDENTITY_PROBE_REQUEST_ID = "9007199254740991";
+const NEGOTIATE_TIMEOUT_MS = 10_000;
+
+const decodeNegotiateResult = Schema.decodeUnknownOption(WsBootstrapNegotiateResult);
+const decodeCompatibilityError = Schema.decodeUnknownOption(WsCompatibilityError);
+
+/** An RPC exit as the remote encoded it; untrusted until decoded. */
+type PeerLinkExit = Readonly<Record<string, unknown>>;
+
+/**
+ * Sends one RPC request over the opened link and waits for its exit. Remote output is
+ * untrusted: a closed link or silence past the deadline is `null`. Listeners are removed
+ * before the link is handed on, so no frame of the renderer's session is consumed here.
+ */
+export function requestOverPeerLink(
+  target: WebSocket,
+  tag: string,
+  payload: unknown,
+  timeoutMs: number,
+  requestId: string = IDENTITY_PROBE_REQUEST_ID,
+): Promise<PeerLinkExit | null> {
+  return new Promise((resolve) => {
+    const finish = (value: PeerLinkExit | null) => {
+      clearTimeout(timer);
+      target.off("message", onMessage);
+      target.off("close", onClose);
+      resolve(value);
+    };
+    const onClose = () => finish(null);
+    const onMessage = (data: unknown, binary: boolean) => {
+      if (binary) return;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(String(data));
+      } catch {
+        return;
+      }
+      for (const frame of Array.isArray(parsed) ? parsed : [parsed]) {
+        if (!frame || typeof frame !== "object") continue;
+        const message = frame as Record<string, unknown>;
+        if (message._tag !== "Exit" || String(message.requestId) !== requestId) continue;
+        const exit = message.exit;
+        finish(exit && typeof exit === "object" ? (exit as PeerLinkExit) : null);
+        return;
+      }
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    target.on("message", onMessage);
+    target.once("close", onClose);
+    target.send(JSON.stringify({ _tag: "Request", id: requestId, tag, payload, headers: [] }));
+  });
+}
+
+/** The remote's negotiation verdict, in the shape the local `/ws/negotiate` answers. */
+export type PeerNegotiation =
+  | { readonly status: 200; readonly body: WsBootstrapNegotiateResult }
+  | { readonly status: 426; readonly body: WsCompatibilityError };
+
+/**
+ * Asks the remote's bootstrap socket to negotiate `input`. Its answer is untrusted: only a
+ * well-formed result or a typed compatibility refusal counts, anything else is `null`.
+ */
+export async function negotiateOverPeerLink(
+  target: WebSocket,
+  input: WsBootstrapNegotiateInput,
+  timeoutMs: number = NEGOTIATE_TIMEOUT_MS,
+): Promise<PeerNegotiation | null> {
+  const exit = await requestOverPeerLink(target, WS_BOOTSTRAP_METHOD, input, timeoutMs);
+  if (exit?._tag === "Success") {
+    const result = Option.getOrNull(decodeNegotiateResult(exit.value));
+    return result ? { status: 200, body: result } : null;
+  }
+  if (exit?._tag !== "Failure" || !Array.isArray(exit.cause)) return null;
+  for (const reason of exit.cause as unknown[]) {
+    if (!reason || typeof reason !== "object") continue;
+    const error = Option.getOrNull(
+      decodeCompatibilityError((reason as Record<string, unknown>).error),
+    );
+    if (error) return { status: 426, body: error };
+  }
+  return null;
+}
+
+/**
+ * The companion link for `kind`: the feature socket carries only the renderer's
+ * compatibility query (never its token or anything else), and the bootstrap link
+ * none, since its request is built here.
+ */
+export function peerBridgeLinkUrl(
+  bridgeUrl: string,
+  kind: "feature" | "bootstrap",
+  rendererQuery: URLSearchParams = new URLSearchParams(),
+): string {
+  const url = new URL(bridgeUrl);
+  url.search = "";
+  if (kind === "bootstrap") {
+    url.pathname = `${url.pathname}/bootstrap`;
+    return url.toString();
+  }
+  for (const key of Object.values(WS_COMPATIBILITY_QUERY)) {
+    const value = rendererQuery.get(key);
+    if (value !== null) url.searchParams.set(key, value);
+  }
+  return url.toString();
 }

@@ -204,6 +204,30 @@ layer("OrchestrationEventDeliveryRepository", (it) => {
       });
       assert.isFalse(wrongOwnerTerminal);
 
+      // Only the live owner extends its lease, and only while inflight.
+      const renewedUntil = new Date(Date.now() + 120_000).toISOString();
+      assert.isFalse(
+        yield* repository.renewClaim({
+          consumerName: PROVIDER_COMMAND_REACTOR_CONSUMER,
+          eventSequence: sequence,
+          claimOwner: "owner-b",
+          claimExpiresAt: renewedUntil,
+        }),
+      );
+      assert.isTrue(
+        yield* repository.renewClaim({
+          consumerName: PROVIDER_COMMAND_REACTOR_CONSUMER,
+          eventSequence: sequence,
+          claimOwner: "owner-a",
+          claimExpiresAt: renewedUntil,
+        }),
+      );
+      const renewed = yield* repository.getDelivery({
+        consumerName: PROVIDER_COMMAND_REACTOR_CONSUMER,
+        eventSequence: sequence,
+      });
+      assert.strictEqual(renewed.pipe(Option.getOrThrow).claimExpiresAt, renewedUntil);
+
       const later = yield* sql<{ readonly sequence: number }>`
         INSERT INTO orchestration_events (
           event_id, aggregate_kind, stream_id, stream_version, event_type,

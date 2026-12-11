@@ -1,6 +1,11 @@
 import type * as Http from "node:http";
 
-import { PEER_AGENT_TOOLS, WS_PEER_ACTOR_HEADER } from "@synara/contracts";
+import {
+  PEER_AGENT_TOOLS,
+  WS_PEER_ACTOR_HEADER,
+  WS_PROTOCOL_EPOCH,
+  WS_PROTOCOL_MAX_REVISION,
+} from "@synara/contracts";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type WebSocket, WebSocketServer } from "ws";
@@ -131,6 +136,7 @@ interface FakeCompanion {
   readonly target: PeerBridgeConnector;
   readonly headers: Http.IncomingHttpHeaders[];
   readonly frames: string[];
+  readonly featureUrls: string[];
   readonly close: () => Promise<void>;
 }
 
@@ -155,7 +161,32 @@ async function fakeCompanion(
       options.refuseStatus ? done(false, options.refuseStatus) : done(true),
   });
   await new Promise<void>((resolve) => wss.once("listening", () => resolve()));
+  const featureUrls: string[] = [];
   wss.on("connection", (socket, request) => {
+    // The remote's bootstrap socket: answers negotiation only, kept out of `headers`/`frames`.
+    if (request.url?.endsWith("/bootstrap")) {
+      socket.on("message", (data) => {
+        const frame = JSON.parse(data.toString());
+        socket.send(
+          JSON.stringify({
+            _tag: "Exit",
+            requestId: frame.id,
+            exit: {
+              _tag: "Success",
+              value: {
+                protocolEpoch: WS_PROTOCOL_EPOCH,
+                negotiatedRevision: WS_PROTOCOL_MAX_REVISION,
+                serverBuild: "remote-build",
+                serverInstanceId: "remote-instance",
+                capabilities: [],
+              },
+            },
+          }),
+        );
+      });
+      return;
+    }
+    featureUrls.push(request.url ?? "");
     headers.push(request.headers);
     socket.on("message", (data) => {
       const text = data.toString();
@@ -192,6 +223,7 @@ async function fakeCompanion(
     },
     headers,
     frames,
+    featureUrls,
     close: () =>
       new Promise((resolve) => {
         for (const client of wss.clients) client.terminate();
@@ -362,6 +394,26 @@ describe("makePeerAwareTools", () => {
     expect(JSON.stringify(body)).not.toContain("/Users/secret");
     expect(JSON.stringify(body)).not.toContain("should not survive");
     expect(body.threads[0]).not.toHaveProperty("isSelf");
+  });
+
+  it("negotiates on the bootstrap socket and opens /ws with the negotiated query", async () => {
+    const companion = await fakeCompanion(() => ({ sequence: 1 }));
+    const socket = await makePeerAgentBridge(companion.target).open("env-mini");
+    socket.terminate();
+    const query = new URL(companion.featureUrls[0]!, "ws://bridge.invalid").searchParams;
+    expect(query.get("x-synara-protocol-epoch")).toBe(String(WS_PROTOCOL_EPOCH));
+    expect(query.get("x-synara-protocol-revision")).toBe(String(WS_PROTOCOL_MAX_REVISION));
+    expect(query.get("x-synara-server-instance")).toBe("remote-instance");
+    expect(query.get("x-synara-client-build")).toBeTruthy();
+  });
+
+  it("reports why the link was refused instead of a bare offline", async () => {
+    const companion = await fakeCompanion(() => undefined, { refuseStatus: 502 });
+    const reasons: string[] = [];
+    await expect(
+      makePeerAgentBridge(companion.target, (reason) => reasons.push(reason)).open("env-mini"),
+    ).rejects.toMatchObject({ code: "peer_offline" });
+    expect(reasons).toEqual(["bootstrap: companion answered 502"]);
   });
 
   it("reports an unknown computer as revoked", async () => {

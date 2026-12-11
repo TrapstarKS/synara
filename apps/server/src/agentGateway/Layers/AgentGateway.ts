@@ -2570,7 +2570,9 @@ export const makeAgentGateway = Effect.gen(function* () {
         permission: makeCompanionPeerAgentPermission(
           makeDefaultCompanionAdmin(serverConfig.baseDir),
         ),
-        bridge: makePeerAgentBridge(makeDefaultPeerBridgeTarget(serverConfig.baseDir)),
+        bridge: makePeerAgentBridge(makeDefaultPeerBridgeTarget(serverConfig.baseDir), (reason) =>
+          Effect.runFork(Effect.logWarning("Peer agent bridge refused", { reason })),
+        ),
         // Paired computers appear in synara_list_connections and answer to their environmentId.
         directory: makeCompanionPeerAgentDirectory(makeDefaultCompanionAdmin(serverConfig.baseDir)),
         builtInEnvironmentIds: () =>
