@@ -125,13 +125,54 @@ describe("routeClaudeAutoTurn", () => {
       ["R4"],
     ],
     [
-      "sticky keeps the previous model",
+      "sticky keeps the previous model and flags the heavier request",
       {
         text: "debug the auth flow",
         previous: { slot: "light", model: "claude-haiku-4-5", planMode: false },
       },
       "light",
       "low",
+      ["R3", "R11"],
+    ],
+    [
+      "sticky keeps the previous effort instead of raising it",
+      {
+        text: "debug this race in the reconnect path",
+        previous: { slot: "standard", model: "claude-sonnet-5", planMode: false, effort: "medium" },
+      },
+      "standard",
+      "medium",
+      ["R3", "R11"],
+    ],
+    [
+      "sticky keeps a raised previous effort on a plain follow-up",
+      {
+        text: "agora adicione um teste",
+        previous: { slot: "standard", model: "claude-sonnet-5", planMode: false, effort: "high" },
+      },
+      "standard",
+      "high",
+      ["R3"],
+    ],
+    [
+      "sticky on heavy has nothing stronger to suggest",
+      {
+        text: "debug the auth flow",
+        previous: { slot: "heavy", model: "claude-opus-5-5", planMode: false, effort: "xhigh" },
+      },
+      "heavy",
+      "xhigh",
+      ["R3"],
+    ],
+    [
+      "an active goal alone does not flag a sticky turn",
+      {
+        text: "continue",
+        deepWork: true,
+        previous: { slot: "standard", model: "claude-sonnet-5", planMode: false, effort: "medium" },
+      },
+      "standard",
+      "medium",
       ["R3"],
     ],
     [

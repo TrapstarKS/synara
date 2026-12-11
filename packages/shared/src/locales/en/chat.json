@@ -1227,6 +1227,7 @@
   "autoRoutedReason_R8": "Context near the model's limit",
   "autoRoutedReason_R9": "Effort raised for this turn",
   "autoRoutedReason_R10": "Simple mechanical request (search, read, checks)",
+  "autoRoutedReason_R11": "Heavier request: kept this model to reuse the cache. Start a new thread to route it to a stronger one",
   "autoRoutedReason_sticky": "Kept the previous model",
   "autoRoutedReason_fallback": "Router failed, so the default slot was used",
   "autoRoutedReason_classifier": "Picked by the classifier",

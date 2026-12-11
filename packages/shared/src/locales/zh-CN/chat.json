@@ -1132,6 +1132,7 @@
   "autoRoutedReason_R8": "上下文接近模型上限",
   "autoRoutedReason_R9": "本轮提高了推理强度",
   "autoRoutedReason_R10": "简单的机械性请求（搜索、读取、检查）",
+  "autoRoutedReason_R11": "请求更复杂：为复用缓存保留了当前模型。新建线程即可改用更强的模型",
   "autoRoutedReason_sticky": "沿用上一个模型",
   "autoRoutedReason_fallback": "路由失败，已使用默认档位",
   "autoRoutedReason_classifier": "由分类器选择",

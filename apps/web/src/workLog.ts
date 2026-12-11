@@ -2477,6 +2477,7 @@ const AUTO_ROUTED_REASON_KEYS: Record<string, string> = {
   R8: "chat:autoRoutedReason_R8",
   R9: "chat:autoRoutedReason_R9",
   R10: "chat:autoRoutedReason_R10",
+  R11: "chat:autoRoutedReason_R11",
   sticky: "chat:autoRoutedReason_sticky",
   fallback: "chat:autoRoutedReason_fallback",
   classifier: "chat:autoRoutedReason_classifier",

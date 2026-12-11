@@ -1132,6 +1132,7 @@
   "autoRoutedReason_R8": "Contexto cerca del límite del modelo",
   "autoRoutedReason_R9": "Esfuerzo aumentado en este turno",
   "autoRoutedReason_R10": "Petición mecánica simple (buscar, leer, comprobar)",
+  "autoRoutedReason_R11": "Petición más pesada: se mantuvo este modelo para reutilizar la caché. Abre un hilo nuevo para usar uno más potente",
   "autoRoutedReason_sticky": "Se mantuvo el modelo anterior",
   "autoRoutedReason_fallback": "El enrutador falló, así que se usó el espacio predeterminado",
   "autoRoutedReason_classifier": "Elegido por el clasificador",

@@ -64,7 +64,8 @@ import { WorkspaceThreadActions } from "./hosts/WorkspaceProjects";
 import { ComposerPickerMenuPopup } from "./chat/ComposerPickerMenuPopup";
 import { ProviderIcon } from "./ProviderIcon";
 import { SnoozeCountdown } from "./SnoozeCountdown";
-import { ProjectSidebarIcon } from "./ProjectSidebarIcon";
+import { ProjectSidebarIcon, resolveThreadRowProjectGlyph } from "./ProjectSidebarIcon";
+import { useStore } from "../store";
 import { PrStateChip, PrStateCountChip } from "./pullRequest/PrStateChip";
 import {
   createSidebarThreadHoverAnchorId,
@@ -314,6 +315,12 @@ export function ActivityThreadRow({
     resolveThreadStatusTrailingIndicator({ status, isActive: isOpen }),
   );
   const replyPreview = thread.latestReplyPreview;
+  const localProjects = useStore((state) => state.projects);
+  const projectGlyph = resolveThreadRowProjectGlyph({
+    project,
+    foreign: Boolean(external && !external.isLocal),
+    localProjects,
+  });
   // Rename/context-menu gestures live on the row wrapper (not the row button) so
   // they also fire over the trailing status and hover-action cluster, which are
   // absolutely positioned siblings of the button.
@@ -364,11 +371,12 @@ export function ActivityThreadRow({
   const footer = (
     <span data-slot="activity-thread-footer" className="flex min-w-0 items-center gap-1.5">
       <span className="inline-flex shrink-0">
-        {project?.cwd && !external ? (
+        {projectGlyph?.cwd ? (
           <ProjectSidebarIcon
-            cwd={project.cwd}
+            cwd={projectGlyph.cwd}
             expanded={false}
-            appearance={project.appearance}
+            appearance={projectGlyph.appearance}
+            logo={projectGlyph.logo}
             glyphClassName={sidebarGlyphClass(
               "meta",
               "text-[var(--color-text-foreground-tertiary)]",

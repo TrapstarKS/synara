@@ -39,7 +39,8 @@ import { useNowMs } from "../hooks/useNowMs";
 import { resolveThreadPullRequestFallback } from "../hooks/useThreadPullRequests";
 import type { Project, SidebarThreadSummary } from "../types";
 import { resolveCoordinatorAppearance } from "./chat/group/coordinatorAppearance";
-import { ProjectSidebarIcon } from "./ProjectSidebarIcon";
+import { ProjectSidebarIcon, resolveThreadRowProjectGlyph } from "./ProjectSidebarIcon";
+import { useStore } from "../store";
 import { ProviderIcon } from "./ProviderIcon";
 import { PrStateChip } from "./pullRequest/PrStateChip";
 import {
@@ -97,6 +98,8 @@ const EMPTY_HUBS: readonly AllDevicesHubInput[] = [];
 const SETTLED_BASE_LIMIT = 20;
 const SETTLED_PAGE_SIZE = 20;
 const TERTIARY_TEXT_CLASS_NAME = "text-[var(--color-text-foreground-tertiary)]";
+// The project line heads each row, so it reads a step brighter than the other meta text.
+const PROJECT_TEXT_CLASS_NAME = "text-muted-foreground";
 // The project line's PR, its own press target above the row's.
 const ROW_PULL_REQUEST_CLASS_NAME =
   "pointer-events-auto text-ui-xs min-h-5 min-w-5 shrink-0 justify-center [&_svg]:size-3";
@@ -254,6 +257,12 @@ function AllDevicesThreadRow({
 }) {
   const provider = thread.session?.provider ?? thread.modelSelection.provider;
   const away = isComputerAway(external?.connectionState);
+  const localProjects = useStore((state) => state.projects);
+  const projectGlyph = resolveThreadRowProjectGlyph({
+    project,
+    foreign: Boolean(external && !external.isLocal),
+    localProjects,
+  });
   const emphasis = resolveActivityRowEmphasis(
     status?.label === "Completed" && isOpen ? null : status,
   );
@@ -306,21 +315,22 @@ function AllDevicesThreadRow({
         >
           <span className="flex h-5 min-w-0 items-center gap-1.5 text-ui-xs">
             <span className="inline-flex shrink-0">
-              {project?.cwd && !external ? (
+              {projectGlyph?.cwd ? (
                 <ProjectSidebarIcon
-                  cwd={project.cwd}
+                  cwd={projectGlyph.cwd}
                   expanded={false}
-                  appearance={project.appearance}
-                  glyphClassName={sidebarGlyphClass("meta", TERTIARY_TEXT_CLASS_NAME)}
+                  appearance={projectGlyph.appearance}
+                  logo={projectGlyph.logo}
+                  glyphClassName={sidebarGlyphClass("meta", PROJECT_TEXT_CLASS_NAME)}
                 />
               ) : (
                 <FolderIcon
-                  className={sidebarGlyphClass("meta", TERTIARY_TEXT_CLASS_NAME)}
+                  className={sidebarGlyphClass("meta", PROJECT_TEXT_CLASS_NAME)}
                   aria-hidden
                 />
               )}
             </span>
-            <span className={cn("min-w-0 truncate", TERTIARY_TEXT_CLASS_NAME)}>
+            <span className={cn("min-w-0 truncate font-medium", PROJECT_TEXT_CLASS_NAME)}>
               {resolveThreadProjectLabel(project)}
             </span>
             {isPinned ? (

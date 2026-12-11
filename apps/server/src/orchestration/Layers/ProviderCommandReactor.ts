@@ -1470,6 +1470,7 @@ const make = Effect.gen(function* () {
           slot: payload.value.slot,
           model: payload.value.model,
           planMode: payload.value.reasons.includes("R2"),
+          effort: payload.value.effort,
         };
       }
       break;
@@ -1676,6 +1677,7 @@ const make = Effect.gen(function* () {
       slot: decision.slot,
       model: decision.model,
       planMode: input.planMode,
+      effort: decision.effort,
     });
     const { effort: _effort, ...options } = input.selection.options ?? {};
     const concrete: ModelSelection = {

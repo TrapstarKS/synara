@@ -28,6 +28,8 @@ export interface ClaudeAutoPreviousDecision {
   readonly slot: ModelAutoRoutingSlot;
   readonly model: string;
   readonly planMode: boolean;
+  /** Effort of that turn; a sticky turn keeps it, since an effort change also drops the cache. */
+  readonly effort?: ClaudeAutoEffort | undefined;
 }
 
 export interface ClaudeAutoRouteInput {
@@ -202,6 +204,20 @@ function resolveEffort(
   return { effort: CLAUDE_AUTO_EFFORT_OPTIONS[wanted]!, raised: wanted > floor };
 }
 
+/** The previous turn's effort while it still fits the slot's range and the model. */
+function keptEffort(
+  config: ClaudeAutoPoolSlot,
+  previous: ClaudeAutoEffort | undefined,
+): ClaudeAutoEffort | undefined {
+  if (previous === undefined) return undefined;
+  const floor = effortIndex(config.effort);
+  const wanted = effortIndex(previous);
+  if (wanted < floor || wanted > Math.max(floor, effortIndex(config.maxEffort))) return undefined;
+  const caps = getModelCapabilities("claudeAgent", config.model);
+  if (caps.reasoningEffortLevels.length > 0 && !hasEffortLevel(caps, previous)) return undefined;
+  return previous;
+}
+
 /**
  * Routes one Claude Auto turn. Throws `AutoPoolEmpty` when no slot is available;
  * otherwise always returns a model taken from `input.pool`.
@@ -246,9 +262,16 @@ export function routeClaudeAutoTurn(input: ClaudeAutoRouteInput): ClaudeAutoRout
     slot = "heavy";
     reasons.push("R2");
   } else if (!reevaluate) {
+    // Sticky: a follow-up keeps the model so the warm prompt cache is reused. A heavier request
+    // does not escalate here (that would re-read the whole context on a pricier model); R11 marks
+    // it so the owner can start a new thread for it instead.
     slot = previous!.slot;
     source = "sticky";
     reasons.push("R3");
+    const freshHeavySignals = heavySignals - (input.deepWork ? 1 : 0);
+    if (freshHeavySignals > 0 && slotIndex(slot) < slotIndex("heavy") && pool.heavy) {
+      reasons.push("R11");
+    }
   } else if (previous && failures >= FAILURE_ESCALATION) {
     slot = stepSlot(previous.slot, 1);
     reasons.push("R3");
@@ -337,6 +360,8 @@ export function routeClaudeAutoTurn(input: ClaudeAutoRouteInput): ClaudeAutoRout
   }
 
   const config = pool[slot]!;
+  const kept = source === "sticky" ? keptEffort(config, previous?.effort) : undefined;
+  if (kept) return { slot, model: config.model, effort: kept, reasons, confidence, source };
   const raise = heavySignals >= 2 || failures >= FAILURE_ESCALATION;
   const { effort, raised } = resolveEffort(config, raise, input.planMode);
   if (raised) reasons.push("R9");

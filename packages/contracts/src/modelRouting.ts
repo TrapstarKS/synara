@@ -8,7 +8,8 @@ export const ModelAutoRoutingSlot = Schema.Literals(CLAUDE_AUTO_SLOT_IDS);
 export type ModelAutoRoutingSlot = typeof ModelAutoRoutingSlot.Type;
 
 // R1 explicit model request, R2 plan mode, R3 sticky, R4 heavy, R5 light, R6 default,
-// R7 usage reserve, R8 context ceiling, R9 per-turn effort raise, R10 basic mechanical work.
+// R7 usage reserve, R8 context ceiling, R9 per-turn effort raise, R10 basic mechanical work,
+// R11 heavier follow-up kept on the sticky model (a new thread routes it fresh).
 export const ModelAutoRoutingRuleId = Schema.Literals([
   "R1",
   "R2",
@@ -20,6 +21,7 @@ export const ModelAutoRoutingRuleId = Schema.Literals([
   "R8",
   "R9",
   "R10",
+  "R11",
 ]);
 export type ModelAutoRoutingRuleId = typeof ModelAutoRoutingRuleId.Type;
 

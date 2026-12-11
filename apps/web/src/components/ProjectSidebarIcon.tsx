@@ -14,6 +14,7 @@ import {
   type ProjectColor,
 } from "~/lib/projectAppearance";
 import { cn } from "~/lib/utils";
+import type { Project } from "~/types";
 import { resolveExecutionResource } from "~/lib/wsHttpUrl";
 import { FolderIcon, FolderOpenIcon } from "~/lib/icons";
 import { DisclosureChevron } from "./ui/DisclosureChevron";
@@ -95,7 +96,12 @@ export function ProjectSidebarIcon({
   expanded,
   appearance,
   glyphClassName = "size-4",
-}: ProjectGlyphProps & { glyphClassName?: string }) {
+  logo = true,
+}: ProjectGlyphProps & {
+  glyphClassName?: string;
+  /** False when `cwd` is another computer's path: this server cannot read its favicon. */
+  logo?: boolean;
+}) {
   if (appearance?.kind === "emoji") {
     return <ProjectEmojiGlyph emoji={appearance.emoji} className={glyphClassName} />;
   }
@@ -112,11 +118,40 @@ export function ProjectSidebarIcon({
   const folder = (
     <FolderGlyph className={glyphClassName} style={colorStyle(appearance?.color ?? null)} />
   );
-  return appearance?.color ? (
+  return appearance?.color || !logo ? (
     folder
   ) : (
     <ProjectLogo cwd={cwd} className={glyphClassName} fallback={folder} />
   );
+}
+
+type RowProject = Pick<Project, "kind" | "cwd" | "remoteName" | "appearance">;
+
+/**
+ * The glyph of a thread row's project. A row of another computer carries that computer's
+ * project: its emoji or icon still shows, but its favicon lives on a path this server cannot
+ * read, so the logo comes from this computer's project of the same repository, if any.
+ */
+export function resolveThreadRowProjectGlyph(input: {
+  project: RowProject | undefined;
+  /** The row belongs to another computer. */
+  foreign: boolean;
+  localProjects: readonly RowProject[];
+}): { cwd: string; appearance: ProjectAppearance | null; logo: boolean } | null {
+  const { project } = input;
+  if (!project) return null;
+  const appearance = project.appearance ?? null;
+  if (!input.foreign) return { cwd: project.cwd, appearance, logo: true };
+  const key = project.remoteName.trim().toLowerCase();
+  const twin =
+    key && project.kind !== "chat"
+      ? input.localProjects.find(
+          (local) => local.kind === project.kind && local.remoteName.trim().toLowerCase() === key,
+        )
+      : undefined;
+  return twin
+    ? { cwd: twin.cwd, appearance: appearance ?? twin.appearance ?? null, logo: true }
+    : { cwd: project.cwd, appearance, logo: false };
 }
 
 function ProjectLogo({
