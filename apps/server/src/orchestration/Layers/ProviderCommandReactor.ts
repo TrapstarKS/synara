@@ -4975,6 +4975,9 @@ const make = Effect.gen(function* () {
         observation &&
         assessment.requiresConfirmation &&
         !/^\/compact(?:\s|$)/.test(input.messageText.trim()) &&
+        // An agent follow-up was already compacted once; asking again would
+        // leave it waiting on a person who is not there.
+        !(input.dispatchOrigin === "agent" && input.acceptedCacheReview) &&
         (!input.acceptedCacheReview ||
           !claudeCacheReviewCoversObservation(input.acceptedCacheReview, observation))
       ) {
@@ -7545,7 +7548,13 @@ const make = Effect.gen(function* () {
                 issue: "The saved message is no longer available for compaction.",
               });
             }
-            if (!observation || !sameClaudeCacheContext(review.assessment, observation)) {
+            // An agent follow-up has nobody to answer a renewed prompt, so a hub or
+            // delegated thread would stay running forever. Compact the current context.
+            const agentFollowUp = message.dispatchOrigin === "agent";
+            if (
+              !agentFollowUp &&
+              (!observation || !sameClaudeCacheContext(review.assessment, observation))
+            ) {
               yield* setClaudeCacheReview(
                 threadId,
                 {
@@ -7562,6 +7571,7 @@ const make = Effect.gen(function* () {
             const turnId = TurnId.makeUnsafe(crypto.randomUUID());
             const compactingReview: PendingClaudeCacheReview = {
               ...review,
+              ...(agentFollowUp && observation ? { assessment: observation } : {}),
               status: "compacting",
               compactionTurnId: turnId,
               compactionResponseEventSequence: event.sequence,

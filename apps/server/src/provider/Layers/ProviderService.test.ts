@@ -13755,6 +13755,57 @@ idleLruCap.layer("ProviderServiceLive idle LRU runtime cap", (it) => {
   );
 });
 
+const warmCapCacheWarmUntil = new Map<ThreadId, number>();
+const warmCap = makeProviderServiceLayer(
+  { runtimeIdleStopMs: 60_000, maxIdleRuntimes: 2 },
+  {
+    claudeCacheWarmUntil: (threadId) => Effect.sync(() => warmCapCacheWarmUntil.get(threadId)),
+  },
+);
+warmCap.layer("ProviderServiceLive idle cap with warm Claude caches", (it) => {
+  it.effect("keeps warm runtimes beyond the cap without evicting each other forever", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const threads = ["a", "b", "c", "d"].map((id) => asThreadId(`thread-warm-cap-${id}`));
+      for (const threadId of threads) {
+        warmCapCacheWarmUntil.set(threadId, Date.now() + 60 * 60_000);
+      }
+      warmCap.claude.stopSession.mockClear();
+      for (const threadId of threads) {
+        yield* provider.startSession(threadId, {
+          provider: "claudeAgent",
+          threadId,
+          runtimeMode: "full-access",
+        });
+        yield* warmCap.claude.waitForRuntimeSubscribers();
+        warmCap.claude.updateSession(threadId, (session) => ({
+          ...session,
+          resumeCursor: { resume: `cursor-${threadId}` },
+        }));
+        warmCap.claude.emit({
+          type: "turn.completed",
+          eventId: asEventId(`warm-cap-complete-${threadId}`),
+          provider: "claudeAgent",
+          createdAt: new Date().toISOString(),
+          threadId,
+          turnId: asTurnId(`turn-${threadId}`),
+          payload: { state: "completed" },
+        });
+      }
+      // Before the fix two warm runtimes evicted and re-armed each other in a
+      // synchronous loop until the stack overflowed and the server exited.
+      yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 50)));
+      for (const threadId of threads) {
+        assert.isTrue(yield* warmCap.claude.adapter.hasSession(threadId));
+      }
+      assert.equal(warmCap.claude.stopSession.mock.calls.length, 0);
+      for (const threadId of threads) {
+        yield* provider.stopSession({ threadId }).pipe(Effect.ignore);
+      }
+    }).pipe(Effect.ensuring(Effect.sync(() => warmCapCacheWarmUntil.clear()))),
+  );
+});
+
 const idleLruStartupGrace = makeProviderServiceLayer({
   runtimeIdleStopMs: 60_000,
   maxIdleRuntimes: 2,

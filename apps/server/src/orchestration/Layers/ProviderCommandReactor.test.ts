@@ -4561,6 +4561,48 @@ describe("ProviderCommandReactor", () => {
       },
     );
 
+    it("compacts and sends an agent message even when Claude's context changed meanwhile", async () => {
+      const { harness, startClaudeCompaction, getClaudeCacheObservation, setObservation } =
+        await createCompactionHarness();
+      // The review is assessed on one native session; compaction then sees another.
+      getClaudeCacheObservation.mockImplementationOnce(() =>
+        Effect.sync(() => {
+          const first = expiredCacheObservation();
+          setObservation({ ...first, nativeSessionId: "different-native-session" });
+          return first;
+        }),
+      );
+      await dispatchHarnessUserTurn(harness, {
+        messageId: "agent-changed-context",
+        text: "Hub follow-up after a context change",
+        dispatchOrigin: "agent",
+        createdAt: new Date().toISOString(),
+      });
+      await harness.drain();
+
+      expect(startClaudeCompaction).toHaveBeenCalledTimes(1);
+      const review = (await readHarnessThread(harness))?.claudeCacheReview;
+      expect(review).toMatchObject({
+        status: "compacting",
+        assessment: { nativeSessionId: "different-native-session" },
+      });
+      const turnId = startClaudeCompaction.mock.calls[0]![0].turnId;
+      // The context changes again across compaction: an agent must still not wait on a person.
+      setObservation({
+        ...review!.assessment,
+        nativeSessionId: "another-native-session",
+        contextTokens: 150_000,
+      });
+      await emitCompactionTerminal(harness, turnId, { state: "completed", contextCompacted: true });
+      await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+      await harness.drain();
+
+      expect(harness.sendTurn.mock.calls[0]?.[0].input).toBe(
+        "Hub follow-up after a context change",
+      );
+      expect((await readHarnessThread(harness))?.claudeCacheReview).toBeNull();
+    });
+
     it.each(["failed", "aborted"] as const)(
       "does not send or retry an agent message after automatic compaction %s",
       async (state) => {

@@ -1331,7 +1331,13 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
 
     const scheduleRuntimeIdleStop = (
       threadId: ThreadId,
-      options?: { readonly startup?: boolean },
+      options?: {
+        readonly startup?: boolean;
+        // A runtime deliberately kept for its warm Claude cache only re-arms its
+        // own recheck. It stays out of the LRU cap: evicting it would just
+        // re-arm it again, and two warm runtimes would evict each other forever.
+        readonly retainWarm?: boolean;
+      },
     ) => {
       // Keep the first startup arm time so a later startup event cannot extend the grace.
       const startupArmedAt = idleStartupArmedAt.get(threadId);
@@ -1348,7 +1354,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
       }
 
       const generation = invalidateRuntimeIdleGeneration(threadId);
-      idleReadyRuntimeOrder.set(threadId, generation);
+      if (options?.retainWarm !== true) idleReadyRuntimeOrder.set(threadId, generation);
       if (options?.startup === true) {
         idleStartupArmedAt.set(threadId, startupArmedAt ?? Date.now());
       }
@@ -1360,6 +1366,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
       }, runtimeIdleStopMs);
       timer.unref();
       runtimeIdleTimers.set(threadId, timer);
+      if (options?.retainWarm === true) return;
       // Only exempt the newly idle runtime when the cap permits retaining at least one.
       evictExcessIdleRuntimes(maxIdleProviderRuntimes > 0 ? threadId : undefined);
     };
@@ -5897,7 +5904,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
           const until = Date.parse(keepWarm.until ?? "");
           if (Number.isFinite(until) && until > Date.now()) {
             if (isRuntimeIdleGenerationCurrent(threadId, generation))
-              scheduleRuntimeIdleStop(threadId);
+              scheduleRuntimeIdleStop(threadId, { retainWarm: true });
             return;
           }
         }
@@ -5908,7 +5915,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
           : undefined;
         if (cacheWarmUntil !== undefined && cacheWarmUntil > Date.now() + 60_000) {
           if (isRuntimeIdleGenerationCurrent(threadId, generation))
-            scheduleRuntimeIdleStop(threadId);
+            scheduleRuntimeIdleStop(threadId, { retainWarm: true });
           return;
         }
         if (!isRuntimeIdleGenerationCurrent(threadId, generation)) {

@@ -379,6 +379,7 @@ import {
   SYNARA_BROWSER_HOST_PIPE_PATH,
   resolveBrowserHostPipeBackendEnv,
 } from "./browserUsePipeServer";
+import { withoutInheritedAgentSession } from "./inheritedAgentEnv";
 import { normalizeDesktopWsUrl, resolveDesktopWsUrlFromEnv } from "./desktopWsBridge";
 import {
   repairBrowserProfileFromBridgeManifest,
@@ -5223,7 +5224,9 @@ function backendEnv(): NodeJS.ProcessEnv {
       : undefined;
   const env: NodeJS.ProcessEnv = {
     ...resolveBrowserHostPipeBackendEnv(
-      process.env,
+      // A restart from an agent's shell must not hand that agent's Claude
+      // account home and session markers to the new backend.
+      withoutInheritedAgentSession(process.env),
       browserHostPipeServer ? SYNARA_BROWSER_HOST_PIPE_PATH : null,
       browserHostPipeServer ? DESKTOP_BROWSER_HOST_CAPABILITY_FD : null,
     ),
