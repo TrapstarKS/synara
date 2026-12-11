@@ -138,6 +138,23 @@ const callerStackSummary = (): string => {
   }
 };
 
+// Writes one plain-text record for a log call whose formatting threw. Never throws.
+const writeUnformattableRecord = (level: string, message: unknown): void => {
+  try {
+    const summary = summarizeLogMessage(message);
+    const text = `${new Date().toISOString()} ${level} [unformattable log record] ${
+      summary.length > MAX_FALLBACK_LOG_CHARS
+        ? `${summary.slice(0, MAX_FALLBACK_LOG_CHARS)}...[truncated]`
+        : summary
+    }`;
+    const stack = callerStackSummary();
+    const truncated = `${text}${stack.length > MAX_FALLBACK_STACK_CHARS ? `${stack.slice(0, MAX_FALLBACK_STACK_CHARS)}...[truncated]` : stack}`;
+    process.stderr.write(`${truncated}\n`);
+  } catch {
+    // Logging must never take the process down; drop the record.
+  }
+};
+
 /**
  * Logger.defaultLogger writes through console.log, which formats the whole
  * message tree synchronously. A deep or cyclic Cause (for example a SchemaError
@@ -152,21 +169,36 @@ export const makeSafeLogger = (
     try {
       logger.log(logOptions);
     } catch {
-      try {
-        const summary = summarizeLogMessage(logOptions.message);
-        const text = `${new Date().toISOString()} ${String(logOptions.logLevel)} [unformattable log record] ${
-          summary.length > MAX_FALLBACK_LOG_CHARS
-            ? `${summary.slice(0, MAX_FALLBACK_LOG_CHARS)}...[truncated]`
-            : summary
-        }`;
-        const stack = callerStackSummary();
-        const truncated = `${text}${stack.length > MAX_FALLBACK_STACK_CHARS ? `${stack.slice(0, MAX_FALLBACK_STACK_CHARS)}...[truncated]` : stack}`;
-        process.stderr.write(`${truncated}\n`);
-      } catch {
-        // Logging must never take the process down; drop the record.
-      }
+      writeUnformattableRecord(String(logOptions.logLevel), logOptions.message);
     }
   });
+
+const GUARDED_CONSOLE_METHODS = ["log", "info", "warn", "error", "debug", "trace"] as const;
+const consoleGuarded = Symbol.for("synara.server.consoleGuarded");
+
+/**
+ * The same guard for the process console. A fiber started with `Effect.runFork` /
+ * `runPromise` outside the server runtime logs through Effect's unguarded default logger,
+ * straight into console.log, and so does any direct console call. When the caller's stack
+ * is nearly exhausted, formatting the record throws RangeError and the throw escaped and
+ * ended the server (seen on macOS and Windows, 1.0.62–1.0.64). Installed once at startup.
+ */
+export const guardConsoleOutput = (target: Console = console): void => {
+  const marked = target as Console & { [consoleGuarded]?: true };
+  if (marked[consoleGuarded]) return;
+  for (const method of GUARDED_CONSOLE_METHODS) {
+    const original = target[method];
+    if (typeof original !== "function") continue;
+    target[method] = function guardedConsoleMethod(this: unknown, ...args: unknown[]) {
+      try {
+        Reflect.apply(original, target, args);
+      } catch {
+        writeUnformattableRecord(method.toUpperCase(), args);
+      }
+    };
+  }
+  marked[consoleGuarded] = true;
+};
 
 export const ServerLoggerLive = Effect.gen(function* () {
   const { logsDir, serverLogPath } = yield* ServerConfig;

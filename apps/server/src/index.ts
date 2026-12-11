@@ -16,7 +16,10 @@ import {
   releaseBackendCompileCacheEnvironment,
   scheduleBackendCompileCacheFlush,
 } from "./backendCompileCache";
+import { guardConsoleOutput } from "./serverLogger";
 
+// Before anything can log: a log record that cannot be formatted must not end the server.
+guardConsoleOutput();
 // First, before anything can start a child process.
 scheduleBackendCompileCacheFlush(releaseBackendCompileCacheEnvironment(process.env));
 const desktopParentInput = consumeDesktopParentInput(process.env, () => process.stdin);

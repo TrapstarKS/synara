@@ -8,7 +8,12 @@ import { Effect, Exit, Layer, Logger, Scope } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ServerConfig } from "./config";
-import { makeOnDemandFileLogger, makeSafeLogger, ServerLoggerLive } from "./serverLogger";
+import {
+  guardConsoleOutput,
+  makeOnDemandFileLogger,
+  makeSafeLogger,
+  ServerLoggerLive,
+} from "./serverLogger";
 
 const MAX_LOG_BYTES = 10 * 1024 * 1024;
 const tempRoots: string[] = [];
@@ -236,6 +241,46 @@ describe("makeOnDemandFileLogger", () => {
       expect(writes[0]).toContain("...[truncated]");
       // The caller's frames name the call site that produced the record.
       expect(writes[0]).toContain("caller: ");
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+});
+
+describe("guardConsoleOutput", () => {
+  it("turns a console call whose formatting throws into a plain stderr record", () => {
+    const writes: string[] = [];
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation((chunk: unknown) => {
+      writes.push(String(chunk));
+      return true;
+    });
+    const printed: unknown[][] = [];
+    const target = {
+      log: (...args: unknown[]) => {
+        if (args.some((arg) => typeof arg === "object")) {
+          throw new RangeError("Maximum call stack size exceeded");
+        }
+        printed.push(args);
+      },
+      error: () => {
+        throw new RangeError("Maximum call stack size exceeded");
+      },
+    } as unknown as Console;
+    try {
+      guardConsoleOutput(target);
+      guardConsoleOutput(target);
+      target.log("plain line");
+      expect(() =>
+        target.log("[12:00:00] WARN (#1): usage-limit recovery", { deep: {} }),
+      ).not.toThrow();
+      expect(() => target.error("fiber failure")).not.toThrow();
+      expect(printed).toEqual([["plain line"]]);
+      expect(writes).toHaveLength(2);
+      expect(writes[0]).toContain(
+        "LOG [unformattable log record] [12:00:00] WARN (#1): usage-limit recovery",
+      );
+      expect(writes[0]).toContain("caller: ");
+      expect(writes[1]).toContain("ERROR [unformattable log record] fiber failure");
     } finally {
       stderr.mockRestore();
     }
