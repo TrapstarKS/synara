@@ -79,6 +79,7 @@ function serverSettings(overrides: Partial<ServerSettings["providers"]> = {}): S
     threadTitleMaxWords: 6,
     threadAutoArchiveDays: 7,
     archivedThreadDeleteDays: 0,
+    decisionDefaultResolverId: "",
     waitDeadlineMinutes: 30,
     claudeDefaultAutoCompactWindow: "200k",
     threadAutoArchiveOnPullRequestClose: false,

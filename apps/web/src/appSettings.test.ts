@@ -232,11 +232,37 @@ describe("claude auto routing settings", () => {
     });
     expect(routing.reservePercent).toBe(20);
     expect(routing.classifier).toBe(false);
-    const next = { ...routing, reservePercent: 30, classifier: true };
+    expect(routing).toMatchObject({ judge: "model", judgeSlot: "light", judgeResolverId: "" });
+    // Basic is optional: unset by default, so settings from before it existed are unchanged.
+    expect(routing.slots.basic).toBeUndefined();
+    const next = { ...routing, reservePercent: 30, classifier: true, judge: "resolver" as const };
+    // An unset Basic goes as null so the server clears a saved one.
     expect(
       appSettingsPatchToServerSettingsPatch({ claudeAutoRouting: next }).providers?.claudeAgent
         ?.autoRouting,
-    ).toEqual(next);
+    ).toEqual({ ...next, slots: { ...next.slots, basic: null } });
+  });
+
+  it("sends a configured Basic slot as is", () => {
+    const routing = Schema.decodeSync(AppSettingsSchema)({}).claudeAutoRouting;
+    const basic = { model: "claude-haiku-5-5", effort: "low", maxEffort: "low" } as const;
+    expect(
+      appSettingsPatchToServerSettingsPatch({
+        claudeAutoRouting: { ...routing, slots: { ...routing.slots, basic } },
+      }).providers?.claudeAgent?.autoRouting?.slots?.basic,
+    ).toEqual(basic);
+  });
+
+  it("saves the default decision resolver to the server and maps it back", () => {
+    const settings = Schema.decodeSync(AppSettingsSchema)({});
+    expect(settings.decisionDefaultResolverId).toBe("");
+    expect(
+      appSettingsPatchToServerSettingsPatch({ decisionDefaultResolverId: " resolver-1 " }),
+    ).toEqual({ decisionDefaultResolverId: "resolver-1" });
+    // Clearing sends an empty id, not a missing key.
+    expect(appSettingsPatchToServerSettingsPatch({ decisionDefaultResolverId: "" })).toEqual({
+      decisionDefaultResolverId: "",
+    });
   });
 });
 

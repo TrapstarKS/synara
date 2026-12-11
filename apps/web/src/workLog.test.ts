@@ -8164,6 +8164,25 @@ describe("model.auto-routed work log rows", () => {
     expect(entry?.detail).toBe("Router failed, so the default slot was used");
   });
 
+  it("names the Basic rule and whether a model or a resolver judged", () => {
+    setLanguagePreference("en");
+    const [rule] = deriveWorkLogEntries(
+      [autoRouted({ slot: "basic", reasons: ["R10"] })],
+      undefined,
+    );
+    expect(rule?.detail).toBe("Simple mechanical request (search, read, checks)");
+    const [model] = deriveWorkLogEntries(
+      [autoRouted({ reasons: [], source: "classifier", judge: "model" })],
+      undefined,
+    );
+    expect(model?.detail).toBe("Picked by the classifier");
+    const [resolver] = deriveWorkLogEntries(
+      [autoRouted({ reasons: [], source: "classifier", judge: "resolver" })],
+      undefined,
+    );
+    expect(resolver?.detail).toBe("Picked by a decision resolver");
+  });
+
   it("sticky turns say the model was kept once", () => {
     setLanguagePreference("en");
     const [entry] = deriveWorkLogEntries(

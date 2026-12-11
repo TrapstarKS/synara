@@ -39,6 +39,13 @@ function mergeClaudeModelSettings(
   return next;
 }
 
+function withoutBasicSlot(
+  slots: ServerSettings["providers"]["claudeAgent"]["autoRouting"]["slots"],
+): ServerSettings["providers"]["claudeAgent"]["autoRouting"]["slots"] {
+  const { basic: _basic, ...rest } = slots;
+  return rest;
+}
+
 function shouldReplaceTextGenerationModelSelection(
   patch: ServerSettingsPatch["textGenerationModelSelection"] | undefined,
 ): boolean {
@@ -75,6 +82,23 @@ export function applyServerSettingsPatch(
           },
         }
       : withInstances;
+  // `slots.basic: null` clears the optional Basic Auto slot; a deep merge would keep it.
+  const clearBasicSlot = patch.providers?.claudeAgent?.autoRouting?.slots?.basic === null;
+  const withAutoRouting: ServerSettings = clearBasicSlot
+    ? {
+        ...withModelSettings,
+        providers: {
+          ...withModelSettings.providers,
+          claudeAgent: {
+            ...withModelSettings.providers.claudeAgent,
+            autoRouting: {
+              ...withModelSettings.providers.claudeAgent.autoRouting,
+              slots: withoutBasicSlot(withModelSettings.providers.claudeAgent.autoRouting.slots),
+            },
+          },
+        },
+      }
+    : withModelSettings;
   const newThreadSelections = patch.newThreadDefaults?.modelSelectionByProvider;
   const orchestraWorker = patch.newThreadDefaults?.orchestraWorker;
   // A deep merge would keep options the client just cleared (fast mode off, an
@@ -82,9 +106,9 @@ export function applyServerSettingsPatch(
   const next: ServerSettings =
     newThreadSelections !== undefined || orchestraWorker !== undefined
       ? {
-          ...withModelSettings,
+          ...withAutoRouting,
           newThreadDefaults: {
-            ...withModelSettings.newThreadDefaults,
+            ...withAutoRouting.newThreadDefaults,
             ...(newThreadSelections !== undefined && {
               modelSelectionByProvider: {
                 ...current.newThreadDefaults.modelSelectionByProvider,
@@ -94,7 +118,7 @@ export function applyServerSettingsPatch(
             ...(orchestraWorker !== undefined && { orchestraWorker }),
           },
         }
-      : withModelSettings;
+      : withAutoRouting;
   if (!selectionPatch) {
     return next;
   }

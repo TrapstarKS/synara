@@ -1,6 +1,10 @@
 import { Schema } from "effect";
 import { IsoDateTime, NonNegativeInt, TrimmedNonEmptyString, TrimmedString } from "./baseSchemas";
-import { CLAUDE_AUTO_EFFORT_OPTIONS, DEFAULT_GIT_TEXT_GENERATION_MODEL } from "./model";
+import {
+  CLAUDE_AUTO_EFFORT_OPTIONS,
+  CLAUDE_AUTO_SLOT_IDS,
+  DEFAULT_GIT_TEXT_GENERATION_MODEL,
+} from "./model";
 import { ModelSelection, ProviderKind, RuntimeMode, ThreadEnvironmentMode } from "./orchestration";
 import { ProviderInstanceConfigMap, ProviderInstanceId } from "./providerInstance";
 
@@ -86,6 +90,23 @@ const claudeAutoRoutingSlot = (defaults: {
     maxEffort: ClaudeAutoEffortSetting.pipe(Schema.withDecodingDefault(() => defaults.maxEffort)),
   }).pipe(Schema.withDecodingDefault(() => ({})));
 
+// Basic is the optional cheapest tier (exploration, searches, reading, running checks). It
+// has no default model: absent means unset, and an unset slot is never routed to. Saved
+// settings written before Basic existed therefore keep routing exactly as before.
+const ClaudeAutoBasicSlot = Schema.Struct({
+  model: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+  effort: ClaudeAutoEffortSetting.pipe(Schema.withDecodingDefault(() => "low" as const)),
+  maxEffort: ClaudeAutoEffortSetting.pipe(Schema.withDecodingDefault(() => "low" as const)),
+});
+
+export const ClaudeAutoJudgeSlot = Schema.Literals(CLAUDE_AUTO_SLOT_IDS);
+export type ClaudeAutoJudgeSlot = typeof ClaudeAutoJudgeSlot.Type;
+
+// What breaks a tie when the rules router is uncertain (only while `classifier` is on):
+// a one-shot call to a slot's model, or a configured Decisions resolver.
+export const ClaudeAutoJudgeKind = Schema.Literals(["model", "resolver"]);
+export type ClaudeAutoJudgeKind = typeof ClaudeAutoJudgeKind.Type;
+
 export const CLAUDE_AUTO_RESERVE_PERCENT_MAX = 50;
 const ClaudeAutoReservePercent = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: CLAUDE_AUTO_RESERVE_PERCENT_MAX }),
@@ -95,6 +116,7 @@ const ClaudeAutoReservePercent = Schema.Int.check(
 // Sonnet 5 low at routing time when the account does not list Haiku.
 export const ClaudeAutoRoutingSettings = Schema.Struct({
   slots: Schema.Struct({
+    basic: Schema.optionalKey(ClaudeAutoBasicSlot),
     light: claudeAutoRoutingSlot({
       model: "claude-haiku-4-5",
       effort: "low",
@@ -113,9 +135,24 @@ export const ClaudeAutoRoutingSettings = Schema.Struct({
   }).pipe(Schema.withDecodingDefault(() => ({}))),
   // Share of a usage window Auto keeps free before stepping down a slot.
   reservePercent: ClaudeAutoReservePercent.pipe(Schema.withDecodingDefault(() => 20)),
+  // On: an uncertain rules decision may be broken by `judge`. Off: rules only.
   classifier: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  judge: ClaudeAutoJudgeKind.pipe(Schema.withDecodingDefault(() => "model" as const)),
+  // Which slot's model runs the classifier when `judge` is "model".
+  judgeSlot: ClaudeAutoJudgeSlot.pipe(Schema.withDecodingDefault(() => "light" as const)),
+  // Decisions resolver for `judge: "resolver"`; empty means the default resolver.
+  judgeResolverId: Schema.String.check(Schema.isMaxLength(128)).pipe(
+    Schema.withDecodingDefault(() => ""),
+  ),
 });
 export type ClaudeAutoRoutingSettings = typeof ClaudeAutoRoutingSettings.Type;
+
+// `null` clears the optional Basic slot; a model is required to set it.
+const ClaudeAutoBasicSlotPatch = Schema.Struct({
+  model: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+  effort: Schema.optionalKey(ClaudeAutoEffortSetting),
+  maxEffort: Schema.optionalKey(ClaudeAutoEffortSetting),
+});
 
 const ClaudeAutoRoutingSlotPatch = Schema.Struct({
   model: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
@@ -337,6 +374,11 @@ export const ServerSettings = Schema.Struct({
   sidechatExpiry: SidechatExpiry.pipe(Schema.withDecodingDefault(() => "1h")),
   threadAutoArchiveDays: ThreadAutoArchiveDays.pipe(Schema.withDecodingDefault(() => 7)),
   archivedThreadDeleteDays: ArchivedThreadDeleteDays.pipe(Schema.withDecodingDefault(() => 0)),
+  // Decisions resolver used when an agent or feature (Claude Auto) names none. Empty means the
+  // first resolver that fits, in registration order. A removed or disabled resolver is ignored.
+  decisionDefaultResolverId: Schema.String.check(Schema.isMaxLength(128)).pipe(
+    Schema.withDecodingDefault(() => ""),
+  ),
   waitDeadlineMinutes: WaitDeadlineMinutes.pipe(
     Schema.withDecodingDefault(() => DEFAULT_WAIT_DEADLINE_MINUTES),
   ),
@@ -431,6 +473,7 @@ export const ServerSettingsPatch = Schema.Struct({
   sidechatExpiry: Schema.optionalKey(SidechatExpiry),
   threadAutoArchiveDays: Schema.optionalKey(ThreadAutoArchiveDays),
   archivedThreadDeleteDays: Schema.optionalKey(ArchivedThreadDeleteDays),
+  decisionDefaultResolverId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(128))),
   waitDeadlineMinutes: Schema.optionalKey(WaitDeadlineMinutes),
   claudeDefaultAutoCompactWindow: Schema.optionalKey(ClaudeDefaultAutoCompactWindow),
   threadAutoArchiveOnPullRequestClose: Schema.optionalKey(Schema.Boolean),
@@ -468,6 +511,7 @@ export const ServerSettingsPatch = Schema.Struct({
             Schema.Struct({
               slots: Schema.optionalKey(
                 Schema.Struct({
+                  basic: Schema.optionalKey(Schema.NullOr(ClaudeAutoBasicSlotPatch)),
                   light: Schema.optionalKey(ClaudeAutoRoutingSlotPatch),
                   standard: Schema.optionalKey(ClaudeAutoRoutingSlotPatch),
                   heavy: Schema.optionalKey(ClaudeAutoRoutingSlotPatch),
@@ -475,6 +519,9 @@ export const ServerSettingsPatch = Schema.Struct({
               ),
               reservePercent: Schema.optionalKey(ClaudeAutoReservePercent),
               classifier: Schema.optionalKey(Schema.Boolean),
+              judge: Schema.optionalKey(ClaudeAutoJudgeKind),
+              judgeSlot: Schema.optionalKey(ClaudeAutoJudgeSlot),
+              judgeResolverId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(128))),
             }),
           ),
         }),

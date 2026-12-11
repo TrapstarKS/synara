@@ -808,7 +808,13 @@ describe("ServerSettingsService", () => {
       },
       reservePercent: 20,
       classifier: false,
+      judge: "model",
+      judgeSlot: "light",
+      judgeResolverId: "",
     });
+    // Basic has no default: a file saved before it existed stays without it.
+    expect(legacy.providers.claudeAgent.autoRouting.slots).not.toHaveProperty("basic");
+    expect(legacy.decisionDefaultResolverId).toBe("");
     const partial = Schema.decodeSync(ServerSettingsSchema)({
       providers: {
         claudeAgent: { autoRouting: { slots: { heavy: { model: "claude-fable-5-1" } } } },
@@ -831,6 +837,66 @@ describe("ServerSettingsService", () => {
     expect(
       decodePatch({ providers: { claudeAgent: { autoRouting: { reservePercent: 50 } } } }),
     ).toMatchObject({ providers: { claudeAgent: { autoRouting: { reservePercent: 50 } } } });
+  });
+
+  it("sets, edits and clears the optional Basic Auto slot and the default resolver", async () => {
+    const run = (...patches: ReadonlyArray<typeof ServerUpdateSettingsInput.Type>) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const service = yield* ServerSettingsService;
+          let latest = yield* service.getSettings;
+          for (const patch of patches) latest = yield* service.updateSettings(patch);
+          return latest;
+        }).pipe(Effect.provide(ServerSettingsService.layerTest())),
+      );
+    const slots = (basic: unknown) => ({
+      providers: { claudeAgent: { autoRouting: { slots: { basic } } } },
+    });
+
+    const set = await run(slots({ model: "claude-haiku-5-5" }) as never);
+    // Defaults fill the rest, and the other slots are untouched.
+    expect(set.providers.claudeAgent.autoRouting.slots.basic).toEqual({
+      model: "claude-haiku-5-5",
+      effort: "low",
+      maxEffort: "low",
+    });
+    expect(set.providers.claudeAgent.autoRouting.slots.light.model).toBe("claude-haiku-4-5");
+
+    const edited = await run(
+      slots({ model: "claude-opus-5-5" }) as never,
+      slots({ model: "claude-opus-5-5", effort: "medium", maxEffort: "high" }) as never,
+    );
+    expect(edited.providers.claudeAgent.autoRouting.slots.basic).toEqual({
+      model: "claude-opus-5-5",
+      effort: "medium",
+      maxEffort: "high",
+    });
+
+    const cleared = await run(slots({ model: "claude-haiku-5-5" }) as never, slots(null) as never);
+    expect(cleared.providers.claudeAgent.autoRouting.slots).not.toHaveProperty("basic");
+    // Clearing an unset slot is a no-op.
+    const unchanged = await run(slots(null) as never);
+    expect(unchanged.providers.claudeAgent.autoRouting.slots).not.toHaveProperty("basic");
+
+    // A Basic slot needs a model.
+    const decodePatch = Schema.decodeUnknownSync(ServerSettingsPatchSchema);
+    expect(() => decodePatch(slots({ effort: "low" }))).toThrow();
+
+    const judged = await run({
+      providers: {
+        claudeAgent: {
+          autoRouting: { classifier: true, judge: "resolver", judgeSlot: "standard" },
+        },
+      },
+      decisionDefaultResolverId: "resolver-1",
+    } as never);
+    expect(judged.providers.claudeAgent.autoRouting).toMatchObject({
+      classifier: true,
+      judge: "resolver",
+      judgeSlot: "standard",
+      judgeResolverId: "",
+    });
+    expect(judged.decisionDefaultResolverId).toBe("resolver-1");
   });
 
   it("text generation rejects auto", async () => {

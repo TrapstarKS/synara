@@ -1,5 +1,6 @@
 import {
   CLAUDE_AUTO_EFFORT_OPTIONS,
+  CLAUDE_AUTO_SLOT_IDS,
   type ClaudeAutoEffort,
   type ModelAutoRoutingRuleId,
   type ModelAutoRoutingSlot,
@@ -11,11 +12,8 @@ import { getModelCapabilities, hasEffortLevel } from "./model";
 // Deterministic and free of I/O. The prompt text is untrusted: it only picks
 // among the slots of the validated pool and never widens it.
 
-export const CLAUDE_AUTO_SLOTS = [
-  "light",
-  "standard",
-  "heavy",
-] as const satisfies readonly ModelAutoRoutingSlot[];
+// Cheapest to most capable. Basic is optional: it only exists in a pool when the owner set it.
+export const CLAUDE_AUTO_SLOTS = CLAUDE_AUTO_SLOT_IDS satisfies readonly ModelAutoRoutingSlot[];
 
 export interface ClaudeAutoPoolSlot {
   readonly model: string;
@@ -77,6 +75,7 @@ export function isClaudeAutoRouteUncertain(confidence: number): boolean {
 const HEAVY_TEXT_CHARS = 4_000;
 const LIGHT_TEXT_CHARS = 200;
 const HEAVY_FILE_COUNT = 3;
+const BASIC_CONFIDENCE_FLOOR = CLAUDE_AUTO_UNCERTAIN_CONFIDENCE.max;
 const CONTEXT_CEILING_SHARE = 0.7;
 const FAILURE_ESCALATION = 2;
 
@@ -97,6 +96,23 @@ const LIGHT_KEYWORDS = [
   /\b(?:summar\w*|resum\w*)/,
   /\b(?:list|listing|listar?|liste)\b/,
 ];
+// Basic is for mechanical work only: searching, reading and listing, or running a check. Every
+// signal here is deliberately narrow, and any intent to change something rules Basic out.
+const BASIC_KEYWORDS = [
+  // Run a check: "run the tests", "roda o typecheck", "execute lint".
+  /\b(?:run|rod(?:ar|a|e)|execut(?:e|a\w*))\s+(?:(?:the|all|os|as|o|a|my|meus?)\s+)*(?:[\w-]+\s+){0,2}?(?:typecheck|type-check|lint\w*|tests?|testes?|test suite|build|checks?|fmt)\b/,
+  // Search or locate: "find where X is defined", "grep for", "onde fica".
+  /\b(?:find|search|grep|locate|look up|procur\w+|busca\w*|encontr\w+|onde (?:esta|fica|e definid\w+))\b/,
+  /\bwhere (?:is|are|does|do)\b/,
+  // Read or show: "show the contents of", "read file", "mostra o arquivo".
+  /\b(?:read|show|print|cat|display|le|leia|mostr\w+|exib\w+)\s+(?:me\s+)?(?:(?:the|this|that|o|a|esse|essa|este|esta)\s+)?(?:contents?|conteudo|files?|arquivos?|config\w*|readme|log\w*)\b/,
+  // List files: "list the files in src", "lista os arquivos".
+  /\b(?:list|listar?|liste|ls)\s+(?:(?:all|the|every|os|as|todos|todas)\s+)*(?:[\w./-]+\s+){0,2}?(?:files?|arquivos?|dirs?|director\w+|pastas?|folders?)\b/,
+  /\b(?:how many|quantos|quantas)\s+(?:[\w-]+\s+){0,2}?(?:files?|arquivos?|lines?|linhas?|tests?|testes?)\b/,
+];
+// Any wish to change, write or decide rules Basic out and leaves the request to Light or above.
+const CHANGE_INTENT =
+  /\b(?:fix\w*|corrig\w+|corrij\w+|consert\w+|troc\w+|implement\w*|add\w*|adicion\w+|creat\w+|cri(?:a|ar|e)\b|writ\w+|escrev\w+|chang\w+|mud(?:a|ar|e)\b|alter\w+|updat\w+|atualiz\w+|edit\w*|modif\w+|remov\w+|delet\w+|apag\w+|refactor\w*|refator\w*|renam\w*|renomea\w*|migra\w*|why|porque|por que|explain\w*|explic\w+|review\w*|revis\w+|plan\w*|design\w*|compar\w+|decid\w+|should|devo|better|melhor|optimi\w+|otimiz\w+|debug\w*|depur\w*|push|commit|deploy|install\w*|instal\w+)\b/;
 const EXPLICIT_MODEL =
   /\b(?:use|using|usar|usa|uses|with|switch to|troca(?:r)? para|mude para|muda para)\s+(?:o |a |the )?(?:claude[\s-]+)?(opus|sonnet|haiku|fable)\b/;
 const FILE_PATH =
@@ -108,6 +124,8 @@ interface TextFeatures {
   readonly files: number;
   readonly heavyHits: number;
   readonly lightHits: number;
+  readonly basicHits: number;
+  readonly changeIntent: boolean;
   readonly explicitFamily: string | undefined;
 }
 
@@ -120,6 +138,8 @@ function textFeatures(text: string): TextFeatures {
     files: new Set(withoutUrls.match(FILE_PATH) ?? []).size,
     heavyHits: HEAVY_KEYWORDS.filter((re) => re.test(normalized)).length,
     lightHits: LIGHT_KEYWORDS.filter((re) => re.test(normalized)).length,
+    basicHits: BASIC_KEYWORDS.filter((re) => re.test(normalized)).length,
+    changeIntent: CHANGE_INTENT.test(normalized),
     explicitFamily: EXPLICIT_MODEL.exec(normalized)?.[1],
   };
 }
@@ -142,8 +162,15 @@ function nearestAvailable(
   return best!;
 }
 
-function stepSlot(slot: ModelAutoRoutingSlot, by: number): ModelAutoRoutingSlot {
-  const index = Math.min(Math.max(slotIndex(slot) + by, 0), CLAUDE_AUTO_SLOTS.length - 1);
+function stepSlot(
+  slot: ModelAutoRoutingSlot,
+  by: number,
+  lowest: ModelAutoRoutingSlot = CLAUDE_AUTO_SLOTS[0],
+): ModelAutoRoutingSlot {
+  const index = Math.min(
+    Math.max(slotIndex(slot) + by, slotIndex(lowest)),
+    CLAUDE_AUTO_SLOTS.length - 1,
+  );
   return CLAUDE_AUTO_SLOTS[index]!;
 }
 
@@ -230,14 +257,28 @@ export function routeClaudeAutoTurn(input: ClaudeAutoRouteInput): ClaudeAutoRout
       features.length <= LIGHT_TEXT_CHARS &&
       features.codeBlocks === 0 &&
       (input.attachmentCount ?? 0) === 0;
+    // R10: Basic is considered only when the owner set it, the request is short, has no
+    // change intent and carries a mechanical signal. Without a Basic slot nothing changes.
+    const basicScore =
+      pool.basic && short && !features.changeIntent && features.basicHits > 0
+        ? 2 * features.basicHits
+        : 0;
     const scores: Record<ModelAutoRoutingSlot, number> = {
+      basic: basicScore,
       light: short ? 1 + features.lightHits : 0,
       standard: 1,
       heavy: heavySignals,
     };
+    // Basic needs a clear lead over the best alternative: when unsure the router prefers Light.
+    const basicLead =
+      basicScore > 0 &&
+      basicScore / (basicScore + Math.max(scores.light, scores.standard)) > BASIC_CONFIDENCE_FLOOR;
     if (heavySignals > 0) {
       slot = "heavy";
       reasons.push("R4");
+    } else if (basicLead) {
+      slot = "basic";
+      reasons.push("R10");
     } else if (short && features.lightHits > 0) {
       slot = "light";
       reasons.push("R5");
@@ -251,14 +292,17 @@ export function routeClaudeAutoTurn(input: ClaudeAutoRouteInput): ClaudeAutoRout
     confidence = chosen / (chosen + rival);
   }
 
-  // R7: fresh usage under the reserve steps down; under half of it goes light.
+  // R7: fresh usage under the reserve steps down one slot; under half of it, two (Heavy lands
+  // on Light and Light on Basic).
   const remaining = input.usage.fresh ? input.usage.remainingPercent : undefined;
   if (!explicit && remaining !== undefined) {
+    // Without a Basic slot the chain stops at Light, as it did before Basic existed.
+    const lowest = pool.basic ? "basic" : "light";
     const next =
       remaining < input.reservePercent / 2
-        ? "light"
+        ? stepSlot(slot, -2, lowest)
         : remaining < input.reservePercent
-          ? stepSlot(slot, -1)
+          ? stepSlot(slot, -1, lowest)
           : slot;
     if (next !== slot) {
       slot = next;

@@ -37,6 +37,11 @@ export type DecisionRequester =
       readonly threadId: string;
       /** A person can answer a card in this thread. */
       readonly humanReachable: boolean;
+      /**
+       * The owner chose the resolver in Settings (Claude Auto's judge), so the agent role
+       * grant does not apply: any enabled, non-invalid resolver may answer. Never from tool input.
+       */
+      readonly ownerChosen?: boolean;
     }
   | {
       readonly kind: "bot";

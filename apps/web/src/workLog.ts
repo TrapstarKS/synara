@@ -2439,9 +2439,11 @@ const AUTO_ROUTED_REASON_KEYS: Record<string, string> = {
   R7: "chat:autoRoutedReason_R7",
   R8: "chat:autoRoutedReason_R8",
   R9: "chat:autoRoutedReason_R9",
+  R10: "chat:autoRoutedReason_R10",
   sticky: "chat:autoRoutedReason_sticky",
   fallback: "chat:autoRoutedReason_fallback",
   classifier: "chat:autoRoutedReason_classifier",
+  resolver: "chat:autoRoutedReason_resolver",
 };
 const decodeAutoRoutedPayload = Schema.decodeUnknownOption(ModelAutoRoutedPayload);
 
@@ -2463,7 +2465,13 @@ function applyAutoRoutedPresentation(
       : { message: "chat:autoRoutedWindow", values: { model, effort: routed.effort, window } };
   // R3 also marks a sticky keep; the sticky source already says that.
   const reasons = [
-    ...(routed.source === "rules" ? [] : [routed.source]),
+    ...(routed.source === "rules"
+      ? []
+      : [
+          routed.source === "classifier" && routed.judge === "resolver"
+            ? "resolver"
+            : routed.source,
+        ]),
     ...routed.reasons.filter((id) => !(id === "R3" && routed.source === "sticky")),
   ];
   const keys = [...new Set(reasons.flatMap((reason) => AUTO_ROUTED_REASON_KEYS[reason] ?? []))];

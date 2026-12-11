@@ -18,6 +18,8 @@ export const CLAUDE_AUTO_EFFORT_OPTIONS = [
   "xhigh",
 ] as const satisfies readonly ClaudeApiEffort[];
 export type ClaudeAutoEffort = (typeof CLAUDE_AUTO_EFFORT_OPTIONS)[number];
+// Auto slots from cheapest to most capable. Basic is optional: unset, Auto never routes to it.
+export const CLAUDE_AUTO_SLOT_IDS = ["basic", "light", "standard", "heavy"] as const;
 export const CLAUDE_PROMPT_MODE_OPTIONS = ["ultrathink"] as const;
 export type ClaudePromptMode = (typeof CLAUDE_PROMPT_MODE_OPTIONS)[number];
 export const CLAUDE_CODE_MODE_OPTIONS = ["ultracode"] as const;

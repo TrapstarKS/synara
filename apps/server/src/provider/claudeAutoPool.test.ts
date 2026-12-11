@@ -170,6 +170,65 @@ describe("resolveClaudeAutoPool", () => {
     }),
   );
 
+  it.effect("an unset Basic slot is not in the pool and is not reported unavailable", () =>
+    Effect.gen(function* () {
+      const pool = yield* resolve({});
+      assert.isFalse(pool.slots.some((slot) => slot.slot === "basic"));
+      assert.deepStrictEqual(pool.reasons, []);
+      // A saved file from before Basic existed decodes without it.
+      assert.isUndefined(settings().providers.claudeAgent.autoRouting.slots.basic);
+    }),
+  );
+
+  it.effect("a configured Basic slot leads the pool, cheapest first", () =>
+    Effect.gen(function* () {
+      const custom = settings({
+        providers: {
+          claudeAgent: {
+            autoRouting: {
+              slots: {
+                basic: { model: "claude-haiku-5-5" },
+                light: { model: "claude-opus-5-5", effort: "low", maxEffort: "medium" },
+              },
+            },
+          },
+        },
+      });
+      const pool = yield* resolve({ settings: custom, slugs: [...ALL, "claude-haiku-5-5"] });
+      assert.deepStrictEqual(
+        pool.slots.map((slot) => [slot.slot, slot.model]),
+        [
+          ["basic", "claude-haiku-5-5"],
+          ["light", "claude-opus-5-5"],
+          ["standard", "claude-sonnet-5"],
+          ["heavy", "claude-opus-5-5"],
+        ],
+      );
+      assert.deepStrictEqual(pool.slots[0], {
+        slot: "basic",
+        model: "claude-haiku-5-5",
+        effort: "low",
+        maxEffort: "low",
+      });
+    }),
+  );
+
+  it.effect("a Basic model the account does not list is excluded and never falls back", () =>
+    Effect.gen(function* () {
+      const custom = settings({
+        providers: {
+          claudeAgent: { autoRouting: { slots: { basic: { model: "claude-haiku-9" } } } },
+        },
+      });
+      const pool = yield* resolve({ settings: custom });
+      assert.deepStrictEqual(
+        pool.slots.map((slot) => slot.slot),
+        ["light", "standard", "heavy"],
+      );
+      assert.deepStrictEqual(pool.reasons, ["slot-unavailable:basic"]);
+    }),
+  );
+
   it.effect("an empty catalog yields an empty pool instead of the provider default", () =>
     Effect.gen(function* () {
       const pool = yield* resolve({ slugs: [] });

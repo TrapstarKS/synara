@@ -176,7 +176,11 @@ export const DECIDE_INPUT_SCHEMA = {
       },
       required: ["type"],
     },
-    resolverId: { type: "string", description: '"auto" (default) or an id from the list.' },
+    resolverId: {
+      type: "string",
+      description:
+        '"auto" (default) uses the owner\'s default resolver when it fits, else the first that does; or an id from the list.',
+    },
     recommendation: {
       type: "object",
       description:

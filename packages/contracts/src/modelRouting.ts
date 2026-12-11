@@ -1,12 +1,14 @@
 import { Schema } from "effect";
 import { NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas";
+import { CLAUDE_AUTO_SLOT_IDS } from "./model";
 import { ClaudeAutoEffortSetting, ClaudeDefaultAutoCompactWindow } from "./settings";
 
-export const ModelAutoRoutingSlot = Schema.Literals(["light", "standard", "heavy"]);
+// Cheapest to most capable. `basic` is optional: an unset Basic slot is never routed to.
+export const ModelAutoRoutingSlot = Schema.Literals(CLAUDE_AUTO_SLOT_IDS);
 export type ModelAutoRoutingSlot = typeof ModelAutoRoutingSlot.Type;
 
 // R1 explicit model request, R2 plan mode, R3 sticky, R4 heavy, R5 light, R6 default,
-// R7 usage reserve, R8 context ceiling, R9 per-turn effort raise.
+// R7 usage reserve, R8 context ceiling, R9 per-turn effort raise, R10 basic mechanical work.
 export const ModelAutoRoutingRuleId = Schema.Literals([
   "R1",
   "R2",
@@ -17,6 +19,7 @@ export const ModelAutoRoutingRuleId = Schema.Literals([
   "R7",
   "R8",
   "R9",
+  "R10",
 ]);
 export type ModelAutoRoutingRuleId = typeof ModelAutoRoutingRuleId.Type;
 
@@ -35,6 +38,9 @@ export const ModelAutoRoutingRole = Schema.Literals([
   "coordinator",
 ]);
 export type ModelAutoRoutingRole = typeof ModelAutoRoutingRole.Type;
+
+export const ModelAutoRoutingJudge = Schema.Literals(["model", "resolver"]);
+export type ModelAutoRoutingJudge = typeof ModelAutoRoutingJudge.Type;
 
 const Percent = Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 }));
 
@@ -66,6 +72,8 @@ export const ModelAutoRoutedPayload = Schema.Struct({
   fromModel: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
   /** Wall time of the optional classifier call (MOD-14), set whenever it ran. */
   classifierLatencyMs: Schema.optionalKey(NonNegativeInt),
+  /** What judged an uncertain decision: a slot model or a Decisions resolver. Set whenever one ran. */
+  judge: Schema.optionalKey(ModelAutoRoutingJudge),
   /** Subagent decisions (MOD-20): the Agent tool call that launched the child. */
   toolUseId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
   /**
@@ -90,7 +98,7 @@ export const ClaudeAutoSubagentRouting = Schema.Struct({
       effort: ClaudeAutoEffortSetting,
       maxEffort: ClaudeAutoEffortSetting,
     }).annotate(strict),
-  ).check(Schema.isMaxLength(3)),
+  ).check(Schema.isMaxLength(4)),
   usage: ModelAutoRoutingUsage,
   reservePercent: Percent,
   autoCompactWindow: ClaudeDefaultAutoCompactWindow,

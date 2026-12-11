@@ -273,3 +273,154 @@ describe("routeClaudeAutoTurn", () => {
     }
   });
 });
+
+// Basic is the optional cheapest tier: Basic < Light < Standard < Heavy.
+const BASIC_POOL: ClaudeAutoPool = {
+  basic: { model: "claude-haiku-5-5", effort: "low", maxEffort: "low" },
+  light: { model: "claude-opus-5-5", effort: "low", maxEffort: "medium" },
+  standard: POOL.standard!,
+  heavy: POOL.heavy!,
+};
+
+describe("routeClaudeAutoTurn with a Basic slot", () => {
+  it("orders the slots cheapest first", () => {
+    expect(CLAUDE_AUTO_SLOTS).toEqual(["basic", "light", "standard", "heavy"]);
+  });
+
+  it.each<[string, string]>([
+    ["run the typecheck", "run a check"],
+    ["rode o typecheck e o lint", "run checks, pt"],
+    ["execute the tests", "run tests"],
+    ["where is the session store defined?", "locate"],
+    ["find usages of routeClaudeAutoTurn", "search"],
+    ["show me the contents of package.json", "read"],
+    ["mostra o arquivo de configuracao", "read, pt"],
+    ["how many test files are there?", "count"],
+  ])("routes %s to Basic (%s)", (text) => {
+    const decision = routeClaudeAutoTurn(base({ text, pool: BASIC_POOL }));
+    expect(decision.slot).toBe("basic");
+    expect(decision.model).toBe("claude-haiku-5-5");
+    expect(decision.reasons).toEqual(["R10"]);
+    expect(decision.confidence).toBeGreaterThan(0.6);
+    expect(isClaudeAutoRouteUncertain(decision.confidence)).toBe(false);
+  });
+
+  it("prefers Light when Basic is not clearly ahead", () => {
+    // "list" is also a Light keyword: Basic ties with Light, so the rules stay on Light
+    // and leave the call to the optional judge (uncertain confidence).
+    const decision = routeClaudeAutoTurn(
+      base({ text: "list the files in src/server", pool: BASIC_POOL }),
+    );
+    expect(decision.slot).toBe("light");
+    expect(decision.reasons).toEqual(["R5"]);
+    expect(isClaudeAutoRouteUncertain(decision.confidence)).toBe(true);
+  });
+
+  it.each([
+    "run the tests and fix the failures",
+    "find where foo is defined and rename it",
+    "search the repo and explain why the build is slow",
+    "run the typecheck and commit",
+    "rode os testes e corrija o que falhar",
+    "show me the config and update the port",
+  ])("never sends %s to Basic (change or reasoning intent)", (text) => {
+    const decision = routeClaudeAutoTurn(base({ text, pool: BASIC_POOL }));
+    expect(decision.slot).not.toBe("basic");
+  });
+
+  it("keeps long, attached and code-bearing requests off Basic", () => {
+    const long = `run the typecheck ${"and report every package result carefully ".repeat(8)}`;
+    expect(routeClaudeAutoTurn(base({ text: long, pool: BASIC_POOL })).slot).not.toBe("basic");
+    expect(
+      routeClaudeAutoTurn(base({ text: "run the typecheck", attachmentCount: 1, pool: BASIC_POOL }))
+        .slot,
+    ).not.toBe("basic");
+    expect(
+      routeClaudeAutoTurn(
+        base({ text: "run the typecheck ```bun run typecheck```", pool: BASIC_POOL }),
+      ).slot,
+    ).not.toBe("basic");
+  });
+
+  it("never lets heavy signals, plan mode or a goal reach Basic", () => {
+    expect(
+      routeClaudeAutoTurn(base({ text: "run the typecheck", planMode: true, pool: BASIC_POOL }))
+        .slot,
+    ).toBe("heavy");
+    expect(
+      routeClaudeAutoTurn(base({ text: "run the typecheck", deepWork: true, pool: BASIC_POOL }))
+        .slot,
+    ).toBe("heavy");
+    expect(
+      routeClaudeAutoTurn(base({ text: "find the race in the migration", pool: BASIC_POOL })).slot,
+    ).toBe("heavy");
+  });
+
+  it("does not use Basic when the slot is unset: the same decision as before Basic existed", () => {
+    for (const text of ["run the typecheck", "where is the session store defined?", "list files"]) {
+      const withoutBasic = routeClaudeAutoTurn(base({ text, pool: POOL }));
+      expect(withoutBasic.slot).not.toBe("basic");
+      expect(withoutBasic.reasons).not.toContain("R10");
+    }
+    const decision = routeClaudeAutoTurn(base({ text: "run the typecheck", pool: POOL }));
+    expect(decision).toMatchObject({ slot: "standard", reasons: ["R6"] });
+  });
+
+  it("steps down through Basic under the usage reserve", () => {
+    const route = (text: string, remainingPercent: number, pool = BASIC_POOL) =>
+      routeClaudeAutoTurn(base({ text, pool, usage: { fresh: true, remainingPercent } }));
+    // Under the reserve: one step. Heavy -> Standard -> Light -> Basic.
+    expect(route("debug the crash", 15).slot).toBe("standard");
+    expect(route("rename foo", 15).slot).toBe("basic");
+    expect(route("add a export button to the panel", 15).slot).toBe("light");
+    // Under half the reserve: two steps. Heavy -> Light, Standard and Light -> Basic.
+    expect(route("debug the crash", 5).slot).toBe("light");
+    expect(route("add a export button to the panel", 5).slot).toBe("basic");
+    expect(route("rename foo", 5)).toMatchObject({ slot: "basic", reasons: ["R5", "R7"] });
+    // Without Basic the chain stops at Light, as before.
+    expect(route("rename foo", 5, POOL)).toMatchObject({ slot: "light", reasons: ["R5"] });
+    expect(route("debug the crash", 5, POOL).slot).toBe("light");
+    expect(route("add a export button to the panel", 5, POOL).slot).toBe("light");
+  });
+
+  it("falls to Light, not Standard, when Basic is wanted but unavailable", () => {
+    const { basic: _basic, ...withoutBasic } = BASIC_POOL;
+    expect(routeClaudeAutoTurn(base({ text: "run the typecheck", pool: withoutBasic })).slot).toBe(
+      "standard",
+    );
+    const decision = routeClaudeAutoTurn(
+      base({
+        text: "rename foo",
+        pool: withoutBasic,
+        usage: { fresh: true, remainingPercent: 5 },
+      }),
+    );
+    expect(decision.slot).toBe("light");
+  });
+
+  it("keeps a sticky Basic decision only while Basic stays in the pool", () => {
+    const previous = { slot: "basic", model: "claude-haiku-5-5", planMode: false } as const;
+    expect(routeClaudeAutoTurn(base({ text: "next", pool: BASIC_POOL, previous }))).toMatchObject({
+      slot: "basic",
+      source: "sticky",
+    });
+    const { basic: _basic, ...withoutBasic } = BASIC_POOL;
+    expect(routeClaudeAutoTurn(base({ text: "next", pool: withoutBasic, previous })).slot).not.toBe(
+      "basic",
+    );
+  });
+
+  it("steps up from Basic after repeated failures", () => {
+    const decision = routeClaudeAutoTurn(
+      base({
+        text: "try again",
+        pool: BASIC_POOL,
+        consecutiveFailures: 2,
+        previous: { slot: "basic", model: "claude-haiku-5-5", planMode: false },
+      }),
+    );
+    expect(decision.slot).toBe("light");
+    // R9: the failures also raise the effort inside Light's range.
+    expect(decision.reasons).toEqual(["R3", "R9"]);
+  });
+});

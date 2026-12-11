@@ -7,7 +7,7 @@ import { HubWorkRepositoryLive } from "./persistence/Layers/HubWorkRepository";
 import { ProjectAgentProposalRepositoryLive } from "./persistence/Layers/ProjectAgentProposalRepository";
 import { ManagedAttachmentRepositoryLive } from "./persistence/Layers/ManagedAttachments";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { Layer } from "effect";
+import { Effect, Layer } from "effect";
 
 import { AgentGatewayLive } from "./agentGateway/Layers/AgentGateway";
 import { AgentGatewayScanSignalLive } from "./agentGateway/Layers/AgentGatewayScanSignal";
@@ -68,7 +68,8 @@ import { DecisionRepositoryLive } from "./decisions/Layers/DecisionRepository";
 import { AgentesChatDecisionForwarderLive } from "./decisions/forwardAgentesChat";
 import { DecisionServiceLive } from "./decisions/Layers/DecisionService";
 import { DecisionDeliveryLive } from "./decisions/delivery";
-import { DecisionResolutionLive } from "./decisions/resolution";
+import { makeDecisionResolution } from "./decisions/resolution";
+import { DecisionResolution } from "./decisions/Services/DecisionResolution";
 import { ExternalMcpServiceLive } from "./externalMcp/Layers/ExternalMcpService";
 import { ExternalMcpGatewayLive } from "./externalMcp/Layers/ExternalMcpGateway";
 import { PushConsumerLive } from "./externalMcp/push/pushConsumer";
@@ -259,6 +260,26 @@ export function makeServerRuntimeServicesLayer(
     Layer.provideMerge(runtimeServicesLayer),
     Layer.provideMerge(serverSettingsLayer),
   );
+  // Owner-registered decision resolvers and the resolution engine; secrets live
+  // only in the secret store.
+  // The engine reads the owner's default resolver from server settings on every decision.
+  const decisionResolutionLayer = Layer.effect(
+    DecisionResolution,
+    Effect.gen(function* () {
+      const settings = yield* ServerSettingsService;
+      return yield* makeDecisionResolution({
+        defaultResolverId: settings.getSettings.pipe(
+          Effect.map((current) => current.decisionDefaultResolverId || undefined),
+          Effect.orElseSucceed(() => undefined),
+        ),
+      });
+    }),
+  ).pipe(Layer.provide(serverSettingsLayer));
+  const decisionServiceLayer = decisionResolutionLayer.pipe(
+    Layer.provideMerge(DecisionServiceLive),
+    Layer.provideMerge(DecisionRepositoryLive),
+    Layer.provide(ServerSecretStoreLive),
+  );
   const providerCommandReactorLayer = ProviderCommandReactorLive.pipe(
     Layer.provideMerge(runtimeServicesLayer),
     Layer.provideMerge(providerHealthLayer),
@@ -273,6 +294,8 @@ export function makeServerRuntimeServicesLayer(
     Layer.provideMerge(projectAgentServiceLayer),
     // SynMate hand-offs; an optional service, so a sibling layer cannot satisfy it.
     Layer.provideMerge(mateServiceLayer),
+    // Claude Auto's optional Decisions-resolver judge; an optional service, so it is provided here.
+    Layer.provideMerge(decisionServiceLayer),
     // Persistence-level only: the reactor must recognize coordinator threads to
     // pre-approve Synara group tools — the same first lookup the project agent
     // service's principal resolver performs, without going through the service.
@@ -339,13 +362,6 @@ export function makeServerRuntimeServicesLayer(
   // Mind domain service over its repository; the SQL client is provided upstream.
   const mindServiceLayer = MindServiceLive.pipe(Layer.provideMerge(MindRepositoryLive));
   const todoServiceLayer = TodoServiceLive.pipe(Layer.provideMerge(TodoRepositoryLive));
-  // Owner-registered decision resolvers and the resolution engine; secrets live
-  // only in the secret store.
-  const decisionServiceLayer = DecisionResolutionLive.pipe(
-    Layer.provideMerge(DecisionServiceLive),
-    Layer.provideMerge(DecisionRepositoryLive),
-    Layer.provide(ServerSecretStoreLive),
-  );
   // Delivers settled human decisions to their caller threads (DEC-15).
   const decisionDeliveryLayer = DecisionDeliveryLive.pipe(
     Layer.provideMerge(decisionServiceLayer),

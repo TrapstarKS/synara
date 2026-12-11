@@ -26,6 +26,7 @@ import { Input } from "~/components/ui/input";
 import { SelectItem } from "~/components/ui/select";
 import { Switch } from "~/components/ui/switch";
 import { toastManager } from "~/components/ui/toast";
+import { useAppSettings } from "~/appSettings";
 import { copyTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { t as translate, useTranslation } from "~/i18n";
 import {
@@ -720,6 +721,11 @@ function ResolverForm(props: {
 function ResolverRow(props: {
   resolver: DecisionResolverView;
   usage: DecisionResolverMonthUsage | undefined;
+  /** This is the owner's default resolver (used when nothing names one). */
+  isDefault: boolean;
+  /** With a single resolver there is nothing to choose between. */
+  canChooseDefault: boolean;
+  onSetDefault: (resolverId: string) => void;
   onEdit: () => void;
 }) {
   const { t, formatLocale } = useTranslation();
@@ -758,8 +764,10 @@ function ResolverRow(props: {
     removeMutation.mutate(
       { resolverId: resolver.resolverId },
       {
-        onSuccess: () =>
-          toastManager.add({ type: "success", title: t("settings:decisions_removed") }),
+        onSuccess: () => {
+          if (props.isDefault) props.onSetDefault("");
+          toastManager.add({ type: "success", title: t("settings:decisions_removed") });
+        },
         onError: (error) =>
           toastManager.add({
             type: "error",
@@ -780,6 +788,7 @@ function ResolverRow(props: {
             <span>
               {t(kindLabel(viewChoice(resolver)))} · {t(STATE_LABELS[resolver.state])}
               {resolver.enabled ? null : ` · ${t("settings:decisions_disabled")}`}
+              {props.isDefault ? ` · ${t("settings:decisions_default")}` : null}
             </span>
           </div>
           {resolver.secretHint ? (
@@ -803,6 +812,19 @@ function ResolverRow(props: {
               ? t("settings:decisions_testing")
               : t("settings:decisions_test")}
           </Button>
+          {props.isDefault ? (
+            <Button size="xs" variant="ghost" onClick={() => props.onSetDefault("")}>
+              {t("settings:decisions_clearDefault")}
+            </Button>
+          ) : props.canChooseDefault && resolver.enabled && resolver.state !== "invalid" ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => props.onSetDefault(resolver.resolverId)}
+            >
+              {t("settings:decisions_makeDefault")}
+            </Button>
+          ) : null}
           <Button size="xs" variant="ghost" onClick={props.onEdit}>
             {t("settings:decisions_edit")}
           </Button>
@@ -825,6 +847,7 @@ export function DecisionsSettingsPanel(props: { active: boolean }) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formEpoch, setFormEpoch] = useState(0);
   const [generated, setGenerated] = useState<{ name: string; secret: string } | null>(null);
+  const { settings, updateSettings } = useAppSettings();
 
   const resolversQuery = useQuery({
     ...decisionResolversQueryOptions({ enabled: props.active }),
@@ -851,6 +874,12 @@ export function DecisionsSettingsPanel(props: { active: boolean }) {
     threadsByProject.set(String(thread.projectId), list);
   }
   const resolvers = resolversQuery.data?.resolvers ?? [];
+  // A removed resolver leaves a stale id behind; it never shows as the default.
+  const defaultResolverId = resolvers.some(
+    (resolver) => resolver.resolverId === settings.decisionDefaultResolverId,
+  )
+    ? settings.decisionDefaultResolverId
+    : "";
   const usage = new Map(
     (resolversQuery.data?.monthUsage ?? []).map((entry) => [entry.resolverId, entry]),
   );
@@ -900,6 +929,11 @@ export function DecisionsSettingsPanel(props: { active: boolean }) {
               key={resolver.resolverId}
               resolver={resolver}
               usage={usage.get(resolver.resolverId)}
+              isDefault={defaultResolverId === resolver.resolverId}
+              canChooseDefault={resolvers.length > 1}
+              onSetDefault={(resolverId) =>
+                updateSettings({ decisionDefaultResolverId: resolverId })
+              }
               onEdit={() => setEditingId(resolver.resolverId)}
             />
           ))

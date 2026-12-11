@@ -33,6 +33,17 @@ const fixture = vi.hoisted(() => ({
   removeResolver: vi.fn(),
   getShellSnapshot: vi.fn(),
   toast: vi.fn(),
+  defaultResolverId: "",
+  updateSettings: vi.fn(),
+}));
+
+// Only the default-resolver setting is read; everything else in appSettings stays real.
+vi.mock("~/appSettings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/appSettings")>()),
+  useAppSettings: () => ({
+    settings: { decisionDefaultResolverId: fixture.defaultResolverId },
+    updateSettings: fixture.updateSettings,
+  }),
 }));
 
 vi.mock("~/nativeApi", async (importOriginal) => {
@@ -130,6 +141,8 @@ beforeEach(() => {
     ],
   });
   fixture.toast.mockReset();
+  fixture.defaultResolverId = "";
+  fixture.updateSettings.mockReset();
 });
 afterEach(() => {
   queryClient.clear();
@@ -348,5 +361,64 @@ describe("DecisionsSettingsPanel", () => {
       botCardThreads: [{ projectId: "project-a", threadId: "thread-a1" }],
     });
     expect(input.grant?.bots).toBe("bound");
+  });
+
+  describe("default resolver", () => {
+    const addResolvers = () => {
+      for (const name of ["Jev judge", "Backup judge"]) {
+        fakeSave({
+          name,
+          config: { kind: "jev", via: "typesafe", model: "jev-latest" },
+          secret: FAKE_KEY,
+        });
+      }
+    };
+
+    it("offers no default choice with a single resolver", async () => {
+      addResolvers();
+      fixture.resolvers = fixture.resolvers.slice(0, 1);
+      await renderPanel();
+      await expect.element(page.getByTestId("decision-resolver-r-1")).toBeVisible();
+      await expect
+        .element(page.getByRole("button", { name: "Make default" }))
+        .not.toBeInTheDocument();
+    });
+
+    it("marks the default resolver and lets the owner move or clear it", async () => {
+      addResolvers();
+      fixture.defaultResolverId = "r-1";
+      await renderPanel();
+      const first = page.getByTestId("decision-resolver-r-1");
+      const second = page.getByTestId("decision-resolver-r-2");
+      await expect.element(first).toHaveTextContent("Default");
+      await expect.element(second).not.toHaveTextContent("Default");
+
+      await page.getByRole("button", { name: "Make default" }).click();
+      expect(fixture.updateSettings).toHaveBeenLastCalledWith({ decisionDefaultResolverId: "r-2" });
+      await page.getByRole("button", { name: "Clear default" }).click();
+      expect(fixture.updateSettings).toHaveBeenLastCalledWith({ decisionDefaultResolverId: "" });
+    });
+
+    it("ignores a stale default that no longer exists", async () => {
+      addResolvers();
+      fixture.defaultResolverId = "r-gone";
+      await renderPanel();
+      await expect.element(page.getByTestId("decision-resolver-r-1")).toBeVisible();
+      await expect
+        .element(page.getByRole("button", { name: "Clear default" }))
+        .not.toBeInTheDocument();
+      expect(page.getByRole("button", { name: "Make default" }).elements()).toHaveLength(2);
+    });
+
+    it("clears the default when its resolver is removed", async () => {
+      addResolvers();
+      fixture.defaultResolverId = "r-1";
+      await renderPanel();
+      await page.getByRole("button", { name: "Remove" }).first().click();
+      await vi.waitFor(() => expect(fixture.removeResolver).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() =>
+        expect(fixture.updateSettings).toHaveBeenLastCalledWith({ decisionDefaultResolverId: "" }),
+      );
+    });
   });
 });

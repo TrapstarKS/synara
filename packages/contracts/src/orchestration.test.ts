@@ -304,6 +304,17 @@ it("model auto-routed payload rejects extra fields", () => {
   assert.throws(() => decode({ ...payload, prompt: "secret" }));
   assert.throws(() => decode({ ...payload, usage: { fresh: true, prompt: "secret" } }));
   assert.throws(() => decode({ ...payload, effort: "max" }));
+  // Basic and the R10 rule, and what judged an uncertain decision.
+  const basic = {
+    ...payload,
+    slot: "basic",
+    reasons: ["R10"],
+    source: "classifier",
+    classifierLatencyMs: 120,
+    judge: "resolver",
+  };
+  assert.deepStrictEqual(decode(basic), basic);
+  assert.throws(() => decode({ ...basic, judge: "oracle" }));
 });
 
 it.effect("drops removed fork Codex profiles onto the default Codex instance", () =>

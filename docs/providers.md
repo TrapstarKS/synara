@@ -969,19 +969,28 @@ CLI never receives `auto`. The effort control shows Auto and is locked; the auto
 remains an explicit thread override. Auto is hidden when its pool is empty, and it is never
 offered for git text generation.
 
-**Slots.** Auto routes between three slots, set in **Settings › Providers › Claude › Auto mode**.
-Each slot has a model, a minimum effort and an effort cap (low to xhigh; never max, ultrathink
-or ultracode). Haiku has no effort control, so its effort fields are hidden.
+**Slots.** Auto routes between up to four slots, cheapest first, set in **Settings › Providers ›
+Claude › Auto mode**. Each slot has a model, a minimum effort and an effort cap (low to xhigh;
+never max, ultrathink or ultracode). Haiku has no effort control, so its effort fields are
+hidden.
 
 | Slot     | Default model    | Effort | Cap    |
 | -------- | ---------------- | ------ | ------ |
+| Basic    | none (unused)    | low    | low    |
 | Light    | Claude Haiku 4.5 | low    | medium |
 | Standard | Claude Sonnet 5  | medium | high   |
 | Heavy    | Claude Opus 5.5  | high   | xhigh  |
 
+**Basic is optional.** It is for very simple mechanical work: searching, reading and listing
+files, running typecheck, lint or tests, trivial lookups. It has no default model and starts
+unused ("Not used"): an unused slot is never routed to, and settings saved before Basic existed
+route exactly as before. Pick any model, for example Claude Haiku 5.5 on Basic and Claude Opus
+5.5 at low effort on Light. Reset returns Basic to unused. There is no settings migration:
+Basic is an optional key in the existing JSON settings that older files simply lack.
+
 **Pool.** A slot is usable only when its Claude instance is enabled, its model was discovered on
 that account and the target is valid. A slot whose model disappeared is shown as unavailable in
-Settings and left out. With the default Light slot, an account without Haiku uses Sonnet 5 at
+Settings and left out (an unused Basic is not reported as unavailable). With the default Light slot, an account without Haiku uses Sonnet 5 at
 low effort instead. The pool never adds a model outside the slots and never uses another
 instance or account. With an empty pool the turn fails with a visible message and no session
 starts; there is no silent fallback.
@@ -995,10 +1004,23 @@ starts; there is no silent fallback.
 | R3   | Sticky: keep the previous turn's slot (see below)                                                                                                      |
 | R4   | Heavy signals (architecture, debugging, migration, security or refactor terms; over 4,000 characters; three or more file paths; an active goal): heavy |
 | R5   | A short message (200 characters or less, no code block or attachment) with light terms (rename, typo, format, translate, summarize, list): light       |
+| R10  | Only with a Basic slot: a short message with a clear mechanical request and no intent to change anything (see below): basic                            |
 | R6   | Otherwise: standard                                                                                                                                    |
-| R7   | Usage reserve: with fresh usage below the reserve, step down a slot; below half of it, light                                                           |
+| R7   | Usage reserve: with fresh usage below the reserve, step down a slot; below half of it, two slots (Heavy lands on Light, Light on Basic)                |
 | R8   | Context above 70% of the model's capacity: the slot with the largest window                                                                            |
 | R9   | Two or more heavy signals raise effort one step, up to the slot's cap                                                                                  |
+
+**R10 (Basic).** Considered only when the Basic slot is in the pool, after heavy signals have
+been ruled out. The message must be short (200 characters or less, no code block or
+attachment) and carry a mechanical signal: run a check ("run the typecheck", "rode os testes"),
+search or locate ("find", "grep", "where is"), read or show a file, list files, or count them.
+Any word that asks to change, write, decide or reason ("fix", "add", "rename", "commit",
+"explain", "why", "review", "plan" and their Portuguese forms) rules Basic out. Basic also needs
+a clear lead over Light: a message that is both a Basic and a Light request ("list the files")
+stays on Light, with uncertain confidence so the optional judge can still move it to Basic.
+When unsure the rules prefer Light and never choose Basic. Without a Basic slot the rule does
+not run, so those messages route as before (usually Standard). Under the usage reserve, Basic is
+only the last step of the chain; without a Basic slot the chain stops at Light as before.
 
 A slot that is not in the pool resolves to the nearest one that is (the heavier on a tie). The
 prompt text is untrusted: it only picks among the validated slots.
@@ -1014,15 +1036,31 @@ from the latest `model.auto-routed` activity after a server restart.
 instance's available usage windows. Stale or unavailable usage changes nothing. Rate limits
 still follow [usage-limit recovery](#usage-limit-recovery).
 
-**Classifier.** Off by default. When on and the rules are unsure (confidence 0.4 to 0.6, not
-sticky, R7 and R8 not applied), Synara asks the Light slot model at low effort, on the thread's
-own instance and account, which slot fits. It sends at most 2,000 characters of the message and
-no attachments, and waits 4 seconds. An answer outside the pool, a timeout or any error keeps
-the rules' decision. It uses some quota.
+**When rules are unsure.** Off ("Rules only") by default. When the rules' confidence is 0.4 to
+0.6 (not sticky, R7 and R8 not applied), an optional judge may break the tie. Choose it in
+Auto mode under **When rules are unsure**:
+
+| Option            | What decides                                                                                           |
+| ----------------- | ------------------------------------------------------------------------------------------------------ |
+| Rules only        | The rules' decision stands. Nothing is sent anywhere                                                   |
+| Classifier model  | A one-shot call to the model of the slot you choose (Light by default), at low effort, which slot fits |
+| Decision resolver | A [Decisions](decisions.md) resolver you choose, or your default one, answering a `single_choice`      |
+
+The classifier slot can be any slot that is set, so a weak Basic or Light model need not be the
+judge: pick Standard. A slot that is not in the pool (for example Basic when unused) means no
+judge runs. Both judges run on the thread's own instance (the classifier) or through the
+existing decisions engine (the resolver, with its monthly cap, circuit and rate limit, and no
+handoff to another resolver or a person), send at most 2,000 characters of the message and no
+attachments, and wait 4 seconds. An answer outside the pool, a timeout or any error keeps the
+rules' decision. Both use some quota or budget; the resolver receives an excerpt of your
+message, so choose one you trust with it. The resolver path answers a slot only and uses that
+slot's minimum effort. Settings saved with the old classifier switch on keep working: they
+become "Classifier model" on the Light slot.
 
 If routing fails, the turn uses the Standard slot, else the first slot in the pool. Each turn
 records a `model.auto-routed` activity with the slot, model, effort, window, rule ids, source
-(`rules`, `classifier`, `fallback` or `sticky`), confidence, role (`main`, `subagent`,
+(`rules`, `classifier`, `fallback` or `sticky`; a `classifier` decision also records whether a
+`model` or a `resolver` judged, and how long it took), confidence, role (`main`, `subagent`,
 `hub-worker` or `coordinator`), the previous model on a switch and usage freshness, never prompt
 text. The work log shows it as "Auto → Sonnet 5 · medium · auto-compact 400k" with the reason,
 and the composer button shows the last routed model ("Auto · Sonnet 5"). If managed Claude

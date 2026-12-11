@@ -359,6 +359,12 @@ export const decisionResultOf = (
 // --- Engine ----------------------------------------------------------------
 
 export interface DecisionResolutionOptions {
+  /**
+   * The owner's default resolver id, read on every decision. Used when a request names no
+   * resolver or `auto`; "" or an id that is not granted, enabled and able to answer falls
+   * back to the first resolver that fits, in registration order.
+   */
+  readonly defaultResolverId?: Effect.Effect<string | undefined>;
   readonly adapters?: Partial<DecisionAdapters>;
   readonly fetch?: DecisionFetch;
   readonly now?: () => number;
@@ -439,13 +445,21 @@ export const makeDecisionResolution = (options: DecisionResolutionOptions = {}) 
         }
 
         // 2. Grant, read from the database on every call (D-143).
-        const granted = yield* service
-          .resolversFor(
-            requester.kind === "agent"
-              ? { kind: "agent", projectId, role: requester.role }
-              : { kind: "bot", projectId },
-          )
-          .pipe(Effect.mapError(unavailable));
+        const granted = yield* (
+          requester.kind === "agent" && requester.ownerChosen === true
+            ? service
+                .list()
+                .pipe(
+                  Effect.map((resolvers) =>
+                    resolvers.filter(({ enabled, state }) => enabled && state !== "invalid"),
+                  ),
+                )
+            : service.resolversFor(
+                requester.kind === "agent"
+                  ? { kind: "agent", projectId, role: requester.role }
+                  : { kind: "bot", projectId },
+              )
+        ).pipe(Effect.mapError(unavailable));
         if (granted.length === 0) {
           const registered = yield* repository.list().pipe(Effect.mapError(unavailable));
           return yield* registered.some(({ enabled, state }) => enabled && state !== "invalid")
@@ -453,8 +467,9 @@ export const makeDecisionResolution = (options: DecisionResolutionOptions = {}) 
             : refuse("no_resolver", "No decision resolver is registered.");
         }
 
-        // 3. Resolver choice. `auto` prefers the first API resolver (registration
-        // order) that supports the type; a human is the fallback, not the default.
+        // 3. Resolver choice. `auto` prefers the owner's default resolver when it can answer,
+        // else the first API resolver (registration order) that supports the type; a human
+        // is the fallback, not the default.
         const type = input.spec.type;
         // A bot's card goes to the thread its human resolver names for the project (DEC-21),
         // so only that resolver can own it.
@@ -492,7 +507,26 @@ export const makeDecisionResolution = (options: DecisionResolutionOptions = {}) 
             human = primary;
           }
         } else {
-          primary = apis[0] ?? human;
+          // The owner's default resolver leads when it can answer this request; otherwise
+          // the first API resolver that supports the type, then a person.
+          const defaultId = options.defaultResolverId
+            ? yield* options.defaultResolverId
+            : undefined;
+          const preferred = defaultId
+            ? granted.find((resolver) => resolver.resolverId === defaultId)
+            : undefined;
+          if (preferred && preferred.kind !== "human" && apis.includes(preferred)) {
+            primary = preferred;
+          } else if (
+            preferred?.kind === "human" &&
+            requester.humanReachable &&
+            ownsCard(preferred)
+          ) {
+            primary = preferred;
+            human = preferred;
+          } else {
+            primary = apis[0] ?? human;
+          }
         }
         if (!primary) {
           return yield* refuse(
@@ -514,7 +548,9 @@ export const makeDecisionResolution = (options: DecisionResolutionOptions = {}) 
 
         // Chain (D-144): chosen → at most one other API resolver → human → onTimeout.
         const chain: DecisionResolverRecord[] = [primary];
-        if (primary.kind !== "human") {
+        // An owner-chosen resolver never hands the request to another one.
+        const ownerChosen = requester.kind === "agent" && requester.ownerChosen === true;
+        if (primary.kind !== "human" && !ownerChosen) {
           const next = apis.find((resolver) => resolver.resolverId !== primary.resolverId);
           if (next) chain.push(next);
           if (human) chain.push(human);

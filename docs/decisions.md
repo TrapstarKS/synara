@@ -103,8 +103,10 @@ reports them, who resolved it, the cost and the attempts made.
 
 ## Fallback
 
-With `resolverId: "auto"`, the first granted API resolver that supports the type answers.
-A person is a fallback, not the default. The chain is:
+With `resolverId: "auto"` (or none), your **default resolver** answers when it is granted to the
+asking role, enabled, not invalid and supports the type. Otherwise the first granted API
+resolver that supports the type answers, in registration order. A person is a fallback, not
+the default. The chain is:
 
 1. The chosen resolver.
 2. At most one other API resolver, when the first one fails, times out, has no budget
@@ -122,6 +124,29 @@ When a pending decision settles, Synara sends the result to the asking thread as
 queued message, once. It resumes an idle thread and waits behind a running one. A
 decision whose thread is archived or gone is only recorded. A periodic sweep expires
 overdue requests and retries owed deliveries, including after a restart.
+
+## Default resolver
+
+With more than one resolver, Settings › Decisions shows **Make default** on each one and a
+**Default** mark on the current one (**Clear default** removes it). The default is used when an
+agent or feature names no resolver, and by Claude Auto's **Decision resolver** option when it
+names none either. An explicit `resolverId` always wins. A default that was removed, disabled
+or marked invalid, or that cannot answer the type, is skipped and the first resolver that fits
+answers instead, so a stale default never blocks decisions. The default is saved in the server
+settings (`decisionDefaultResolverId`, empty when unset), not in the resolver registry.
+
+## Claude Auto as a caller
+
+Claude Auto can use a resolver to break a tie when its rules are unsure (see
+[Claude Auto model](providers.md#claude-auto-model)). It asks a `single_choice` with one option
+per available slot, with 4 seconds to answer, and counts like any other decision: the audit
+row, the rate limit, the monthly cap and the resolver's circuit all apply. Because you chose
+the resolver in Settings, its role grant does not apply to Auto. Auto never hands the request
+to a second resolver or to a person; any failure, timeout or answer outside the offered slots
+keeps the rules' decision. The question text is fixed; the turn's text (at most 2,000
+characters) goes only as `context`, so it reaches the resolver but only its hash is stored.
+Auto's calls count toward the 30 per hour per thread rate limit, so a busy thread can leave
+fewer for the agent itself.
 
 ## Costs and limits
 

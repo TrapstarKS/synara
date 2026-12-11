@@ -485,6 +485,7 @@ describe("wsNativeApi", () => {
         sidechatExpiry: "1h",
         threadAutoArchiveDays: 7,
         archivedThreadDeleteDays: 0,
+        decisionDefaultResolverId: "",
         waitDeadlineMinutes: 30,
         claudeDefaultAutoCompactWindow: "200k",
         threadAutoArchiveOnPullRequestClose: false,

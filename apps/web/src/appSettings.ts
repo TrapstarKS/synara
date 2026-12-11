@@ -550,6 +550,10 @@ export const AppSettingsSchema = Schema.Struct({
   ),
   // Server-backed: minutes before an agent's wait notices it is overdue (D4, HUB-93).
   waitDeadlineMinutes: WaitDeadlineMinutes.pipe(withDefaults(() => DEFAULT_WAIT_DEADLINE_MINUTES)),
+  // Server-backed: the Decisions resolver used when nothing names one ("" = first that fits).
+  decisionDefaultResolverId: Schema.String.check(Schema.isMaxLength(128)).pipe(
+    withDefaults(() => ""),
+  ),
   // Server-backed: auto-compact window for Claude chats that haven't picked one.
   claudeDefaultAutoCompactWindow: ClaudeDefaultAutoCompactWindow.pipe(
     withDefaults(() => "200k" as const satisfies ClaudeDefaultAutoCompactWindow),
@@ -1845,6 +1849,7 @@ export function serverSettingsToAppSettings(settings: ServerSettingsView): Parti
     threadAutoArchiveDays: settings.threadAutoArchiveDays,
     archivedThreadDeleteDays: settings.archivedThreadDeleteDays,
     waitDeadlineMinutes: settings.waitDeadlineMinutes,
+    decisionDefaultResolverId: settings.decisionDefaultResolverId,
     claudeDefaultAutoCompactWindow: settings.claudeDefaultAutoCompactWindow,
     threadAutoArchiveOnPullRequestClose: settings.threadAutoArchiveOnPullRequestClose,
     enableAssistantStreaming: settings.enableAssistantStreaming,
@@ -1998,6 +2003,12 @@ function claudeModelSettingsPatch(
   };
 }
 
+// The server deep-merges Auto settings, so an unset Basic slot goes as `null` to clear a saved one.
+function claudeAutoRoutingPatch(routing: ClaudeAutoRoutingSettings) {
+  const { basic, ...slots } = routing.slots;
+  return { ...routing, slots: { ...slots, basic: basic ?? null } };
+}
+
 export function appSettingsPatchToServerSettingsPatch(
   patch: Partial<AppSettings>,
   currentSettings?: Pick<ServerSettingsView, "providers" | "hostedWorkspaceUrl">,
@@ -2065,6 +2076,9 @@ export function appSettingsPatchToServerSettingsPatch(
   }
   if (Schema.is(WaitDeadlineMinutes)(patch.waitDeadlineMinutes)) {
     serverPatch.waitDeadlineMinutes = patch.waitDeadlineMinutes;
+  }
+  if (typeof patch.decisionDefaultResolverId === "string") {
+    serverPatch.decisionDefaultResolverId = patch.decisionDefaultResolverId.trim();
   }
   if (Schema.is(ClaudeDefaultAutoCompactWindow)(patch.claudeDefaultAutoCompactWindow)) {
     serverPatch.claudeDefaultAutoCompactWindow = patch.claudeDefaultAutoCompactWindow;
@@ -2160,7 +2174,7 @@ export function appSettingsPatchToServerSettingsPatch(
           }
         : {}),
       ...(hasOwn(patch, "claudeAutoRouting") && patch.claudeAutoRouting
-        ? { autoRouting: patch.claudeAutoRouting }
+        ? { autoRouting: claudeAutoRoutingPatch(patch.claudeAutoRouting) }
         : {}),
       ...(hasOwn(patch, "customClaudeModels")
         ? { customModels: patch.customClaudeModels ?? [] }

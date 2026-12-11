@@ -25,7 +25,13 @@ import { summarizeProviderUsageForAgent } from "../providerUsage/agent.ts";
 import type { ProviderDiscoveryServiceShape } from "./Services/ProviderDiscoveryService.ts";
 
 const PROVIDER = "claudeAgent";
-const SLOT_ORDER = ["light", "standard", "heavy"] as const satisfies ModelAutoRoutingSlot[];
+// Cheapest first. Basic is optional: unset, it never enters the pool and is not reported unavailable.
+const SLOT_ORDER = [
+  "basic",
+  "light",
+  "standard",
+  "heavy",
+] as const satisfies ModelAutoRoutingSlot[];
 // D-163: Light is Haiku when the account lists it, else Sonnet 5 at low effort.
 const DEFAULT_SLOTS = Schema.decodeSync(ClaudeAutoRoutingSettings)({}).slots;
 const LIGHT_FALLBACK = { model: DEFAULT_SLOTS.standard.model, effort: "low" } as const;
@@ -35,7 +41,7 @@ const DEFAULT_SLOT_FAMILY = {
   light: "haiku",
   standard: "sonnet",
   heavy: "opus",
-} as const satisfies Record<ModelAutoRoutingSlot, string>;
+} as const satisfies Record<Exclude<ModelAutoRoutingSlot, "basic">, string>;
 
 export interface ClaudeAutoPoolSlot {
   readonly slot: ModelAutoRoutingSlot;
@@ -53,7 +59,7 @@ export type ClaudeAutoPoolReason =
 
 export interface ClaudeAutoPool {
   readonly instanceId: string;
-  /** Usable slots in light → heavy order. Empty means Auto must fail visibly. */
+  /** Usable slots in basic → heavy order. Empty means Auto must fail visibly. */
   readonly slots: ReadonlyArray<ClaudeAutoPoolSlot>;
   readonly reasons: ReadonlyArray<ClaudeAutoPoolReason>;
   /** Stale or missing usage is `fresh: false` with no percentage, so it adjusts nothing. */
@@ -150,12 +156,14 @@ export function resolveClaudeAutoPool(input: {
     const results = yield* Effect.forEach(SLOT_ORDER, (slot) =>
       Effect.gen(function* () {
         const reasons: ClaudeAutoPoolReason[] = [];
-        if (!discovered) return { slot: null, reasons: [`slot-unavailable:${slot}` as const] };
         const configured = claude.autoRouting.slots[slot];
+        // An unset Basic slot is simply not part of the pool.
+        if (!configured) return { slot: null, reasons };
+        if (!discovered) return { slot: null, reasons: [`slot-unavailable:${slot}` as const] };
         const configuredCandidate: ClaudeAutoPoolSlot = { slot, ...configured };
         // Only an untouched default slot may fall back; a model the user picked never is.
         const fallbacks: ClaudeAutoPoolSlot[] = [];
-        if (configured.model === DEFAULT_SLOTS[slot].model) {
+        if (slot !== "basic" && configured.model === DEFAULT_SLOTS[slot].model) {
           const family = accountFamilyModel(DEFAULT_SLOT_FAMILY[slot]);
           if (family) fallbacks.push({ ...configuredCandidate, model: family });
           if (slot === "light") {
