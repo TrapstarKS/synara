@@ -2905,6 +2905,38 @@ describe("deriveWorkLogEntries", () => {
     expect(recap({ hostName: "Mac mini" })).not.toHaveProperty("hostName");
   });
 
+  it("hides a worker's interrupted or lost-session row once a later row says it finished", () => {
+    const settle = (id: string, second: number, threadId: string, outcome: string) =>
+      makeActivity({
+        id,
+        createdAt: `2026-02-23T00:00:${String(second).padStart(2, "0")}.000Z`,
+        kind: "synara.worker.settled",
+        summary: `${threadId} ${outcome}`,
+        tone: outcome === "completed" ? "info" : "error",
+        payload: {
+          source: "worker_monitor",
+          phrase: outcome,
+          thread: { threadId, title: threadId, outcome },
+        },
+      });
+    const entries = deriveWorkLogEntries(
+      [
+        settle("ui-lost", 1, "thread-ui", "failed"),
+        settle("ui-interrupted", 2, "thread-ui", "interrupted"),
+        settle("app-interrupted", 3, "thread-app", "interrupted"),
+        settle("ui-finished", 4, "thread-ui", "completed"),
+        settle("ui-interrupted-again", 5, "thread-ui", "interrupted"),
+      ],
+      TurnId.makeUnsafe("turn-1"),
+    );
+    // The UI worker finished after both failures; the app worker never did.
+    expect(entries.map((entry) => entry.id)).toEqual([
+      "app-interrupted",
+      "ui-finished",
+      "ui-interrupted-again",
+    ]);
+  });
+
   it("exposes deterministic worker monitor notices for coordinator rows", () => {
     const activities: OrchestrationThreadActivity[] = [
       // Monitor rows are posted with no turn id and must survive the

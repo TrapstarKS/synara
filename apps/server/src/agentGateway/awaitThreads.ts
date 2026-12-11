@@ -14,6 +14,7 @@ import {
   type SynaraAwaitThreadsResult,
 } from "@synara/contracts";
 import { Clock, Effect, Option, Schema } from "effect";
+import { waitResultMessageId } from "@synara/shared/coordinationWaits";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import type { OrchestrationEngineShape } from "../orchestration/Services/OrchestrationEngine.ts";
@@ -848,7 +849,7 @@ export const makeAwaitThreads = (input: {
           return;
         }
         const { callerThreadId: threadId, callerTurnId } = yield* decodeWaitCaller(row);
-        const messageId = MessageId.makeUnsafe(`${row.waitId}:message`);
+        const messageId = MessageId.makeUnsafe(waitResultMessageId(row.waitId));
         const check = yield* guard.check({
           threadId,
           precondition: preconditionFor(row, callerTurnId),

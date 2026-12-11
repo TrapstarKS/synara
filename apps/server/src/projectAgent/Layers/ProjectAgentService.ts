@@ -248,7 +248,7 @@ import {
   isWorkerAlertEvent,
   lastAssistantTextFromMessages,
   shouldMaterializeWorkerSettlementReport,
-  WORKER_DISCONNECT_GRACE_MS,
+  isWorkerDisconnectConfirmed,
   WORKER_NEVER_STARTED_MS,
   WORKER_RECOVERY_MAX_ATTEMPTS,
   WORKER_RECOVERY_NUDGE_TEXT,
@@ -1230,6 +1230,14 @@ export const makeProjectAgentService = Effect.gen(function* () {
       }
     });
 
+  // First health pass that saw a "running" worker missing from the live
+  // provider list, per projected session record. Process-local: a restart
+  // starts the confirmation over, which only delays a real report.
+  const workerSessionAbsentSince = new Map<
+    string,
+    { readonly sessionStamp: string; readonly sinceMs: number }
+  >();
+
   // Stuck checks the health loop applies to every recorded managed worker:
   // missing shell (episode-keyed), failed session status, waiting on an
   // approval/user input past the waiting threshold, and running silent past
@@ -1478,18 +1486,33 @@ export const makeProjectAgentService = Effect.gen(function* () {
       // Immediate liveness: the projection says running but no live provider
       // session owns the thread — the process died or disconnected while its
       // status stayed "running". The grace covers adapter-listing lag on a
-      // fresh spawn.
-      if (
-        sessionStatus === "running" &&
-        input.liveWorkerThreadIds !== null &&
-        !input.liveWorkerThreadIds.has(worker.threadId) &&
-        nowMs - Date.parse(shell.session?.updatedAt ?? lastActivity) > WORKER_DISCONNECT_GRACE_MS
-      ) {
-        yield* ingestHealthEvent(
-          disconnectedWorkerEventId(worker.threadId, shell.session?.updatedAt ?? lastActivity),
-          "worker.disconnected",
-        );
-        return;
+      // fresh spawn; the confirmation pass covers a provider that drops the
+      // session from its list for a moment while it restarts it mid-run.
+      if (input.liveWorkerThreadIds !== null) {
+        const sessionStamp = shell.session?.updatedAt ?? lastActivity;
+        if (sessionStatus === "running" && !input.liveWorkerThreadIds.has(worker.threadId)) {
+          const seen = workerSessionAbsentSince.get(worker.threadId);
+          const absentSinceMs = seen?.sessionStamp === sessionStamp ? seen.sinceMs : nowMs;
+          if (seen?.sessionStamp !== sessionStamp) {
+            workerSessionAbsentSince.set(worker.threadId, { sessionStamp, sinceMs: nowMs });
+          }
+          if (
+            isWorkerDisconnectConfirmed({
+              nowMs,
+              sessionUpdatedAtMs: Date.parse(sessionStamp),
+              absentSinceMs,
+            })
+          ) {
+            workerSessionAbsentSince.delete(worker.threadId);
+            yield* ingestHealthEvent(
+              disconnectedWorkerEventId(worker.threadId, sessionStamp),
+              "worker.disconnected",
+            );
+            return;
+          }
+        } else {
+          workerSessionAbsentSince.delete(worker.threadId);
+        }
       }
 
       if (worker.stuckKind === "missing") {

@@ -9,11 +9,38 @@ import {
   isManagedWorkerThread,
   isWorkerAlertEvent,
   isWorkerBlockedPastRollupDeadline,
+  isWorkerDisconnectConfirmed,
   lastAssistantTextFromMessages,
   shouldMaterializeWorkerSettlementReport,
+  WORKER_DISCONNECT_CONFIRM_MS,
+  WORKER_DISCONNECT_GRACE_MS,
 } from "./workerHealth.ts";
 
 describe("worker health", () => {
+  it("confirms a lost session only past the spawn grace and after a second missing pass", () => {
+    const sessionUpdatedAtMs = 0;
+    const nowMs = WORKER_DISCONNECT_GRACE_MS + 10 * 60_000;
+    // Missing for the first time now: a provider restarting the session mid-run.
+    expect(isWorkerDisconnectConfirmed({ nowMs, sessionUpdatedAtMs, absentSinceMs: nowMs })).toBe(
+      false,
+    );
+    expect(
+      isWorkerDisconnectConfirmed({
+        nowMs,
+        sessionUpdatedAtMs,
+        absentSinceMs: nowMs - WORKER_DISCONNECT_CONFIRM_MS,
+      }),
+    ).toBe(true);
+    // A fresh spawn is never confirmed inside the grace, however long it was missing.
+    expect(
+      isWorkerDisconnectConfirmed({
+        nowMs: WORKER_DISCONNECT_GRACE_MS,
+        sessionUpdatedAtMs,
+        absentSinceMs: 0,
+      }),
+    ).toBe(false);
+  });
+
   it("treats error, interrupt, and stop as dead workers", () => {
     expect(isFailedWorkerSessionStatus("error")).toBe(true);
     expect(isFailedWorkerSessionStatus("interrupted")).toBe(true);

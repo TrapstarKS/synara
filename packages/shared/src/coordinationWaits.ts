@@ -70,3 +70,15 @@ export function dedupeCoordinationWaits(
     return targets.length === 0 ? [] : [{ ...wait, targets }];
   });
 }
+
+const WAIT_RESULT_MESSAGE_ID = /^gateway-await:[0-9a-f]+:message$/u;
+
+/**
+ * The message a thread wait delivers to its caller: the "Synara child thread update" or
+ * "Results from the threads you were waiting on" turn. Its id is derived from the wait id,
+ * so clients can recognize it without reading its text.
+ */
+export const waitResultMessageId = (waitId: string) => `${waitId}:message`;
+
+/** True for a message {@link waitResultMessageId} built from a gateway wait id. */
+export const isWaitResultMessageId = (messageId: string) => WAIT_RESULT_MESSAGE_ID.test(messageId);

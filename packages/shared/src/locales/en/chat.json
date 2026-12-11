@@ -1295,5 +1295,11 @@
   "delegatedThreadStatus_stopped": "Stopped",
   "delegatedThreadStatus_done": "Done",
   "replyingTo": "Replying to {{name}}",
-  "cancelReply": "Cancel reply"
+  "cancelReply": "Cancel reply",
+  "waitResult_finished_one": "{{count}} delegated thread finished",
+  "waitResult_finished_other": "{{count}} delegated threads finished",
+  "waitResult_partial_one": "{{finished}} of {{count}} delegated thread finished",
+  "waitResult_partial_other": "{{finished}} of {{count}} delegated threads finished",
+  "waitResult_update": "Update about delegated threads",
+  "waitResult_sentToAgent": "Sent to the agent"
 }

@@ -433,14 +433,30 @@ export const makePinnedThreadResultReader = (
             if (child.latestTurn?.turnId === turn.turnId && !(yield* endedLongAgo(turn)))
               return null;
           }
-          restartCut =
-            (yield* sql<{ cut: number }>`
-                SELECT EXISTS (SELECT 1 FROM orchestration_events
+          const cut = (yield* sql<{ restart: number; quit: number }>`
+              SELECT
+                EXISTS (SELECT 1 FROM orchestration_events
                   WHERE stream_id = ${threadId} AND event_type = 'thread.session-set'
                     AND command_id GLOB 'restart-reconcile:*'
                     AND json_extract(payload_json, '$.session.status') = 'interrupted'
-                    AND occurred_at >= ${turn.requestedAt}) AS cut
-              `)[0]?.cut === 1;
+                    AND occurred_at >= ${turn.requestedAt}) AS restart,
+                EXISTS (SELECT 1 FROM orchestration_events
+                  WHERE stream_id = ${threadId} AND event_type = 'thread.turn-interrupt-requested'
+                    AND command_id GLOB 'quit-resume-interrupt:*'
+                    AND occurred_at >= ${turn.requestedAt}) AS quit
+            `)[0];
+          // A quit or update that resumes chats ("Update now") interrupts the run before the
+          // process exits and continues it after the relaunch. Until that continuation is
+          // requested the run is not over: wait for it while the thread has not moved on.
+          if (
+            cut?.quit === 1 &&
+            !continuation &&
+            child.latestTurn?.turnId === turn.turnId &&
+            !(yield* endedLongAgo(turn))
+          ) {
+            return null;
+          }
+          restartCut = cut?.restart === 1 || cut?.quit === 1;
         }
         const terminal = yield* readNativeCompletion(threadId, turn.turnId);
         if (terminal) {

@@ -1182,5 +1182,11 @@
   "decisionCard_moveDown": "下移 {{label}}",
   "decisionCard_jsonLabel": "JSON 回答",
   "decisionCard_jsonInvalid": "这不是有效的 JSON。",
-  "decisionCard_jsonMismatch": "该 JSON 不符合要求的结构。"
+  "decisionCard_jsonMismatch": "该 JSON 不符合要求的结构。",
+  "waitResult_finished_one": "{{count}} 个委派线程已完成",
+  "waitResult_finished_other": "{{count}} 个委派线程已完成",
+  "waitResult_partial_one": "{{count}} 个委派线程中已有 {{finished}} 个完成",
+  "waitResult_partial_other": "{{count}} 个委派线程中已有 {{finished}} 个完成",
+  "waitResult_update": "委派线程的更新",
+  "waitResult_sentToAgent": "已发送给智能体"
 }

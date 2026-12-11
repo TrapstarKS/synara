@@ -248,4 +248,56 @@ layer("thread coordination views", (it) => {
         expect(h.scopes).toHaveLength(0);
       }),
   );
+
+  it.effect("removes a delivered card once the continuation was steered into a live turn", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("steered-view");
+      yield* h.sql`UPDATE agent_gateway_waits SET state = 'dispatched', settled_at = ${now},
+      dispatch_json = '{"message":{"messageId":"steered-wake"}}' WHERE wait_id = ${h.waitId}`;
+      expect((yield* h.service.list({ threadId: h.caller })).waits).toHaveLength(1);
+      yield* h.sql`INSERT INTO projection_thread_messages
+      (message_id, thread_id, turn_id, role, text, is_streaming, created_at, updated_at, starts_new_turn)
+      VALUES ('steered-wake', ${h.caller}, 'live-run', 'user', 'results', 0, ${now}, ${now}, 0)`;
+      expect((yield* h.service.list({ threadId: h.caller })).waits).toHaveLength(0);
+    }),
+  );
+
+  it.effect("removes a delivered card once the caller moved on, but not while it is queued", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("moved-on-view");
+      const later = "2026-10-01T10:05:00.000Z";
+      yield* h.sql`UPDATE agent_gateway_waits SET state = 'dispatched', settled_at = ${now},
+      dispatch_json = '{"message":{"messageId":"moved-on-wake"}}' WHERE wait_id = ${h.waitId}`;
+      // The continuation waits in the queue behind newer work: the card stays.
+      yield* h.sql`INSERT INTO orchestration_events
+        (sequence, event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at,
+          command_id, actor_kind, payload_json, metadata_json)
+        VALUES (9001, 'moved-on-queued', 'thread', ${h.caller}, 1, 'thread.turn-queued', ${now},
+          'moved-on-queued', 'server', '{}', '{}')`;
+      yield* h.sql`INSERT INTO queued_turn_promotions
+        (queued_event_sequence, thread_id, message_id, dispatch_mode, state, created_at, updated_at)
+        VALUES (9001, ${h.caller}, 'moved-on-wake', 'queue', 'queued', ${now}, ${now})`;
+      yield* h.sql`INSERT INTO projection_turns
+      (thread_id, turn_id, pending_message_id, state, requested_at, checkpoint_files_json)
+      VALUES (${h.caller}, 'moved-on-newer', 'user-message', 'completed', ${later}, '[]')`;
+      expect((yield* h.service.list({ threadId: h.caller })).waits).toHaveLength(1);
+      // Nothing holds it any more and the caller has newer turns: no continuation turn is coming.
+      yield* h.sql`UPDATE queued_turn_promotions SET state = 'cancelled' WHERE queued_event_sequence = 9001`;
+      expect((yield* h.service.list({ threadId: h.caller })).waits).toHaveLength(0);
+    }),
+  );
+
+  it.effect("does not count a followed restart-cut run as interrupted while the wait waits", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("cut-view");
+      yield* h.sql`INSERT INTO projection_turns
+      (thread_id, turn_id, pending_message_id, state, requested_at, checkpoint_files_json)
+      VALUES (${h.child}, 'cut-run', 'cut-view:request', 'interrupted', ${now}, '[]')`;
+      let view = yield* h.service.list({ threadId: h.caller });
+      expect(view.waits[0]?.targets[0]).toMatchObject({ runId: "cut-run", state: "pending" });
+      (h.childShell as { session: { status?: string } }).session.status = "running";
+      view = yield* h.service.list({ threadId: h.caller });
+      expect(view.waits[0]?.targets[0]?.state).toBe("running");
+    }),
+  );
 });

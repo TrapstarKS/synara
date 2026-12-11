@@ -82,6 +82,25 @@ export const makeThreadCoordination = (input: {
             SELECT 1 FROM projection_turns AS own WHERE own.thread_id = wait.caller_thread_id
               AND own.turn_id IS NOT NULL
               AND own.pending_message_id = json_extract(wait.dispatch_json, '$.message.messageId')
+          ) AND NOT EXISTS (
+            -- Steered into a live turn: the continuation was delivered without a turn of its own.
+            SELECT 1 FROM projection_thread_messages AS delivered
+            WHERE delivered.thread_id = wait.caller_thread_id AND delivered.turn_id IS NOT NULL
+              AND delivered.message_id = json_extract(wait.dispatch_json, '$.message.messageId')
+          ) AND NOT (
+            -- The caller started newer work after the continuation went out and nothing still
+            -- holds the continuation, so it is not coming as a turn of its own any more.
+            EXISTS (SELECT 1 FROM projection_turns AS later
+              WHERE later.thread_id = wait.caller_thread_id AND later.turn_id IS NOT NULL
+                AND wait.settled_at IS NOT NULL AND later.requested_at > wait.settled_at)
+            AND NOT EXISTS (SELECT 1 FROM queued_turn_promotions AS held
+              WHERE held.thread_id = wait.caller_thread_id
+                AND held.message_id = json_extract(wait.dispatch_json, '$.message.messageId')
+                AND held.state IN ('queued', 'promoting'))
+            AND NOT EXISTS (SELECT 1 FROM projection_turns AS pending
+              WHERE pending.thread_id = wait.caller_thread_id AND pending.turn_id IS NULL
+                AND pending.state = 'pending'
+                AND pending.pending_message_id = json_extract(wait.dispatch_json, '$.message.messageId'))
           )))
         ORDER BY wait.created_at DESC, wait.wait_id DESC LIMIT ${MAX_VISIBLE_WAITS + 1}
       `;
@@ -165,7 +184,12 @@ export const makeThreadCoordination = (input: {
                             : turn?.state === "error"
                               ? "error"
                               : turn?.state === "interrupted"
-                                ? "interrupted"
+                                ? // No outcome saved yet: the wait still follows this run
+                                  // (a restart or quit continuation), so it is not finished.
+                                  shell.session?.status === "running" ||
+                                  shell.session?.status === "starting"
+                                  ? "running"
+                                  : "pending"
                                 : runId === null && shell.session?.activeTurnId
                                   ? "queued"
                                   : "pending";

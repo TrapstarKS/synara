@@ -1182,5 +1182,11 @@
   "decisionCard_moveDown": "Bajar {{label}}",
   "decisionCard_jsonLabel": "Respuesta en JSON",
   "decisionCard_jsonInvalid": "Esto no es JSON válido.",
-  "decisionCard_jsonMismatch": "El JSON no tiene la forma pedida."
+  "decisionCard_jsonMismatch": "El JSON no tiene la forma pedida.",
+  "waitResult_finished_one": "{{count}} hilo delegado terminó",
+  "waitResult_finished_other": "{{count}} hilos delegados terminaron",
+  "waitResult_partial_one": "{{finished}} de {{count}} hilo delegado terminó",
+  "waitResult_partial_other": "{{finished}} de {{count}} hilos delegados terminaron",
+  "waitResult_update": "Novedades de los hilos delegados",
+  "waitResult_sentToAgent": "Enviado al agente"
 }

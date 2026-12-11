@@ -7237,6 +7237,62 @@ it.effect("settles a running worker whose live session disappeared", () => {
   }).pipe(Effect.provide(Layer.merge(harness.layer, TestClock.layer())));
 });
 
+// A provider that restarts a session mid-run drops it from the live list for a
+// moment. One missed listing is not a lost session.
+it.effect("does not report a lost session for a worker missing from one live listing", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    const overview = yield* configureTestGroup(service, "req-blip-setup");
+    const coordinatorThreadId = overview.config!.coordinatorThreadId!;
+    const workerThreadId = ThreadId.makeUnsafe("thread-blip-worker");
+    yield* service.recordManagedWorkerThreads({
+      requestId: "req-blip-record",
+      callerThreadId: coordinatorThreadId,
+      threadIds: [workerThreadId],
+      titles: ["Restarting worker"],
+    });
+    harness.threadShells[workerThreadId] = {
+      projectId: groupId,
+      title: "Restarting worker",
+      session: {
+        status: "running",
+        updatedAt: "1970-01-01T00:00:00.000Z",
+        lastActivityAt: "1970-01-01T00:04:30.000Z",
+        lastError: null,
+        activeTurnId: "turn-live",
+      },
+      latestTurn: { state: "running", startedAt: "1970-01-01T00:00:00.000Z" },
+    };
+    harness.providerSessions.push(liveProviderSession(workerThreadId));
+    harness.dispatched.length = 0;
+
+    // Long past the spawn grace, the session is missing from one listing only.
+    yield* TestClock.adjust("4 minutes");
+    harness.providerSessions.length = 0;
+    yield* service.inspectWorkerHealth();
+    harness.providerSessions.push(liveProviderSession(workerThreadId));
+    yield* TestClock.adjust("60 seconds");
+    yield* service.inspectWorkerHealth();
+    harness.providerSessions.length = 0;
+    yield* TestClock.adjust("30 seconds");
+    yield* service.inspectWorkerHealth();
+    assert.equal(activityRows(harness, "synara.worker.settled").length, 0);
+    const worker = yield* repository.findManagedWorkerByThread(workerThreadId);
+    assert.equal(Option.isSome(worker) ? worker.value.settleOutcome : "absent", null);
+
+    // Still missing a full interval later: now it is a lost session.
+    yield* TestClock.adjust("60 seconds");
+    yield* service.inspectWorkerHealth();
+    const settled = activityRows(harness, "synara.worker.settled");
+    assert.equal(settled.length, 1);
+    if (settled[0]!.type === "thread.activity.append") {
+      assert.equal(settled[0]!.activity.summary, "✗ Restarting worker lost its session");
+    }
+  }).pipe(Effect.provide(Layer.merge(harness.layer, TestClock.layer())));
+});
+
 // Never-started: the coordinator created the thread but no session or first
 // turn landed inside the 3-minute grace — one counted re-dispatch, then
 // "Waiting on you" under the shared recovery cap.

@@ -15,6 +15,7 @@ import {
 } from "@synara/contracts";
 import { isLocalAbsolutePath } from "@synara/shared/path";
 import { attachmentReferenceLabels } from "@synara/shared/attachmentReferences";
+import { isWaitResultMessageId } from "@synara/shared/coordinationWaits";
 import { pluralize } from "~/i18n/pluralize";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import {
@@ -95,6 +96,7 @@ import { ThreadErrorBanner } from "./ThreadErrorBanner";
 import { SynaraThreadCreationCard } from "./SynaraThreadCreationCard";
 import { CanvasTurnCard } from "../canvas/CanvasTurnCard";
 import { WorkerMonitorNoticePill } from "./WorkerMonitorNoticePill";
+import { WaitResultMessageRow } from "./WaitResultMessageRow";
 import {
   MatesHubBriefRow,
   MatesMessageFromRow,
@@ -2128,6 +2130,17 @@ export const MessagesTimeline = memo(function MessagesTimeline({
           // A mate's delegation arrives as a long prompt; show who asked and the brief instead.
           if (isMatesDelegationMessageId(row.message.id)) {
             return <MatesMessageFromRow messageId={row.message.id} />;
+          }
+          // Synara's own wait delivery (child thread results) is one muted row, not a bubble;
+          // the agent received the full text, which the row still opens to.
+          if (row.message.dispatchOrigin === "agent" && isWaitResultMessageId(row.message.id)) {
+            return (
+              <WaitResultMessageRow
+                messageId={row.message.id}
+                text={row.message.text}
+                onOpenThread={onOpenThread}
+              />
+            );
           }
           const attachmentReferences = attachmentReferenceLabels(row.message.attachments);
           const userImages = (row.message.attachments ?? []).filter(

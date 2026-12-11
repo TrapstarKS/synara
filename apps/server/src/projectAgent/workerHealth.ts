@@ -131,6 +131,29 @@ export const WORKER_WAKE_EVENT_TYPES: ReadonlySet<string> = new Set([
 // dispatches can lag the adapter listing by a few seconds.
 export const WORKER_DISCONNECT_GRACE_MS = 90_000;
 
+// A provider can drop a session from its live list for a moment while it
+// restarts or recovers it mid-run. Absence counts as a lost session only when
+// the health loop saw it on two passes at least one interval apart for the
+// same session record.
+export const WORKER_DISCONNECT_CONFIRM_MS = PROJECT_AGENT_WORKER_HEALTH_INTERVAL_MS;
+
+/**
+ * Whether a worker whose projected session says "running" but that no live
+ * provider session owns has really lost its session: past the spawn grace
+ * (measured from the session's last lifecycle update) and absent since an
+ * earlier pass for at least WORKER_DISCONNECT_CONFIRM_MS.
+ */
+export function isWorkerDisconnectConfirmed(input: {
+  readonly nowMs: number;
+  readonly sessionUpdatedAtMs: number;
+  readonly absentSinceMs: number;
+}): boolean {
+  return (
+    input.nowMs - input.sessionUpdatedAtMs > WORKER_DISCONNECT_GRACE_MS &&
+    input.nowMs - input.absentSinceMs >= WORKER_DISCONNECT_CONFIRM_MS
+  );
+}
+
 export function formatWorkerWatchLine(input: {
   readonly title: string;
   readonly status: string | null | undefined;

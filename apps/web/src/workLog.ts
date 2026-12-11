@@ -741,8 +741,10 @@ export function deriveWorkLogEntries(
     return cached.result;
   }
   const ordered = orderedActivities(activities);
+  const supersededWorkerSettles = supersededWorkerSettleActivityIds(ordered);
   const mappedEntries = ordered
     .filter((activity) => !isLogOnlyPiWarning(activity))
+    .filter((activity) => !supersededWorkerSettles.has(activity.id))
     // App-server startup and stderr belong to diagnostics, including saved turns.
     .filter((activity) => {
       if (activity.kind !== "runtime.warning") return true;
@@ -1660,6 +1662,41 @@ function deriveBackgroundTaskCompletionEntries(
 
 export function isCodexRuntimeWarningType(nativeEventType: unknown): boolean {
   return nativeEventType === "codex.guardianWarning" || nativeEventType === "codex.warning";
+}
+
+const WORKER_SETTLE_FAILURE_OUTCOMES: ReadonlySet<string> = new Set([
+  "interrupted",
+  "failed",
+  "missing",
+]);
+const WORKER_SETTLE_SUCCESS_OUTCOMES: ReadonlySet<string> = new Set(["completed", "stopped"]);
+
+/**
+ * Coordinator monitor rows saying a worker was interrupted, lost its session or went
+ * missing that a later row for the same worker overrides with a finish: the worker went
+ * on and completed, so the earlier failure is no longer what happened to it.
+ */
+export function supersededWorkerSettleActivityIds(
+  ordered: ReadonlyArray<OrchestrationThreadActivity>,
+): ReadonlySet<string> {
+  const superseded = new Set<string>();
+  const failuresByThread = new Map<string, string[]>();
+  for (const activity of ordered) {
+    if (activity.kind !== "synara.worker.settled") continue;
+    const thread = asRecord(asRecord(activity.payload)?.thread);
+    const threadId = asTrimmedString(thread?.threadId);
+    const outcome = asTrimmedString(thread?.outcome);
+    if (!threadId || !outcome) continue;
+    if (WORKER_SETTLE_FAILURE_OUTCOMES.has(outcome)) {
+      const failures = failuresByThread.get(threadId) ?? [];
+      failures.push(activity.id);
+      failuresByThread.set(threadId, failures);
+    } else if (WORKER_SETTLE_SUCCESS_OUTCOMES.has(outcome)) {
+      for (const id of failuresByThread.get(threadId) ?? []) superseded.add(id);
+      failuresByThread.delete(threadId);
+    }
+  }
+  return superseded;
 }
 
 function shouldKeepActivityForWorkLog(

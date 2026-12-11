@@ -3,6 +3,7 @@ import { Effect, Layer, Option } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { TestClock } from "effect/testing";
 import { expect } from "vitest";
+import { isWaitResultMessageId } from "@synara/shared/coordinationWaits";
 import {
   EventId,
   MessageId,
@@ -1511,6 +1512,49 @@ layer("await and continue", (it) => {
       yield* h.service.deliverPending();
       expect(h.starts()).toHaveLength(1);
       expect(h.starts()[0]!.message.text).toContain("interrupted");
+    }),
+  );
+
+  it.effect("a run a resuming quit interrupted holds the wait until its continuation", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(now));
+      const h = yield* harness("quit-cut");
+      const child = h.children[0]!;
+      yield* h.register();
+      yield* h.finish(h.caller, "waiting");
+      const runId = TurnId.makeUnsafe(`${child}:run`);
+      const turn = Option.getOrThrow(
+        yield* (yield* ProjectionTurnRepository).getByTurnId({ threadId: child, turnId: runId }),
+      );
+      yield* (yield* ProjectionTurnRepository).upsertByTurnId({
+        ...turn,
+        state: "interrupted",
+        completedAt: now,
+      });
+      // "Update now" records the chat and interrupts its run before the app relaunches.
+      yield* h.sql`INSERT INTO orchestration_events
+        (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at, command_id, actor_kind, payload_json, metadata_json)
+        VALUES (${`${child}:quit-interrupt`}, 'thread', ${child}, 1, 'thread.turn-interrupt-requested', ${now},
+          ${`quit-resume-interrupt:record-1:${child}`}, 'client',
+          ${JSON.stringify({ threadId: child, turnId: runId })}, '{}')`;
+      const thread = h.threads.get(child)!;
+      h.threads.set(child, {
+        ...thread,
+        latestTurn: { ...thread.latestTurn!, state: "interrupted", completedAt: now },
+      });
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(0);
+      // Nothing continued it: after the grace period the wait reports the cut run.
+      yield* TestClock.setTime(Date.parse(now) + STALE_RESULT_GRACE_MS + 1_000);
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(1);
+      // Clients recognize the delivery by its id, never by its text.
+      expect(isWaitResultMessageId(h.starts()[0]!.message.messageId)).toBe(true);
+      const saved = yield* h.repository.getByScope(h.caller, `${h.caller}:run`);
+      expect(JSON.parse(saved!.targetsJson)[0].result).toMatchObject({
+        state: "interrupted",
+        error: WAIT_TARGET_RESTART_CUT_ERROR,
+      });
     }),
   );
 
