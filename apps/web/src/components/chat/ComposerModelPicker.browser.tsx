@@ -1311,7 +1311,11 @@ describe("Claude composer budget suffix", () => {
 
 describe("Claude Auto trigger", () => {
   it("auto trigger shows last routed model", async () => {
-    const picker = (autoRoutedModel: string | null, compact = false) => (
+    const picker = (
+      autoRoutedModel: string | null,
+      compact = false,
+      autoRoutedEffort: string | null = null,
+    ) => (
       <ComposerModelPicker
         provider="claudeAgent"
         model={"auto" as ModelSlug}
@@ -1326,6 +1330,7 @@ describe("Claude Auto trigger", () => {
         prompt=""
         onPromptChange={vi.fn()}
         autoRoutedModel={autoRoutedModel}
+        autoRoutedEffort={autoRoutedEffort}
         hideModelLabel={compact}
       />
     );
@@ -1339,6 +1344,9 @@ describe("Claude Auto trigger", () => {
       // A later turn routes elsewhere and the trigger follows.
       await screen.rerender(picker("claude-opus-4-7"));
       await expect.element(button).toHaveTextContent(/^Auto · Opus 4\.7/u);
+      // The effort the route ran at is named beside the model.
+      await screen.rerender(picker("claude-opus-4-7", false, "xhigh"));
+      await expect.element(button).toHaveTextContent(/^Auto · Opus 4\.7.*Extra High/u);
       // A narrow composer drops the label like any model name; the title keeps it.
       await screen.rerender(picker("claude-opus-4-7", true));
       await expect.element(button).toHaveAttribute("title", "Auto · Opus 4.7");

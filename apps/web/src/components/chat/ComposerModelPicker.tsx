@@ -54,6 +54,7 @@ import {
   buildStarredTabRows,
   type ComposerModelPickerRow as PickerRow,
   type ComposerModelPickerTab,
+  composerAutoRoutedEffort,
   composerAutoRoutedModelLabel,
   composerModelDisplayName,
   disableIncompatibleWorkerRows,
@@ -81,6 +82,7 @@ import {
   getComposerTraitSelection,
   planComposerEffortChange,
   resolveComposerOrderedEffortLadder,
+  composerEffortLabel,
   resolveComposerTraitStatusLabel,
   showsComposerFastModeBadge,
 } from "./composerTraits";
@@ -132,6 +134,8 @@ type ComposerModelPickerProps = {
   contextWindowLabel?: string | null;
   /** Model Claude Auto last routed this thread to; shown next to "Auto" on the trigger. */
   autoRoutedModel?: string | null;
+  /** Effort of that route; shown as the effort name while Auto is selected. */
+  autoRoutedEffort?: string | null;
   // Fork narrow-picker flags (Orchestra worker picker, settings rows). Upstream keeps the model
   // and effort names visible, so these now map onto its degradation: hideModelLabel collapses the
   // account name, hideStatusLabel drops the effort name and hides the context-window label.
@@ -353,6 +357,14 @@ export function ComposerModelPicker(props: ComposerModelPickerProps) {
     props.runtimeModel,
     t,
   );
+  // Auto has no effort of its own: the trigger names the effort its last route ran at.
+  const autoRoutedEffort = isWorker
+    ? null
+    : composerAutoRoutedEffort({
+        provider: activeProvider,
+        model: props.model,
+        autoRoutedEffort: props.autoRoutedEffort,
+      });
   // The Orchestra worker variant keeps effort in its menu, without trailing bars.
   const effortBarsLadder =
     !isWorker && (props.showEffortBars ?? true)
@@ -645,7 +657,9 @@ export function ComposerModelPicker(props: ComposerModelPickerProps) {
           props.hideStatusLabel ||
           (effortBarsLadder && props.showEffortLabel === false)
             ? null
-            : resolveComposerTraitStatusLabel(currentTraitSelection, t)
+            : autoRoutedEffort
+              ? composerEffortLabel(autoRoutedEffort, t)
+              : resolveComposerTraitStatusLabel(currentTraitSelection, t)
         }
         hasTrailingEffortBars={effortBarsLadder !== null}
         contextWindowLabel={

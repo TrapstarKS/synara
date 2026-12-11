@@ -226,7 +226,11 @@ import { ManagedAttachmentRepository } from "../../persistence/Services/ManagedA
 import { ServerConfig } from "../../config.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { listProviderUsage, providerUsageRecoveryBindingKey } from "../../providerUsage/index.ts";
-import { resolveClaudeAutoPool, type ClaudeAutoPool } from "../../provider/claudeAutoPool.ts";
+import {
+  keepPreviousClaudeAutoModel,
+  resolveClaudeAutoPool,
+  type ClaudeAutoPool,
+} from "../../provider/claudeAutoPool.ts";
 import {
   classifyClaudeAutoDecision,
   resolveClaudeAutoSlotWithDecision,
@@ -1567,13 +1571,27 @@ const make = Effect.gen(function* () {
     const settings = yield* serverSettings.getSettings;
     const autoRouting = settings.providers.claudeAgent.autoRouting;
     const instanceId = input.selection.instanceId ?? "claudeAgent";
-    const pool = yield* resolveClaudeAutoPool({
+    const statuses = yield* providerHealth.getStatuses;
+    const previous = yield* previousClaudeAutoDecision(input.thread.id);
+    const resolvedPool = yield* resolveClaudeAutoPool({
       instanceId,
       settings,
-      statuses: yield* providerHealth.getStatuses,
+      statuses,
       discovery: providerDiscovery,
       usageSnapshot: yield* readClaudeAutoUsage(instanceId),
     });
+    // A follow-up keeps its model and effort even when the slot changed or briefly dropped out,
+    // so the thread's prompt cache survives. A plan-mode change routes again on purpose.
+    const pool =
+      previous && previous.planMode === input.planMode
+        ? yield* keepPreviousClaudeAutoModel({
+            pool: resolvedPool,
+            previous,
+            settings,
+            statuses,
+            discovery: providerDiscovery,
+          })
+        : resolvedPool;
     if (pool.slots.length === 0) {
       return yield* new ProviderAdapterValidationError({
         provider: "claudeAgent",
@@ -1585,7 +1603,6 @@ const make = Effect.gen(function* () {
     const routerPool: ClaudeAutoRouterPool = Object.fromEntries(
       pool.slots.map(({ slot, ...config }) => [slot, config]),
     );
-    const previous = yield* previousClaudeAutoDecision(input.thread.id);
     let ruled: ClaudeAutoRouteDecision | undefined;
     try {
       ruled = routeClaudeAutoTurn({

@@ -396,7 +396,7 @@ import {
   ComposerModelPicker,
   type ComposerModelSelectionOptions,
 } from "./chat/ComposerModelPicker";
-import { deriveLastAutoRoutedModel } from "./chat/ComposerModelPicker.logic";
+import { deriveLastAutoRoute } from "./chat/ComposerModelPicker.logic";
 import { ComposerOrchestraWorkerPicker } from "./chat/ComposerOrchestraWorkerPicker";
 import { ProviderInstancePicker } from "./chat/ProviderInstancePicker";
 import { ComposerPendingApprovalPanel } from "./chat/ComposerPendingApprovalPanel";
@@ -5765,8 +5765,8 @@ export default function ChatView({
       appliedContextWindowSelection,
     ],
   );
-  const composerAutoRoutedModel = useMemo(
-    () => deriveLastAutoRoutedModel(threadActivities),
+  const composerAutoRoute = useMemo(
+    () => deriveLastAutoRoute(threadActivities),
     [threadActivities],
   );
   const observedClaudeContextBudget = useMemo(
@@ -5868,7 +5868,8 @@ export default function ChatView({
       collapseAccountName={!composerFooterControlsPlan.showAccountName}
       hideContextWindowLabel={!composerFooterControlsPlan.showContextWindowLabel}
       contextWindowLabel={composerContextWindowLabel}
-      autoRoutedModel={composerAutoRoutedModel}
+      autoRoutedModel={composerAutoRoute?.model ?? null}
+      autoRoutedEffort={composerAutoRoute?.effort ?? null}
       // A mate chat's header keeps the effort as a word only.
       showEffortBars={
         settings.composerEffortBars &&

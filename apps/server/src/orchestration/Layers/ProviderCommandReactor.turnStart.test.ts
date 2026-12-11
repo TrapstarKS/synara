@@ -3477,6 +3477,45 @@ describe("ProviderCommandReactor", () => {
       });
     });
 
+    it("sticky model and effort survive a slot change while the account still runs it", async () => {
+      const harness = await autoHarness();
+      await dispatchHarnessUserTurn(harness, {
+        messageId: "auto-before-slot-change",
+        text: "debug the race condition in the session migration",
+        createdAt: new Date().toISOString(),
+      });
+      await waitFor(async () => (await autoActivities(harness)).length === 1);
+      await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+      // The owner points the Heavy slot elsewhere; this thread's cache is on Opus at xhigh.
+      await Effect.runPromise(
+        harness.serverSettings.updateSettings({
+          providers: {
+            claudeAgent: {
+              autoRouting: {
+                slots: {
+                  light: { model: "claude-haiku-4-5", effort: "low", maxEffort: "medium" },
+                  standard: { model: "claude-sonnet-5", effort: "medium", maxEffort: "high" },
+                  heavy: { model: "claude-sonnet-5", effort: "high", maxEffort: "xhigh" },
+                },
+              },
+            },
+          },
+        }),
+      );
+      await dispatchHarnessUserTurn(harness, {
+        messageId: "auto-after-slot-change",
+        text: "ok",
+        createdAt: new Date().toISOString(),
+      });
+      await waitFor(async () => (await autoActivities(harness)).length === 2);
+      expect((await autoActivities(harness))[1]?.payload).toMatchObject({
+        model: "claude-opus-5-5",
+        effort: "xhigh",
+        source: "sticky",
+        reasons: ["R3"],
+      });
+    });
+
     it("observed model mismatch warns", async () => {
       const harness = await autoHarness();
       const start = harness.startSession.getMockImplementation()!;

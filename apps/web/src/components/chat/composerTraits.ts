@@ -112,6 +112,12 @@ const EFFORT_LABEL_KEYS: Readonly<Record<string, string>> = {
   ultra: "chat:effortUltra",
 };
 
+/** Translated name of a reasoning effort level ("Medium"), or the raw value when unknown. */
+export function composerEffortLabel(effort: string, translate: typeof t = t): string {
+  const key = EFFORT_LABEL_KEYS[effort];
+  return key ? translate(key) : effort;
+}
+
 const TRAIT_LABEL_KEYS: Readonly<Record<string, string>> = {
   reasoningEffort: "chat:sessionStatus_reasoning",
   thinkingLevel: "chat:sessionStatus_reasoning",

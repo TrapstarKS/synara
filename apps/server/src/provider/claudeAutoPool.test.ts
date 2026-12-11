@@ -7,7 +7,11 @@ import {
 } from "@synara/contracts";
 import { Effect, Schema } from "effect";
 
-import { resolveClaudeAutoPool, withClaudeAutoAvailability } from "./claudeAutoPool.ts";
+import {
+  keepPreviousClaudeAutoModel,
+  resolveClaudeAutoPool,
+  withClaudeAutoAvailability,
+} from "./claudeAutoPool.ts";
 import type { ProviderDiscoveryServiceShape } from "./Services/ProviderDiscoveryService.ts";
 
 const NOW = Date.parse("2026-12-08T12:00:00.000Z");
@@ -291,6 +295,69 @@ describe("resolveClaudeAutoPool", () => {
         usageSnapshot: snapshot("2026-12-08T11:59:00.000Z", 95, "claude_work"),
       });
       assert.deepStrictEqual(otherAccount.usage, { fresh: false });
+    }),
+  );
+});
+
+describe("keepPreviousClaudeAutoModel", () => {
+  const keep = (
+    previous: Parameters<typeof keepPreviousClaudeAutoModel>[0]["previous"],
+    slugs: ReadonlyArray<string> = ALL,
+  ) =>
+    Effect.gen(function* () {
+      const pool = yield* resolve({ slugs });
+      const kept = yield* keepPreviousClaudeAutoModel({
+        pool,
+        previous,
+        settings: settings(),
+        statuses: [status()],
+        discovery: discoveryWith(slugs),
+      });
+      return { pool, kept };
+    });
+
+  it.effect("leaves the pool alone while the previous model is still in its slot", () =>
+    Effect.gen(function* () {
+      const { pool, kept } = yield* keep({
+        slot: "standard",
+        model: "claude-sonnet-5",
+        effort: "high",
+      });
+      assert.strictEqual(kept, pool);
+    }),
+  );
+
+  it.effect("puts a model that left its slot back while the account still runs it", () =>
+    Effect.gen(function* () {
+      const { kept } = yield* keep({ slot: "light", model: "claude-sonnet-5", effort: "high" });
+      assert.deepStrictEqual(kept.slots, [
+        { slot: "light", model: "claude-sonnet-5", effort: "low", maxEffort: "high" },
+        { slot: "standard", model: "claude-sonnet-5", effort: "medium", maxEffort: "high" },
+        { slot: "heavy", model: "claude-opus-5-5", effort: "high", maxEffort: "xhigh" },
+      ]);
+    }),
+  );
+
+  it.effect("restores a slot that dropped out of the pool in slot order", () =>
+    Effect.gen(function* () {
+      const { kept } = yield* keep({ slot: "basic", model: "claude-haiku-4-5", effort: "xhigh" });
+      assert.deepStrictEqual(kept.slots[0], {
+        slot: "basic",
+        model: "claude-haiku-4-5",
+        effort: "xhigh",
+        maxEffort: "xhigh",
+      });
+      assert.strictEqual(kept.slots.length, 4);
+    }),
+  );
+
+  it.effect("routes again when the account no longer runs the previous model", () =>
+    Effect.gen(function* () {
+      const { pool, kept } = yield* keep(
+        { slot: "light", model: "claude-haiku-5-5", effort: "low" },
+        ALL,
+      );
+      assert.strictEqual(kept, pool);
     }),
   );
 });

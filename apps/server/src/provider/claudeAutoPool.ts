@@ -5,6 +5,7 @@
 // outside the configured slots and never looks at another instance or account.
 
 import {
+  CLAUDE_AUTO_EFFORT_OPTIONS,
   ClaudeAutoRoutingSettings,
   type ClaudeAutoEffort,
   type ModelAutoRoutingSlot,
@@ -89,6 +90,27 @@ function usageForInstance(
   return { remainingPercent: Math.min(...remaining), fresh: true };
 }
 
+function claudeAvailability(
+  instances: ReturnType<typeof deriveProviderInstances>,
+  statuses: ReadonlyArray<ServerProviderStatus>,
+): AgentGatewayProviderAvailability {
+  return {
+    enabled: true,
+    instances: instances.map((instance) => {
+      const status = statuses.find(
+        (entry) => entry.driver === PROVIDER && entry.instanceId === instance.instanceId,
+      );
+      return {
+        instanceId: instance.instanceId,
+        displayName: instance.displayName,
+        isDefault: instance.isDefault,
+        enabled: instance.enabled,
+        ...(status ? { available: status.available, authStatus: status.authStatus } : {}),
+      };
+    }),
+  };
+}
+
 export function resolveClaudeAutoPool(input: {
   readonly instanceId: string;
   readonly settings: ServerSettings;
@@ -114,21 +136,7 @@ export function resolveClaudeAutoPool(input: {
     if (!instances.some((instance) => instance.instanceId === instanceId && instance.enabled)) {
       return empty(["instance-disabled"]);
     }
-    const availability: AgentGatewayProviderAvailability = {
-      enabled: true,
-      instances: instances.map((instance) => {
-        const status = input.statuses.find(
-          (entry) => entry.driver === PROVIDER && entry.instanceId === instance.instanceId,
-        );
-        return {
-          instanceId: instance.instanceId,
-          displayName: instance.displayName,
-          isDefault: instance.isDefault,
-          enabled: instance.enabled,
-          ...(status ? { available: status.available, authStatus: status.authStatus } : {}),
-        };
-      }),
-    };
+    const availability = claudeAvailability(instances, input.statuses);
     // The gateway accepts the provider default without a catalog; Auto needs
     // every slot model actually discovered on this account.
     const catalog = yield* loadAgentGatewayProviderCatalog({
@@ -235,3 +243,62 @@ export function withClaudeAutoAvailability(input: {
     { concurrency: "unbounded" },
   );
 }
+
+/**
+ * A follow-up keeps the model and effort of the thread's previous Auto turn, since a model or
+ * effort change re-reads the whole context without the prompt cache. When that model left its
+ * slot (a slot that is briefly unavailable after a restart or a slow model list, or a slot the
+ * owner changed), it goes back into the slot for this thread as long as it still runs on this
+ * account; otherwise the pool is returned unchanged and Auto routes again.
+ */
+export function keepPreviousClaudeAutoModel(input: {
+  readonly pool: ClaudeAutoPool;
+  readonly previous:
+    | {
+        readonly slot: ModelAutoRoutingSlot;
+        readonly model: string;
+        readonly effort?: ClaudeAutoEffort | undefined;
+      }
+    | null
+    | undefined;
+  readonly settings: ServerSettings;
+  readonly statuses: ReadonlyArray<ServerProviderStatus>;
+  readonly discovery: ProviderDiscoveryServiceShape;
+}): Effect.Effect<ClaudeAutoPool> {
+  return Effect.gen(function* () {
+    const { pool, previous } = input;
+    if (!previous || pool.slots.length === 0) return pool;
+    const current = pool.slots.find((slot) => slot.slot === previous.slot);
+    if (current?.model === previous.model) return pool;
+    const effort = previous.effort ?? current?.effort ?? "medium";
+    const instances = deriveProviderInstances(input.settings).filter(
+      (instance) => instance.driver === PROVIDER,
+    );
+    const runs = yield* resolveAgentGatewayTarget({
+      target: {
+        provider: PROVIDER,
+        instanceId: pool.instanceId,
+        model: previous.model,
+        options: { effort },
+      },
+      discovery: input.discovery,
+      availability: claudeAvailability(instances, input.statuses),
+    }).pipe(
+      Effect.as(true),
+      Effect.catch(() => Effect.succeed(false)),
+    );
+    if (!runs) return pool;
+    const kept: ClaudeAutoPoolSlot = {
+      slot: previous.slot,
+      model: previous.model,
+      effort: current && effortRank(current.effort) <= effortRank(effort) ? current.effort : effort,
+      maxEffort: effort,
+    };
+    const slots = SLOT_ORDER.flatMap((slot) =>
+      slot === previous.slot ? [kept] : pool.slots.filter((entry) => entry.slot === slot),
+    );
+    return { ...pool, slots };
+  });
+}
+
+const effortRank = (effort: ClaudeAutoEffort) => CLAUDE_AUTO_EFFORT_OPTIONS.indexOf(effort);

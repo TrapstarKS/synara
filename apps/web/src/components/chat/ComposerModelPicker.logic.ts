@@ -58,15 +58,17 @@ export function composerModelDisplayName(provider: ProviderKind, name: string): 
 
 const decodeAutoRoutedPayload = Schema.decodeUnknownOption(ModelAutoRoutedPayload);
 
-/** The model Claude Auto last routed this thread's own turn to; subagent routes are skipped. */
-export function deriveLastAutoRoutedModel(
+/** Model and effort Claude Auto last routed this thread's own turn to; subagent routes are skipped. */
+export function deriveLastAutoRoute(
   activities: ReadonlyArray<OrchestrationThreadActivity>,
-): string | null {
+): { readonly model: string; readonly effort: string } | null {
   for (let index = activities.length - 1; index >= 0; index -= 1) {
     const activity = activities[index];
     if (activity?.kind !== "model.auto-routed") continue;
     const decoded = decodeAutoRoutedPayload(activity.payload);
-    if (Option.isSome(decoded) && decoded.value.role !== "subagent") return decoded.value.model;
+    if (Option.isSome(decoded) && decoded.value.role !== "subagent") {
+      return { model: decoded.value.model, effort: decoded.value.effort };
+    }
   }
   return null;
 }
@@ -87,6 +89,19 @@ export function composerAutoRoutedModelLabel(input: {
   }
   const routed = formatModelDisplayName(input.autoRoutedModel) ?? input.autoRoutedModel;
   return `${input.label} · ${composerModelDisplayName(input.provider, routed)}`;
+}
+
+/** The effort Claude Auto last routed with while Auto is selected; null otherwise. */
+export function composerAutoRoutedEffort(input: {
+  provider: ProviderKind;
+  model: string;
+  autoRoutedEffort: string | null | undefined;
+}): string | null {
+  return input.provider === "claudeAgent" &&
+    input.model === CLAUDE_AUTO_MODEL_SLUG &&
+    input.autoRoutedEffort
+    ? input.autoRoutedEffort
+    : null;
 }
 
 /** Marks the open picker so global mod+digit handlers (thread jump) yield to its rows. */

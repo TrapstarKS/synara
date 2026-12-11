@@ -19,7 +19,8 @@ import {
   buildStarredTabRows,
   composerAutoRoutedModelLabel,
   composerModelDisplayName,
-  deriveLastAutoRoutedModel,
+  composerAutoRoutedEffort,
+  deriveLastAutoRoute,
   disableIncompatibleWorkerRows,
   formatStarredTraitsLabel,
   modelPickerShortcutRowIndex,
@@ -349,14 +350,22 @@ describe("Claude Auto trigger label", () => {
     }) as unknown as OrchestrationThreadActivity;
 
   it("reads the last route of the thread's own turn, skipping subagent routes", () => {
-    expect(deriveLastAutoRoutedModel([])).toBeNull();
+    expect(deriveLastAutoRoute([])).toBeNull();
     expect(
-      deriveLastAutoRoutedModel([
+      deriveLastAutoRoute([
         routed("a", "claude-sonnet-5"),
         routed("b", "claude-opus-5-5"),
         routed("c", "claude-haiku-5-5", "subagent"),
       ]),
-    ).toBe("claude-opus-5-5");
+    ).toEqual({ model: "claude-opus-5-5", effort: "medium" });
+  });
+
+  it("names the routed effort only while Claude Auto is selected", () => {
+    const base = { provider: "claudeAgent", model: "auto", autoRoutedEffort: "high" } as const;
+    expect(composerAutoRoutedEffort(base)).toBe("high");
+    expect(composerAutoRoutedEffort({ ...base, autoRoutedEffort: null })).toBeNull();
+    expect(composerAutoRoutedEffort({ ...base, model: "claude-opus-5-5" })).toBeNull();
+    expect(composerAutoRoutedEffort({ ...base, provider: "codex" })).toBeNull();
   });
 
   it("appends the routed model only while Claude Auto is selected", () => {
