@@ -72,6 +72,7 @@ import type {
   PeersSetHubBridgeInput,
   PeersRenewInput,
   PeersRenewResult,
+  PeersCreatePairingLinkResult,
   PeerSummary,
 } from "./ws";
 import { Schema } from "effect";
@@ -2045,6 +2046,8 @@ export interface NativeApi {
     setHubBridge: (input: PeersSetHubBridgeInput) => Promise<void>;
     /** Asks a computer to pair again over the tailnet; its owner accepts it there. */
     renew: (input: PeersRenewInput) => Promise<PeersRenewResult>;
+    /** A fresh one-time link another computer pastes to pair with this one. */
+    createPairingLink: () => Promise<PeersCreatePairingLinkResult>;
     /**
      * Streams peer state changes (DEV-68); `null` means the stream is down and callers
      * should poll. Absent where the connected server serves peers only to its own owner.

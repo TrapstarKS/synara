@@ -1108,6 +1108,7 @@ export function createWsNativeApi(): NativeApi {
       setAgentsAllowed: (input) => transport.request(WS_METHODS.peersSetAgentsAllowed, input),
       setHubBridge: (input) => transport.request(WS_METHODS.peersSetHubBridge, input),
       renew: (input) => transport.request(WS_METHODS.peersRenew, input),
+      createPairingLink: () => transport.request(WS_METHODS.peersCreatePairingLink, {}),
       // Remote hosts serve peers only to their own owner.
       ...(remoteExecution
         ? {}

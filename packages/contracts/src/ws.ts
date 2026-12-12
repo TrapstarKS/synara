@@ -573,6 +573,15 @@ export const PeersRenewResult = Schema.Struct({
   result: Schema.Literals(["requested", "needs-code"]),
 });
 export type PeersRenewResult = typeof PeersRenewResult.Type;
+/**
+ * A fresh one-time pairing link for this computer, to paste into another computer's Devices
+ * page. It prefers the tailnet address, which another computer of the owner can always reach.
+ */
+export const PeersCreatePairingLinkResult = Schema.Struct({
+  link: boundedTrimmedNonEmptyString(2048),
+  expiresAt: IsoDateTime,
+});
+export type PeersCreatePairingLinkResult = typeof PeersCreatePairingLinkResult.Type;
 /** Resume `peers.subscribe` from the cursor of the last event the client applied. */
 export const PeersSubscribeInput = Schema.Struct({
   cursor: Schema.optional(boundedTrimmedNonEmptyString(128)),
@@ -861,6 +870,7 @@ export const WS_METHODS = {
   peersSetAgentsAllowed: "peers.setAgentsAllowed",
   peersSetHubBridge: "peers.setHubBridge",
   peersRenew: "peers.renew",
+  peersCreatePairingLink: "peers.createPairingLink",
   subscribePeers: "peers.subscribe",
 
   // Automation methods

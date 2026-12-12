@@ -33,6 +33,7 @@ const backend = vi.hoisted(() => ({
   // How the companion answers "pair again": it asks that computer, or it needs a new code.
   renewResult: "requested" as "requested" | "needs-code" | "fail",
   renewed: [] as string[],
+  pairingLinks: 0,
 }));
 
 vi.mock("~/nativeApi", () => ({
@@ -126,6 +127,13 @@ vi.mock("~/nativeApi", () => ({
         if (backend.renewResult === "fail") throw new Error("Unknown computer");
         return { result: backend.renewResult };
       },
+      createPairingLink: async () => {
+        backend.pairingLinks += 1;
+        return {
+          link: `https://studio.example.ts.net:8443/mobile#pair=${String(backend.pairingLinks).repeat(43)}`,
+          expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+        };
+      },
     },
   }),
 }));
@@ -189,6 +197,7 @@ describe("DevicesPage", () => {
     backend.hubBridge = [];
     backend.renewResult = "requested";
     backend.renewed = [];
+    backend.pairingLinks = 0;
     resetEnvironmentRegistry();
   });
   afterEach(async () => {
@@ -200,7 +209,7 @@ describe("DevicesPage", () => {
 
   it("lists this computer and the paired peers with their state", async () => {
     await mount();
-    await expect.element(page.getByText("This computer")).toBeVisible();
+    await expect.element(page.getByText("This computer", { exact: true })).toBeVisible();
     await expect.element(page.getByText("Studio desktop")).toBeVisible();
     await expect.element(page.getByText(/Offline · Hub · Windows · Seen/)).toBeVisible();
     await expect.element(page.getByRole("heading", { name: "Bots", exact: true })).toBeVisible();
@@ -209,6 +218,21 @@ describe("DevicesPage", () => {
         "peer-1",
       ]),
     );
+  });
+
+  it("creates this computer's pairing link to paste on the other computer", async () => {
+    await mount();
+    await page.getByRole("button", { name: "Create link", exact: true }).click();
+    const link = page.getByRole("textbox", { name: "This computer's pairing link" });
+    await expect
+      .element(link)
+      .toHaveValue(`https://studio.example.ts.net:8443/mobile#pair=${"1".repeat(43)}`);
+    await expect.element(page.getByText(/^Valid until /)).toBeVisible();
+    await page.getByRole("button", { name: "New link", exact: true }).click();
+    await expect
+      .element(link)
+      .toHaveValue(`https://studio.example.ts.net:8443/mobile#pair=${"2".repeat(43)}`);
+    expect(backend.pairingLinks).toBe(2);
   });
 
   it("asks to pair again only when the companion says the bridge is not ready", async () => {

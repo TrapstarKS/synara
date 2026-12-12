@@ -33,10 +33,17 @@ let server: http.Server | undefined;
 let requests: Array<{ method: string; url: string; body: unknown }>;
 let peers: Array<Record<string, unknown>>;
 let devices: Array<Record<string, unknown>>;
+let pairResponse: Record<string, unknown>;
+const PAIR_CODE = "A".repeat(43);
 
 beforeEach(async () => {
   directory = await fs.mkdtemp(path.join(os.tmpdir(), "peers-rpc-"));
   requests = [];
+  pairResponse = {
+    url: `https://hub.example/mobile#pair=${PAIR_CODE}`,
+    peerUrl: `https://studio.example.ts.net:8443/mobile#pair=${PAIR_CODE}`,
+    expiresInMinutes: 15,
+  };
   peers = [
     {
       id: "peer-1",
@@ -157,6 +164,7 @@ async function startFakeAdmin() {
           return reply(409, { error: "Pair this computer again with an owner code." });
         return reply(404, { error: "Unknown computer" });
       }
+      if (req.method === "POST" && req.url === "/pair") return reply(200, pairResponse);
       if (req.method === "POST" && req.url === "/peers/hub-bridge")
         return body.enabled
           ? reply(409, { error: "This computer has no configured hub" })
@@ -381,6 +389,31 @@ describe("peers RPCs over the companion admin socket", () => {
     ]);
   });
 
+  it("creates this computer's pairing link, preferring the tailnet address", async () => {
+    await startFakeAdmin();
+    const create = handlers()[WS_METHODS.peersCreatePairingLink];
+    const before = Date.now();
+    const created = await run(create());
+    expect(created.link).toBe(`https://studio.example.ts.net:8443/mobile#pair=${PAIR_CODE}`);
+    const expiresAt = Date.parse(created.expiresAt);
+    expect(expiresAt).toBeGreaterThanOrEqual(before + 15 * 60_000);
+    expect(expiresAt).toBeLessThanOrEqual(Date.now() + 15 * 60_000);
+
+    // A companion without `peerUrl` still yields its public link.
+    pairResponse = { url: `https://hub.example/mobile#pair=${PAIR_CODE}` };
+    expect((await run(create())).link).toBe(`https://hub.example/mobile#pair=${PAIR_CODE}`);
+
+    pairResponse = { url: "http://hub.example/mobile#pair=short" };
+    const invalid = await run(create().pipe(Effect.flip));
+    expect(invalid.message).toBe("The mobile companion returned an invalid pairing link.");
+    expect(requests.map(({ url }) => url)).toEqual(["/pair", "/pair", "/pair"]);
+  });
+
+  it("fails creating a pairing link with a coded error when the companion is absent", async () => {
+    const error = await run(handlers()[WS_METHODS.peersCreatePairingLink]().pipe(Effect.flip));
+    expect(error.code).toBe("companion-unavailable");
+  });
+
   it("fails renewing with a coded error when the companion is absent", async () => {
     const error = await run(
       handlers()[WS_METHODS.peersRenew]({ peerId: "peer-1" }).pipe(Effect.flip),
@@ -461,6 +494,7 @@ describe("peers RPCs over the companion admin socket", () => {
       all[WS_METHODS.peersSetAgentsAllowed]({ peerId: "peer-1", allowed: true }),
       all[WS_METHODS.peersSetHubBridge]({ peerId: "peer-1", enabled: true }),
       all[WS_METHODS.peersRenew]({ peerId: "peer-1" }),
+      all[WS_METHODS.peersCreatePairingLink](),
     ]) {
       const error = await run(
         Effect.flip(effect as Effect.Effect<unknown, { message: string }>),

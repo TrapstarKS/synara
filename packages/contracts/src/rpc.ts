@@ -656,6 +656,7 @@ import {
   PeersSetHubBridgeInput,
   PeersRenewInput,
   PeersRenewResult,
+  PeersCreatePairingLinkResult,
   PeersStreamEvent,
   PeersSubscribeInput,
   PeerSummary,
@@ -2984,6 +2985,12 @@ export const WsPeersSetAgentsAllowedRpc = Rpc.make(WS_METHODS.peersSetAgentsAllo
   error: WsRpcError,
 });
 
+export const WsPeersCreatePairingLinkRpc = Rpc.make(WS_METHODS.peersCreatePairingLink, {
+  payload: Schema.Struct({}),
+  success: PeersCreatePairingLinkResult,
+  error: WsRpcError,
+});
+
 export const WsPeersRpcGroup = RpcGroup.make(
   WsPeersListRpc,
   WsPeersAddRpc,
@@ -2997,6 +3004,7 @@ export const WsPeersRpcGroup = RpcGroup.make(
   WsPeersSetAgentsAllowedRpc,
   WsPeersSetHubBridgeRpc,
   WsPeersRenewRpc,
+  WsPeersCreatePairingLinkRpc,
   WsSubscribePeersRpc,
 );
 

@@ -1920,8 +1920,14 @@ const admin = http.createServer(async (req, res) => {
       hash(req.headers.authorization ?? "") !== hash(`Bearer ${state.adminToken}`)
     )
       return json(res, 403, { error: "Local administration credential required" });
-    if (req.method === "POST" && req.url === "/pair")
-      return json(res, 200, { url: newPairing(), expiresInMinutes: 15 });
+    if (req.method === "POST" && req.url === "/pair") {
+      const url = newPairing();
+      // The owner's other computers reach this one over the tailnet even when the hub's
+      // public name does not resolve, so the Devices page pairs computers with `peerUrl`.
+      if (vpsConnection && !tailnetOrigin) await refreshTailnetOrigin();
+      const peerUrl = tailnetOrigin ? `${tailnetOrigin.origin}/mobile${new URL(url).hash}` : url;
+      return json(res, 200, { url, peerUrl, expiresInMinutes: 15 });
+    }
     if (req.method === "POST" && req.url === "/desktop-pair") {
       if (!vpsConnection) return json(res, 400, { error: "This computer has no configured hub" });
       const hubOrigin = new URL(vpsConnection.tunnelUrl).origin;

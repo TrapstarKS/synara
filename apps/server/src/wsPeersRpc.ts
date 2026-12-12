@@ -28,6 +28,7 @@ import {
   type PeersRenameInput,
   type PeersRenewInput,
   type PeersRenewResult,
+  type PeersCreatePairingLinkResult,
   type PeersSetMaintenanceGrantInput,
   type PeersSetAgentsAllowedInput,
   type PeersSetHubBridgeInput,
@@ -515,5 +516,37 @@ export function makePeersRpcHandlers({
         expectOk(response);
         throw new Error("The mobile companion refused the command.");
       }, "Failed to ask the computer to pair again"),
+    // This computer's own pairing link, so the owner never needs the companion CLI to pair.
+    [WS_METHODS.peersCreatePairingLink]: () =>
+      ownerPeersRpc(async (): Promise<PeersCreatePairingLinkResult> => {
+        const data = expectOk(await admin.request("POST", "/pair", {}));
+        // `peerUrl` (tailnet address) is absent on companions that predate it.
+        const link = toPairingLink(data.peerUrl) ?? toPairingLink(data.url);
+        if (!link) throw new Error("The mobile companion returned an invalid pairing link.");
+        const minutes =
+          typeof data.expiresInMinutes === "number" &&
+          data.expiresInMinutes > 0 &&
+          data.expiresInMinutes <= 60
+            ? data.expiresInMinutes
+            : 15;
+        return { link, expiresAt: new Date(Date.now() + minutes * 60_000).toISOString() };
+      }, "Failed to create a pairing link"),
   };
+}
+
+/** Accepts only `https://host/mobile#pair=<43-char code>`, the companion's own link shape. */
+function toPairingLink(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > 2048) return null;
+  const url = URL.parse(value);
+  if (
+    !url ||
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.pathname !== "/mobile" ||
+    !/^#pair=[A-Za-z0-9_-]{43}$/.test(url.hash)
+  )
+    return null;
+  return url.href;
 }

@@ -3,7 +3,8 @@
 //          Devices: pending pairing requests (DEV-69), this computer and each peer with its state,
 //          "agents may work here" (#121, DEV-75), hub fallback (DEV-35), rename (DEV-67) and
 //          remove, the computers allowed to update this one (UPD-31, D-110), the Bots section,
-//          and adding a peer by pairing code or link. "Pair again" for a computer whose chats
+//          adding a peer by pairing code or link, and creating this computer's own pairing link
+//          (`peers.createPairingLink`) to paste on the other computer. "Pair again" for a computer whose chats
 //          cannot be relayed first asks the companion to renew the pairing (`peers.renew`); only
 //          when that is not possible does it lead to the pairing-code field.
 // Layer: Route and settings UI component
@@ -14,6 +15,7 @@ import {
   PEER_NAME_MAX_LENGTH,
   type PeerMaintenanceAccess,
   type PeerPairingRequest,
+  type PeersCreatePairingLinkResult,
   type PeersAddInput,
   type PeersRenameInput,
   type PeerSummary,
@@ -168,6 +170,27 @@ export function DevicesComputersManager({
     input.scrollIntoView({ block: "center" });
     input.focus({ preventScroll: true });
   }, []);
+  // This computer's one-time link, held only while the page is open: it is a credential.
+  const [ownPairingLink, setOwnPairingLink] = useState<PeersCreatePairingLinkResult | null>(null);
+  const createPairingLink = useMutation({
+    mutationFn: () => peersApi().createPairingLink(),
+    onSuccess: (result) => setOwnPairingLink(result),
+    onError: (error) => {
+      toastManager.add({
+        type: "error",
+        title: t("settings:devicesOwnLinkFailed"),
+        ...(error instanceof Error ? { description: error.message } : {}),
+      });
+    },
+  });
+  useEffect(() => {
+    if (!ownPairingLink) return;
+    const timer = setTimeout(
+      () => setOwnPairingLink(null),
+      Math.max(0, Date.parse(ownPairingLink.expiresAt) - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [ownPairingLink]);
   const addPeer = useMutation({
     mutationFn: (input: PeersAddInput) => peersApi().add(input),
     onSuccess: (peer) => {
@@ -487,6 +510,48 @@ export function DevicesComputersManager({
       {children?.(controller)}
       <SettingsSection title="settings:devicesAddSection">
         <SettingsListRow
+          title={t("settings:devicesOwnLinkTitle")}
+          description={
+            ownPairingLink
+              ? t("settings:devicesOwnLinkExpires", {
+                  time: formatLinkExpiry(ownPairingLink.expiresAt),
+                })
+              : t("settings:devicesOwnLinkDescription")
+          }
+          actions={
+            <div className="flex w-full items-center gap-2">
+              {ownPairingLink ? (
+                <>
+                  <Input
+                    aria-label={t("settings:devicesOwnLinkTitle")}
+                    value={ownPairingLink.link}
+                    readOnly
+                    spellCheck={false}
+                    onFocus={(event) => event.currentTarget.select()}
+                  />
+                  <CopyTextButton
+                    iconOnly
+                    text={ownPairingLink.link}
+                    label={t("settings:devicesOwnLinkCopy")}
+                  />
+                </>
+              ) : null}
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={createPairingLink.isPending}
+                onClick={() => createPairingLink.mutate()}
+              >
+                {t(
+                  ownPairingLink
+                    ? "settings:devicesOwnLinkRefresh"
+                    : "settings:devicesOwnLinkCreate",
+                )}
+              </Button>
+            </div>
+          }
+        />
+        <SettingsListRow
           title={t("settings:devicesAddPlaceholder")}
           description={t("settings:devicesAddDescription")}
           actions={
@@ -544,6 +609,10 @@ function PairingRequestDescription({ request }: { request: PeerPairingRequest })
       ].join(" · ")}
     </span>
   );
+}
+
+function formatLinkExpiry(iso: string): string {
+  return new Intl.DateTimeFormat(getFormatLocale(), { timeStyle: "short" }).format(new Date(iso));
 }
 
 function formatGrantExpiry(iso: string): string {
