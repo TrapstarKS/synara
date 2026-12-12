@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [1.0.70] — 2026-12-12
+
+- **Pair computers from the Devices page**: Devices now has a **Create link** button that makes this computer's one-time pairing link (valid 15 minutes) with a copy button. Paste it into **Add a computer** on the other computer; the companion command line is no longer needed. The link uses the computer's Tailscale address, so it works even when the hub's public name does not resolve.
+
 ## [1.0.69] — 2026-12-11
 
 - **The server no longer crashes when several Claude threads keep a warm cache**: with more than two idle Claude threads whose cache was still warm, those threads kept handing the server back and forth until it ran out of stack and exited. Every running thread then showed "did not respond within 120000ms" or "claim expired without a durable acceptance result" and needed Unblock. Warm threads now stay alive without displacing each other.
