@@ -10,6 +10,7 @@ import {
 } from "@synara/contracts";
 import { describe, expect, it } from "vitest";
 import { setLanguagePreference } from "~/i18n";
+import { showsMatesNoticeCard } from "./MessagesTimeline.logic";
 import {
   buildTurnDiffSummaryByAssistantMessageId,
   canSubmitUserMessageEdit,
@@ -4077,5 +4078,21 @@ describe("collectAbsoluteFilePathsFromWorkEntries", () => {
         pathCollectionEntry({ detail: "wrote /Users/r/src/a.ts\n// see /Users/r/src/b.ts" }),
       ]),
     ).toEqual([]);
+  });
+});
+
+describe("showsMatesNoticeCard", () => {
+  it("shows a mate proposal or other choice card in an ordinary chat", () => {
+    expect(showsMatesNoticeCard({ kind: "mates.card" }, false)).toBe(true);
+  });
+
+  it("keeps hand-off lines and From labels in the mates' own chats", () => {
+    expect(showsMatesNoticeCard({ kind: "mates.delegation" }, false)).toBe(false);
+    expect(showsMatesNoticeCard({ kind: "mates.control" }, false)).toBe(false);
+  });
+
+  it("shows every Mates card in a mate or coordinator conversation", () => {
+    expect(showsMatesNoticeCard({ kind: "mates.delegation" }, true)).toBe(true);
+    expect(showsMatesNoticeCard({ kind: "mates.card" }, true)).toBe(true);
   });
 });

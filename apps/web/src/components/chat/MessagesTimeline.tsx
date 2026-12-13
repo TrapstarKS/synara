@@ -164,6 +164,7 @@ import {
   resolveWorkEntryJumpTarget,
   resolveLiveTailClaim,
   standaloneWorkGroupListEntries,
+  showsMatesNoticeCard,
   synaraThreadCreationsOf,
   type MessagesTimelineRowsCache,
   type MessagesTimelineRowsInput,
@@ -2089,11 +2090,13 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         synaraThreadCreationsOf(row.groupedEntries).map(renderSynaraThreadCreation)}
 
       {row.kind === "work" &&
-        conversationOnly &&
         (() => {
-          // SynMate cards (delegations, choices, reports) read as part of the mate's chat.
+          // SynMate cards (delegations, choices, reports) read as part of the mate's chat; any
+          // other chat still shows the choice cards it raised, so they can be answered there.
           const matesNotices = row.groupedEntries.flatMap((workEntry) =>
-            workEntry.matesNotice ? [{ entry: workEntry, notice: workEntry.matesNotice }] : [],
+            workEntry.matesNotice && showsMatesNoticeCard(workEntry.matesNotice, conversationOnly)
+              ? [{ entry: workEntry, notice: workEntry.matesNotice }]
+              : [],
           );
           if (matesNotices.length === 0) {
             return null;

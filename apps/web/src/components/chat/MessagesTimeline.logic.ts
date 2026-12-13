@@ -4,6 +4,7 @@
 // Exports: row derivation, structural sharing, copy/timer helpers
 
 import {
+  MATE_CARD_ACTIVITY_KIND,
   type InlineVisualActivityPayload,
   type MessageId,
   type OrchestrationLatestTurn,
@@ -15,6 +16,7 @@ import { readInlineVisualEmbedIds } from "@synara/shared/inlineVisual";
 import { isLocalAbsolutePath } from "@synara/shared/path";
 import { t } from "~/i18n";
 import { type TimelineEntry, type WorkLogEntry, formatElapsed } from "../../session-logic";
+import type { WorkLogMatesNotice } from "../../workLog";
 import {
   isCodexRuntimeWarningType,
   isFileChangeWorkLogEntry,
@@ -1403,6 +1405,19 @@ const WAIT_NOTICE_ACTIVITY_KINDS: ReadonlySet<string> = new Set([
   "synara.thread.wait.blocked",
   "synara.thread.wait.deadline",
 ]);
+
+/**
+ * Whether a Mates work-log notice draws its card in this transcript. A mate's or coordinator's
+ * conversation shows every Mates card. Any other chat shows only the choice cards (a proposed
+ * mate, a merge or push question): a mate proposed from an ordinary chat must still be answerable
+ * there, while hand-off lines and "From <mate>" labels belong to the mates' own chats.
+ */
+export function showsMatesNoticeCard(
+  notice: Pick<WorkLogMatesNotice, "kind">,
+  conversationOnly: boolean,
+): boolean {
+  return conversationOnly || notice.kind === MATE_CARD_ACTIVITY_KIND;
+}
 
 // Notices, handoff boundaries, and connector or hub proposals stay visible in their
 // own rows when a turn's work is grouped or folded.
