@@ -4022,10 +4022,16 @@ const make = Effect.gen(function* () {
           ),
         );
       }
+      const draftName = draft.name.trim().toLowerCase();
+      const existing = (yield* listMates()).find(
+        (mate) => mate.name.trim().toLowerCase() === draftName,
+      );
+      // A proposal the user accepted stays answered only while its mate exists: once that mate
+      // is removed, the same draft is a new question and gets a fresh card to answer.
       const cardId = yield* nextCardId(
         input.threadId,
         `mates:card:propose:${stableGatewayDigest({ mate: mateId, thread: input.threadId, draft }, 20)}`,
-        "dismissed",
+        existing ? "dismissed" : "answered",
       );
       const title = input.caller
         ? `Save "${draft.name}" as a mate?`
@@ -4047,7 +4053,9 @@ const make = Effect.gen(function* () {
           createdAt: isoNow(),
         },
       });
-      return { cardId, draft };
+      return existing
+        ? { cardId, draft, existingMate: { id: existing.id, name: existing.name } }
+        : { cardId, draft };
     });
 
   const registerProject = (workspaceRoot: string) =>

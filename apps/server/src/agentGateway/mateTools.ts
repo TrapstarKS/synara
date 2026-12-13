@@ -322,7 +322,7 @@ export function makeMateTools(dependencies: {
     definition: {
       name: "synara_mate_propose",
       description:
-        "Propose a new mate (a persistent specialist agent with its own chat) for the user to approve. The user sees a card in this chat with its face, name, role, what it does, where it works and its models, and presses Create mate or Not now; nothing exists until Create. Use it when the user asks for a mate or when similar work keeps coming back. Fill instructions with what it does and how; omit model to use Synara's default. Same input repeats the same card.",
+        "Propose a new mate (a persistent specialist agent with its own chat) for the user to approve. The user sees a card in this chat with its face, name, role, what it does, where it works and its models, and presses Create mate or Not now; nothing exists until Create. Use it when the user asks for a mate or when similar work keeps coming back. Fill instructions with what it does and how; omit model to use Synara's default. Same input repeats the same card. existingMate in the result means a mate with that name already exists.",
       inputSchema: {
         type: "object",
         properties: {

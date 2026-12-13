@@ -196,7 +196,15 @@ export interface MateServiceShape {
     readonly threadId: ThreadId;
     readonly draft: MateDraft;
     readonly reason?: string;
-  }) => Effect.Effect<{ readonly cardId: string; readonly draft: MateDraft }, MateServiceError>;
+  }) => Effect.Effect<
+    {
+      readonly cardId: string;
+      readonly draft: MateDraft;
+      /** A mate with the draft's name already exists, so accepting would add a second one. */
+      readonly existingMate?: { readonly id: ProjectId; readonly name: string };
+    },
+    MateServiceError
+  >;
   readonly suggestForCaller: (input: {
     readonly caller: MateCaller;
     readonly projectId: ProjectId;
