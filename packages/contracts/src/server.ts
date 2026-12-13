@@ -250,6 +250,16 @@ export const ServerDesignCanvasAccess = Schema.Struct({
 });
 export type ServerDesignCanvasAccess = typeof ServerDesignCanvasAccess.Type;
 
+/** Opaque per-session cache scope. A switch between two subscribers also clears the preview. */
+export const ServerArtifactAccess = Schema.Struct({
+  ownerScope: Schema.optional(Schema.String),
+  canManage: Schema.optional(Schema.Boolean),
+  signedIn: Schema.optional(Schema.Boolean),
+  access: Schema.Literals(["granted", "locked"]),
+  scope: Schema.String,
+});
+export type ServerArtifactAccess = typeof ServerArtifactAccess.Type;
+
 export const ServerConfig = Schema.Struct({
   cwd: TrimmedNonEmptyString,
   homeDir: Schema.optional(TrimmedNonEmptyString),
@@ -272,6 +282,7 @@ export const ServerConfig = Schema.Struct({
   trapFastMode: Schema.optional(Schema.Boolean).pipe(Schema.withDecodingDefault(() => false)),
   /** Absent from servers older than the Pro gate; clients treat absence as locked. */
   designCanvas: Schema.optional(ServerDesignCanvasAccess),
+  artifacts: Schema.optional(ServerArtifactAccess),
 });
 export type ServerConfig = typeof ServerConfig.Type;
 
@@ -517,6 +528,29 @@ export const ServerLocalServerProcess = Schema.Struct({
 });
 export type ServerLocalServerProcess = typeof ServerLocalServerProcess.Type;
 
+// Read-only paired preview. Only paths on a project-owned development
+// listener are accepted. Omit the resource to list that chat's listeners.
+export const ServerPreviewWebsiteInput = Schema.Struct({
+  threadId: ThreadId,
+  resource: Schema.optional(
+    Schema.Struct({
+      pid: PositiveInt,
+      port: PositiveInt.check(Schema.isLessThanOrEqualTo(65535)),
+      path: Schema.String.check(Schema.isMaxLength(8192)),
+    }),
+  ),
+});
+export type ServerPreviewWebsiteInput = typeof ServerPreviewWebsiteInput.Type;
+export const ServerPreviewWebsiteResult = Schema.Struct({
+  servers: Schema.optional(
+    Schema.Array(Schema.Struct({ pid: PositiveInt, port: PositiveInt, name: Schema.String })),
+  ),
+  response: Schema.optional(
+    Schema.Struct({ status: PositiveInt, contentType: Schema.String, base64: Schema.String }),
+  ),
+});
+export type ServerPreviewWebsiteResult = typeof ServerPreviewWebsiteResult.Type;
+
 export const ServerListLocalServersResult = Schema.Struct({
   generatedAt: IsoDateTime,
   servers: Schema.Array(ServerLocalServerProcess),
@@ -761,6 +795,7 @@ export const ServerConfigUpdatedPayload = Schema.Struct({
   providers: ServerProviderStatuses,
   /** Present when the update is a design canvas access change; clients refetch the config. */
   designCanvas: Schema.optional(ServerDesignCanvasAccess),
+  artifacts: Schema.optional(ServerArtifactAccess),
 });
 export type ServerConfigUpdatedPayload = typeof ServerConfigUpdatedPayload.Type;
 

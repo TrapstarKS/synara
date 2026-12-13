@@ -59,8 +59,8 @@ describe("Synara harness policy", () => {
   });
 
   it("marks the current policy version", () => {
-    assert.equal(SYNARA_HARNESS_POLICY_VERSION, "2026-12-13.1");
-    assert.equal(SYNARA_HARNESS_POLICY_MARKER, "[Synara harness policy 2026-12-13.1]");
+    assert.equal(SYNARA_HARNESS_POLICY_VERSION, "2026-12-13.2");
+    assert.equal(SYNARA_HARNESS_POLICY_MARKER, "[Synara harness policy 2026-12-13.2]");
   });
 
   it("points to batched reads without exceeding the shared prompt budget", () => {
@@ -183,6 +183,11 @@ describe("Synara harness policy", () => {
   it("never advertises gateway mutation to providers without scoped MCP", () => {
     const policy = renderSynaraHarnessPolicy({ gatewayControlAvailable: false });
     assert.include(policy, "Synara MCP control is unavailable");
+    assert.notInclude(policy, "synara_write_artifact");
+    assert.include(
+      renderSynaraHarnessPolicy({ gatewayControlAvailable: true }),
+      "synara_write_artifact",
+    );
     assert.notInclude(policy, "Use synara_create_threads for each exact batch");
   });
 
@@ -251,22 +256,30 @@ describe("Synara harness policy", () => {
       policy,
       "In Orchestra mode, follow the <synara_orchestra> block for delegation.",
     );
-    assert.include(SYNARA_HARNESS_POLICY_MARKER, "2026-12-13.1");
+    assert.include(SYNARA_HARNESS_POLICY_MARKER, "2026-12-13.2");
     assert.include(SYNARA_E2E_REVIEW_GUIDANCE, "in Orchestra mode, use synara_delegate instead");
   });
 
   it("keeps the gateway policy below its prompt budget", () => {
     // Role, waiting, batched-read and secrets guidance add one line each (plus upstream's
-    // one-file-per-link rule); keep the optional visual guidance in its own budget.
-    assert.isAtMost(renderSynaraHarnessPolicy({ gatewayControlAvailable: true }).length, 6_720);
+    // one-file-per-link rule, and upstream 2.2.0's artifact and verification lines); keep the
+    // optional visual guidance in its own budget.
+    assert.isAtMost(renderSynaraHarnessPolicy({ gatewayControlAvailable: true }).length, 7_050);
     assert.isAtMost(
       renderSynaraHarnessPolicy({ gatewayControlAvailable: true, inlineVisuals: true }).length,
-      6_850,
+      7_250,
     );
   });
 
   it("points to synara_show_visual only when the session can call it", () => {
     const visualLine = "call synara_show_visual and place its block in your reply";
+    const sites = renderSynaraHarnessPolicy({ gatewayControlAvailable: true, inlineVisuals: true });
+    assert.include(sites, "website=local");
+    assert.include(sites, "website=share");
+    assert.notInclude(
+      renderSynaraHarnessPolicy({ gatewayControlAvailable: true, inlineVisuals: false }),
+      "synara_show_visual",
+    );
     assert.include(
       renderSynaraHarnessPolicy({ gatewayControlAvailable: true, inlineVisuals: true }),
       visualLine,

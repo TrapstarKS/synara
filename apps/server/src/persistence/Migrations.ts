@@ -212,6 +212,7 @@ import ArchivedAntigravityUsageIdentityMigration from "./Migrations/153_Archived
 import AutomationWatchGateMigration from "./Migrations/154_AutomationWatchGate.ts";
 import MateMemoryCaptureMigration from "./Migrations/155_MateMemoryCapture.ts";
 import ShellSnapshotRevisionMigration from "./Migrations/156_ShellSnapshotRevision.ts";
+import MateParallelTasksMigration from "./Migrations/157_MateParallelTasks.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -445,6 +446,7 @@ export const migrationEntries = [
   [194, "AutomationWatchGate", AutomationWatchGateMigration],
   [195, "MateMemoryCapture", MateMemoryCaptureMigration],
   [196, "ShellSnapshotRevision", ShellSnapshotRevisionMigration],
+  [197, "MateParallelTasks", MateParallelTasksMigration],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>

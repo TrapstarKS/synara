@@ -35,7 +35,9 @@ vi.mock("../proEntitlementRegistry", async (importOriginal) => {
 });
 
 import {
+  altoRefusal,
   checkServerAltoAccess,
+  checkServerAltoDecision,
   isServerMatesEnabled,
   onServerAltoAccessRevoked,
   requiresServerAlto,
@@ -236,6 +238,28 @@ describe("chat recaps keep the upstream Alto rule", () => {
     expect(answered).toBe(false);
     finish();
     expect(await check).toBe(true);
+  });
+
+  it("a slow verification supersedes an earlier denial, regardless of renewal", async () => {
+    const monitor = fakeMonitor(LOCKED);
+    const finish = monitor.read(PRO);
+    vi.useFakeTimers();
+    try {
+      const decision = checkServerAltoDecision();
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(altoRefusal("buy", await decision).code).toBe("billing-pending");
+      finish();
+      expect(await checkServerAltoAccess()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("only requests payment on confirmed absence", () => {
+    expect(altoRefusal("buy", "not-subscribed").code).toBe("subscription-required");
+    expect(altoRefusal("buy", "signed-out").code).toBe("sign-in-required");
+    expect(altoRefusal("buy", "expired").code).toBe("billing-unavailable");
+    expect(altoRefusal("buy", "unverified").code).toBe("billing-unavailable");
   });
 
   it("tells listeners when access is lost, not when it is granted", () => {

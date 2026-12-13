@@ -2,7 +2,7 @@
 // Purpose: Shared one-time announcement sheet — a hero band with a small scene, a
 // centered title and short pitch, then dismiss/confirm.
 // Layer: Root web overlay
-// Exports: AnnouncementSheet (startup slot + dialog), AnnouncementSheetPopup (layout only)
+// Exports: AnnouncementSheet (startup slot + dialog), AnnouncementSheetPopup and FeatureAnnouncementPopup (layout only)
 //
 // The band is the same DialogHeroBand that opens Add a device, so every announcement opens
 // the same way. 420px wide; body copy and buttons follow the UI font size from Settings;
@@ -16,9 +16,11 @@ import { useRef, type ReactNode } from "react";
 
 import { useAnnouncementSheetSlot } from "./announcementSheetSlot";
 import { DialogHeroBand } from "./DialogHeroBand";
+import { XIcon } from "~/lib/icons";
 import { Button } from "./ui/button";
 import {
   Dialog,
+  DialogClose,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -27,6 +29,7 @@ import {
 } from "./ui/dialog";
 
 const ACTION_BUTTON_CLASS_NAME = "flex-1 rounded-[10px] text-ui-lg sm:text-ui-lg";
+const FEATURE_ACTION_BUTTON_CLASS_NAME = "min-w-28 px-5 text-ui-lg sm:text-ui-lg";
 
 interface AnnouncementSheetContent {
   // Decorative scene rendered inside the hero band; the band owns its size and backdrop.
@@ -87,6 +90,74 @@ export function AnnouncementSheetPopup(props: AnnouncementSheetContent) {
             ) : null}
             <Button
               className={ACTION_BUTTON_CLASS_NAME}
+              disabled={props.confirmDisabled}
+              onClick={props.onConfirm}
+            >
+              {props.confirmLabel}
+            </Button>
+          </DialogFooter>
+        </div>
+      </div>
+    </DialogPopup>
+  );
+}
+
+/** A launch sheet: a full-bleed illustrated hero with its own close, then capsule actions. */
+export function FeatureAnnouncementPopup(props: AnnouncementSheetContent) {
+  const sheetRef = useRef<HTMLDivElement>(null);
+  return (
+    <DialogPopup
+      showCloseButton={false}
+      initialFocus={sheetRef}
+      className="max-w-[480px] overflow-hidden rounded-[20px]"
+    >
+      <div
+        ref={sheetRef}
+        tabIndex={-1}
+        className="flex min-h-0 flex-col overflow-y-auto outline-none"
+      >
+        <div className="relative h-[268px] shrink-0 overflow-hidden">
+          <div aria-hidden className="absolute inset-0">
+            {props.hero}
+          </div>
+          {/* Frosted so it reads on any hero art; Escape and the backdrop close too. */}
+          <DialogClose
+            aria-label="Close"
+            className="absolute end-3 top-3 rounded-lg bg-white/25 text-neutral-900 ring-1 ring-white/55 ring-inset backdrop-blur-sm [:hover,[data-pressed]]:bg-white/45 [:hover,[data-pressed]]:text-neutral-900"
+            render={<Button size="icon-xs" variant="ghost" />}
+          >
+            <XIcon />
+          </DialogClose>
+        </div>
+
+        <div className="flex flex-col items-center px-10 pt-7 pb-8 text-center max-sm:px-6">
+          <DialogHeader className="items-center gap-2 p-0">
+            <DialogTitle className="text-[20px] leading-tight tracking-[-0.015em]">
+              {props.title}
+            </DialogTitle>
+            <DialogDescription className="max-w-[380px] text-ui-lg leading-normal">
+              {props.description}
+            </DialogDescription>
+          </DialogHeader>
+
+          {props.details}
+
+          <DialogFooter variant="bare" className="justify-center gap-3 p-0 pt-6 sm:justify-center">
+            {props.dismissLabel !== undefined ? (
+              <Button
+                shape="capsule"
+                size="lg"
+                variant="subtle"
+                className={FEATURE_ACTION_BUTTON_CLASS_NAME}
+                onClick={props.onDismiss}
+              >
+                {props.dismissLabel}
+              </Button>
+            ) : null}
+            <Button
+              shape="capsule"
+              size="lg"
+              className={FEATURE_ACTION_BUTTON_CLASS_NAME}
               disabled={props.confirmDisabled}
               onClick={props.onConfirm}
             >

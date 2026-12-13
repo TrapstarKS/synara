@@ -14,11 +14,14 @@ import type { AppSettings } from "../appSettings";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { showConfirmDialogFallback } from "../confirmDialogFallback";
 import {
+  collectChildThreadsArchivedWith,
+  collectNestedChildThreads,
   getFallbackThreadIdAfterDelete,
   getFallbackThreadIdAfterSnooze,
   derivePinnedThreadIdsForSidebar,
   excludeHiddenProjectAgentCoordinatorThreads,
   isLatestPinnedThreadMutation,
+  orderAgentCreatedChildrenFirst,
 } from "../components/Sidebar.logic";
 import {
   isThreadSettledForActivity,
@@ -72,6 +75,7 @@ import { getThreadFromState } from "../threadDerivation";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import type { Project, SidebarThreadSummary } from "../types";
 import { t, useTranslation } from "~/i18n";
+import { requestShellSnapshotRefresh } from "~/routeRestoreRefreshCoordinator";
 
 /**
  * How long a confirmed settle override may outlive its projection push. Well
@@ -116,6 +120,7 @@ export function useSidebarThreadActions(input: {
     | "archiveDeletesOrphanedWorktree"
     | "confirmThreadArchive"
     | "confirmThreadDelete"
+    | "nestAgentCreatedThreads"
     | "sidebarThreadAttentionFirst"
     | "sidebarThreadSortOrder"
   >;
@@ -707,11 +712,16 @@ export function useSidebarThreadActions(input: {
         reconcileDeletedThread?: boolean;
         worktreeCleanupMode?: "prompt" | "skip";
         includeDescendants?: boolean;
+        deferredWorktreeRemovals?: Map<string, (() => Promise<void>) | null>;
+        onThreadDeleted?: (id: ThreadId) => void;
       } = {},
     ): Promise<void> => {
       await deleteActiveThreadFromClient({
         threadId,
         includeSubagentDescendants: opts.includeDescendants ?? false,
+        ...(opts.deferredWorktreeRemovals
+          ? { deferredWorktreeRemovals: opts.deferredWorktreeRemovals }
+          : {}),
         ...(opts.deletedThreadIds !== undefined ? { deletedThreadIds: opts.deletedThreadIds } : {}),
         ...(opts.reconcileDeletedThread !== undefined
           ? { reconcileDeletedThread: opts.reconcileDeletedThread }
@@ -734,6 +744,7 @@ export function useSidebarThreadActions(input: {
             : null,
         }),
         onDeleted: ({ thread, prepared }) => {
+          opts.onThreadDeleted?.(thread.id);
           unpinThread(thread.id);
           clearComposerDraftForThread(thread.id);
           clearProjectDraftThreadById(thread.projectId, thread.id);
@@ -797,27 +808,85 @@ export function useSidebarThreadActions(input: {
     ],
   );
 
+  /**
+   * Deletes a thread, or with `childThreadIds` also the child threads nested under it.
+   * Children go first, deepest first, so a failure never strands them without their parent.
+   */
   const confirmAndDeleteThread = useCallback(
-    async (threadId: ThreadId) => {
+    async (threadId: ThreadId, options?: { childThreadIds?: readonly ThreadId[] }) => {
       const thread = sidebarThreadSummaryById[threadId];
       if (!thread) return;
+      const childThreadIds = options?.childThreadIds ?? [];
+      // The fork's lifecycle subtree (subagents and agent-created threads, breadth-first)
+      // plus any nested row outside it; deleted deepest first, then the creator.
+      const descendantIds = collectSubagentDescendants(sidebarThreads, threadId).map(
+        (child) => child.id,
+      );
+      const allChildThreadIds = [
+        ...descendantIds,
+        ...childThreadIds.filter((id) => !descendantIds.includes(id)),
+      ];
       if (appSettings.confirmThreadDelete) {
         const api = readNativeApi();
-        const childCount = collectSubagentDescendants(sidebarThreads, threadId).length;
-        const confirmationMessage = [
-          t("workspace:deleteThread", { value0: thread.title }),
+        const childCount = allChildThreadIds.length;
+        const confirmationMessage =
           childCount > 0
-            ? `This permanently clears conversation history for this thread and its ${childCount} child ${pluralize(childCount, "thread")}.`
-            : t("common:thisPermanentlyClearsConversationHistoryForThisThread"),
-        ].join("\n");
+            ? [
+                t("workspace:deleteThreadWithChildren", {
+                  value0: thread.title,
+                  count: childCount,
+                }),
+                t("workspace:thisPermanentlyClearsConversationHistoryForTheseThreads"),
+              ].join("\n")
+            : [
+                t("workspace:deleteThread", { value0: thread.title }),
+                t("common:thisPermanentlyClearsConversationHistoryForThisThread"),
+              ].join("\n");
         const confirmed = api
           ? await api.dialogs.confirm(confirmationMessage)
           : await showConfirmDialogFallback(confirmationMessage);
         if (!confirmed) return;
       }
-      await deleteThread(threadId, { includeDescendants: true });
+      if (allChildThreadIds.length === 0) {
+        await deleteThread(threadId);
+        return;
+      }
+      const deletionOrder = [...allChildThreadIds.toReversed(), threadId];
+      const deletedThreadIds = new Set(deletionOrder);
+      const successfullyDeletedIds: ThreadId[] = [];
+      const deferredWorktreeRemovals = new Map<string, (() => Promise<void>) | null>();
+      // `.finally` instead of try/finally: React Compiler skips hooks that use it.
+      await (async () => {
+        for (const id of deletionOrder) {
+          await deleteThread(id, {
+            deletedThreadIds,
+            reconcileDeletedThread: false,
+            deferredWorktreeRemovals,
+            onThreadDeleted: (deletedId) => successfullyDeletedIds.push(deletedId),
+          });
+        }
+        if (successfullyDeletedIds.length === deletedThreadIds.size) {
+          for (const removeWorktree of deferredWorktreeRemovals.values()) {
+            await removeWorktree?.();
+          }
+        }
+      })().finally(() => {
+        removeFromSelection(successfullyDeletedIds);
+        void reconcileDeletedThreadsFromClient({
+          threadIds: successfullyDeletedIds,
+          removeDeletedThreadFromClientState:
+            useStore.getState().removeDeletedThreadFromClientState,
+        });
+      });
     },
-    [deleteThread, appSettings.confirmThreadDelete, sidebarThreadSummaryById, sidebarThreads, t],
+    [
+      deleteThread,
+      appSettings.confirmThreadDelete,
+      removeFromSelection,
+      sidebarThreadSummaryById,
+      sidebarThreads,
+      t,
+    ],
   );
 
   const releaseArchivedWorktree = useCallback(
@@ -836,6 +905,18 @@ export function useSidebarThreadActions(input: {
     [appSettings.archiveDeletesOrphanedWorktree, removeWorktreeMutation],
   );
 
+  // Child threads a user archive of `threadId` takes along; none unless the sidebar nests them.
+  const collectChildThreadIdsArchivedWith = useCallback(
+    (threadId: ThreadId): ThreadId[] =>
+      appSettings.nestAgentCreatedThreads
+        ? collectChildThreadsArchivedWith(
+            threadId,
+            closeNavigationInputRef.current.sidebarTreeThreads,
+          ).map((child) => child.id)
+        : [],
+    [appSettings.nestAgentCreatedThreads],
+  );
+
   const archiveThread = useCallback(
     async (
       threadId: ThreadId,
@@ -847,16 +928,31 @@ export function useSidebarThreadActions(input: {
       if (!thread) return false;
       const pendingThreadIds = archivePendingThreadIdsRef.current;
       if (pendingThreadIds.has(threadId)) return false;
-      const routeVersionAtDispatch =
-        closeNavigationInputRef.current.routeThreadId === threadId
-          ? closeNavigationInputRef.current.routeVersion
-          : null;
+      const { routeThreadId: openThreadId, routeVersion: routeVersionAtDispatch } =
+        closeNavigationInputRef.current;
+
+      // Idle children nested under the thread leave with it. Until the archive
+      // reaches the sidebar, none of them may become the focus fallback.
+      const includeAgentCreatedChildren = appSettings.nestAgentCreatedThreads;
+      const childThreadIds = collectChildThreadIdsArchivedWith(threadId);
+      // A child can become eligible while the archive command is in flight.
+      const potentialChildThreadIds =
+        includeAgentCreatedChildren && openThreadId && openThreadId !== threadId
+          ? collectNestedChildThreads(
+              threadId,
+              closeNavigationInputRef.current.sidebarTreeThreads,
+            ).map((child) => child.id)
+          : [];
 
       pendingThreadIds.add(threadId);
       const runArchive = async (): Promise<boolean> => {
-        const archiveSequence = await archiveThreadFromClient(api.orchestration, threadId);
+        const archiveSequence = await archiveThreadFromClient(api.orchestration, threadId, {
+          includeAgentCreatedChildren,
+        });
         archiveCleanupSequenceByThreadIdRef.current.set(threadId, archiveSequence);
-        acceptedArchiveSequenceByThreadIdRef.current.set(threadId, archiveSequence);
+        for (const id of [...childThreadIds, threadId]) {
+          acceptedArchiveSequenceByThreadIdRef.current.set(id, archiveSequence);
+        }
         // Undo owns its visible lifetime. Other archive entry points get the
         // same grace period, allowing provider and terminal cleanup to settle.
         if (appSettings.archiveDeletesOrphanedWorktree && !options?.waitForUndo) {
@@ -865,11 +961,36 @@ export function useSidebarThreadActions(input: {
             ARCHIVE_UNDO_TOAST_DURATION_MS,
           );
         }
-        await navigateAfterThreadClosed(
-          threadId,
-          routeVersionAtDispatch,
-          options?.excludedThreadIds,
-        );
+        if (openThreadId === threadId) {
+          await navigateAfterThreadClosed(
+            threadId,
+            routeVersionAtDispatch,
+            options?.excludedThreadIds,
+          );
+        } else if (
+          openThreadId &&
+          potentialChildThreadIds.includes(openThreadId) &&
+          closeNavigationInputRef.current.routeVersion === routeVersionAtDispatch
+        ) {
+          // A child can start work before the server decides the cascade. Leave its
+          // route only once the accepted archive is visible in the shell projection.
+          const isCurrent =
+            (useStore.getState().shellSnapshotSequence ?? 0) >= archiveSequence ||
+            (await requestShellSnapshotRefresh(archiveSequence).catch(() => false));
+          if (isCurrent) {
+            const state = useStore.getState();
+            const archivedChildren = potentialChildThreadIds.filter(
+              (id) => getThreadFromState(state, id)?.archivedAt != null,
+            );
+            if (archivedChildren.includes(openThreadId)) {
+              await navigateAfterThreadClosed(
+                openThreadId,
+                routeVersionAtDispatch,
+                new Set([...(options?.excludedThreadIds ?? []), threadId, ...archivedChildren]),
+              );
+            }
+          }
+        }
         return true;
       };
       return runArchive().finally(() => {
@@ -878,6 +999,8 @@ export function useSidebarThreadActions(input: {
     },
     [
       appSettings.archiveDeletesOrphanedWorktree,
+      appSettings.nestAgentCreatedThreads,
+      collectChildThreadIdsArchivedWith,
       releaseArchivedWorktree,
       navigateAfterThreadClosed,
     ],
@@ -931,7 +1054,12 @@ export function useSidebarThreadActions(input: {
   );
 
   const showArchiveUndoToast = useCallback(
-    (threadId: ThreadId, archiveSequence: number, options?: { returnToThreadOnUndo?: boolean }) => {
+    (
+      threadId: ThreadId,
+      archiveSequence: number,
+      options?: { returnToThreadOnUndo?: boolean; childThreadCount?: number },
+    ) => {
+      const childThreadCount = options?.childThreadCount ?? 0;
       toastManager.add({
         id: `archive-undo:${threadId}:${randomUUID()}`,
         timeout: 0,
@@ -945,6 +1073,13 @@ export function useSidebarThreadActions(input: {
           allowCrossThreadVisibility: true,
           dismissAfterVisibleMs: ARCHIVE_UNDO_TOAST_DURATION_MS,
           archiveUndo: {
+            ...(childThreadCount > 0
+              ? {
+                  message: t("workspace:toast_archivedWithChildThreads", {
+                    count: childThreadCount,
+                  }),
+                }
+              : {}),
             onNoUndo: () => releaseArchivedWorktree(threadId, archiveSequence),
             onUndo: () =>
               restoreArchivedThreadFromToast({
@@ -958,18 +1093,23 @@ export function useSidebarThreadActions(input: {
         },
       });
     },
-    [navigate, releaseArchivedWorktree, restoreArchivedThreadFromToast],
+    [navigate, releaseArchivedWorktree, restoreArchivedThreadFromToast, t],
   );
 
   const archiveThreadWithUndo = useCallback(
     async (threadId: ThreadId) => {
       try {
         const returnToThreadOnUndo = routeThreadId === threadId;
+        // Counted before the archive lands, while the children are still active.
+        const childThreadCount = collectChildThreadIdsArchivedWith(threadId).length;
         const archived = await archiveThread(threadId, { waitForUndo: true });
         if (archived) {
           const archiveSequence = archiveCleanupSequenceByThreadIdRef.current.get(threadId);
           if (archiveSequence !== undefined) {
-            showArchiveUndoToast(threadId, archiveSequence, { returnToThreadOnUndo });
+            showArchiveUndoToast(threadId, archiveSequence, {
+              returnToThreadOnUndo,
+              childThreadCount,
+            });
           }
         }
       } catch (error) {
@@ -981,7 +1121,7 @@ export function useSidebarThreadActions(input: {
         });
       }
     },
-    [archiveThread, routeThreadId, showArchiveUndoToast, t],
+    [archiveThread, collectChildThreadIdsArchivedWith, routeThreadId, showArchiveUndoToast, t],
   );
 
   const confirmAndArchiveThread = useCallback(
@@ -990,8 +1130,14 @@ export function useSidebarThreadActions(input: {
       if (!thread) return;
       if (appSettings.confirmThreadArchive) {
         const api = readNativeApi();
+        const childThreadCount = collectChildThreadIdsArchivedWith(threadId).length;
         const confirmationMessage = [
-          t("workspace:archiveThread", { value0: thread.title }),
+          childThreadCount > 0
+            ? t("workspace:archiveThreadWithChildren", {
+                value0: thread.title,
+                count: childThreadCount,
+              })
+            : t("workspace:archiveThread", { value0: thread.title }),
           t("workspace:confirmation_bulkArchiveDescription"),
         ].join("\n");
         const confirmed = api
@@ -1003,7 +1149,13 @@ export function useSidebarThreadActions(input: {
         throw new Error("This computer is no longer available. Reconnect before archiving.");
       await archiveThreadWithUndo(threadId);
     },
-    [archiveThreadWithUndo, appSettings.confirmThreadArchive, sidebarThreadSummaryById, t],
+    [
+      archiveThreadWithUndo,
+      appSettings.confirmThreadArchive,
+      collectChildThreadIdsArchivedWith,
+      sidebarThreadSummaryById,
+      t,
+    ],
   );
 
   const archiveAllThreadsInProject = useCallback(
@@ -1041,14 +1193,18 @@ export function useSidebarThreadActions(input: {
       let archivedCount = 0;
       let failureCount = 0;
       const excludedThreadIds = new Set(projectThreads.map((thread) => thread.id));
-      for (const thread of projectThreads) {
+      // Children first: a creator's archive would take them along and fail theirs.
+      for (const threadId of orderAgentCreatedChildrenFirst(
+        [...excludedThreadIds],
+        sidebarThreads,
+      )) {
         try {
-          if (await archiveThread(thread.id, { excludedThreadIds })) archivedCount += 1;
+          if (await archiveThread(threadId, { excludedThreadIds })) archivedCount += 1;
           else failureCount += 1;
         } catch (error) {
           failureCount += 1;
           console.error("Failed to archive thread during bulk archive", {
-            threadId: thread.id,
+            threadId,
             projectId,
             error,
           });

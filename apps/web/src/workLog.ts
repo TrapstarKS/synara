@@ -330,6 +330,8 @@ export type WorkLogLiveActivityState =
 
 export interface WorkLogLiveActivity {
   state: WorkLogLiveActivityState;
+  /** Structured ACP operation when the provider only supplies a generic display title. */
+  inspection?: { kind: "read" } | { kind: "search"; pattern: string | null };
   label: string;
   startedAt?: string;
   lastActivityAt: string;
@@ -2790,7 +2792,7 @@ function toDerivedWorkLogEntry(activity: OrchestrationThreadActivity): DerivedWo
   }
   if (activity.kind === INLINE_VISUAL_ACTIVITY_KIND && INLINE_VISUALS_ON) {
     const inlineVisual = Option.getOrUndefined(decodeInlineVisualPayload(activity.payload));
-    if (inlineVisual) {
+    if (inlineVisual && !inlineVisual.converted) {
       entry.inlineVisual = inlineVisual;
     }
   }
@@ -3029,9 +3031,19 @@ function deriveWorkLogLiveActivity(
   const updatedAt = asTrimmedString(payload?.lastActivityAt);
   const lastActivityAt =
     updatedAt !== null && !Number.isNaN(Date.parse(updatedAt)) ? updatedAt : activity.createdAt;
+  const inspection: WorkLogLiveActivity["inspection"] =
+    data?.kind === "read"
+      ? { kind: "read" }
+      : data?.kind === "search"
+        ? {
+            kind: "search",
+            pattern: asTrimmedString(asRecord(data.rawInput)?.pattern)?.slice(0, 120) ?? null,
+          }
+        : undefined;
 
   return {
     state,
+    ...(inspection ? { inspection } : {}),
     label: entry.toolTitle ?? entry.label,
     lastActivityAt,
     ...(activity.kind === "tool.started" ? { startedAt: activity.createdAt } : {}),
@@ -3533,6 +3545,9 @@ function mergeWorkLogLiveActivity(
   return {
     state: next.state,
     label: next.label || previous.label,
+    ...(next.inspection || previous.inspection
+      ? { inspection: next.inspection ?? previous.inspection }
+      : {}),
     lastActivityAt: next.lastActivityAt,
     ...(startedAt ? { startedAt } : {}),
     ...(next.detail || previous.detail ? { detail: next.detail ?? previous.detail } : {}),

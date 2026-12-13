@@ -1003,7 +1003,7 @@ export function userPromptEventsQuery(
 }
 
 // Positive per-step token deltas for every provider and dispatch origin.
-// Defines `turn_model`, the Claude CTEs, and `token_delta_rows(thread_id, created_at,
+// Defines `turn_model`, the Claude CTEs, and `token_delta_rows(thread_id, turn_id, created_at,
 // provider, instanceId, model, dispatch_origin, tokens, cache_tokens, output_tokens,
 // cache_write_tokens)`, where cache_tokens is the part of tokens read from the
 // prompt cache, when known, and output_tokens / cache_write_tokens are the output
@@ -1049,6 +1049,7 @@ export function tokenDeltaCtes(sql: SqlClient.SqlClient, scope?: TokenStatsThrea
     token_activity AS (
       SELECT
         a.thread_id AS thread_id,
+        a.turn_id AS turn_id,
         COALESCE(
           tm.provider,
           CASE
@@ -1127,7 +1128,15 @@ export function tokenDeltaCtes(sql: SqlClient.SqlClient, scope?: TokenStatsThrea
             json_extract(th.model_selection_json, '$.options.effort')
           ) END
         ) AS reasoning,
-        CAST(json_extract(a.payload_json, '$.totalProcessedTokens') AS INTEGER) AS tp,
+        -- Codex omits the running total when it equals the first request.
+        -- Its verified split still establishes the baseline before a model switch.
+        CAST(COALESCE(json_extract(a.payload_json, '$.totalProcessedTokens'),
+          CASE WHEN json_extract(a.payload_json, '$.provider') = 'codex'
+            AND json_extract(a.payload_json, '$.cumulativeUsage.inputTokens')
+              + json_extract(a.payload_json, '$.cumulativeUsage.outputTokens')
+              = json_extract(a.payload_json, '$.usedTokens')
+            THEN json_extract(a.payload_json, '$.usedTokens') END
+        ) AS INTEGER) AS tp,
         CAST(json_extract(a.payload_json, '$.usedTokens') AS INTEGER) AS ut,
         -- The session's cached input, on the same scale as totalProcessedTokens.
         CAST(json_extract(a.payload_json, '$.cumulativeUsage.cachedInputTokens') AS INTEGER) AS ct,
@@ -1173,6 +1182,7 @@ export function tokenDeltaCtes(sql: SqlClient.SqlClient, scope?: TokenStatsThrea
     cumulative_kept AS (
       SELECT
         thread_id,
+        turn_id,
         counter_provider,
         provider,
         instanceId,
@@ -1180,6 +1190,7 @@ export function tokenDeltaCtes(sql: SqlClient.SqlClient, scope?: TokenStatsThrea
         usageSessionId,
         reasoning,
         tp AS tot,
+        ut AS request_tokens,
         ct AS cached_tot,
         ot AS output_tot,
         wt AS write_tot,
@@ -1193,6 +1204,7 @@ export function tokenDeltaCtes(sql: SqlClient.SqlClient, scope?: TokenStatsThrea
     cumulative_delta AS (
       SELECT
         thread_id,
+        turn_id,
         created_at,
         provider,
         instanceId,
@@ -1200,6 +1212,7 @@ export function tokenDeltaCtes(sql: SqlClient.SqlClient, scope?: TokenStatsThrea
         reasoning,
         dispatch_origin,
         d,
+        request_tokens,
         -- A cache counter with no baseline in this series attributes nothing.
         MIN(d, CASE
           WHEN cached_tot IS NULL THEN 0
@@ -1224,6 +1237,7 @@ export function tokenDeltaCtes(sql: SqlClient.SqlClient, scope?: TokenStatsThrea
       FROM (
         SELECT
           thread_id,
+          turn_id,
           created_at,
           provider,
           instanceId,
@@ -1232,6 +1246,7 @@ export function tokenDeltaCtes(sql: SqlClient.SqlClient, scope?: TokenStatsThrea
           reasoning,
           dispatch_origin,
           tot,
+          request_tokens,
           previous_tot,
           cached_tot,
           previous_cached_tot,
@@ -1246,6 +1261,7 @@ export function tokenDeltaCtes(sql: SqlClient.SqlClient, scope?: TokenStatsThrea
         FROM (
           SELECT
             thread_id,
+            turn_id,
             counter_provider,
             created_at,
             provider,
@@ -1255,6 +1271,7 @@ export function tokenDeltaCtes(sql: SqlClient.SqlClient, scope?: TokenStatsThrea
             reasoning,
             dispatch_origin,
             tot,
+            request_tokens,
             cached_tot,
             output_tot,
             write_tot,
@@ -1277,6 +1294,7 @@ export function tokenDeltaCtes(sql: SqlClient.SqlClient, scope?: TokenStatsThrea
     used_only_kept AS (
       SELECT
         ev.thread_id AS thread_id,
+        ev.turn_id AS turn_id,
         ev.counter_provider AS counter_provider,
         ev.provider AS provider,
         ev.instanceId AS instanceId,
@@ -1305,6 +1323,7 @@ export function tokenDeltaCtes(sql: SqlClient.SqlClient, scope?: TokenStatsThrea
     used_only_delta AS (
       SELECT
         thread_id,
+        turn_id,
         created_at,
         provider,
         instanceId,
@@ -1349,6 +1368,7 @@ export function tokenDeltaCtes(sql: SqlClient.SqlClient, scope?: TokenStatsThrea
           FROM (
             SELECT
               thread_id,
+              turn_id,
               counter_provider,
               created_at,
               provider,
@@ -1388,18 +1408,21 @@ export function tokenDeltaCtes(sql: SqlClient.SqlClient, scope?: TokenStatsThrea
       )
     ),
     token_delta_rows AS (
-      SELECT thread_id, created_at, provider, instanceId, model, reasoning, dispatch_origin, d AS tokens,
+      SELECT thread_id, turn_id, created_at, provider, instanceId, model, reasoning, dispatch_origin, d AS tokens,
         cache_d AS cache_tokens, output_d AS output_tokens, write_d AS cache_write_tokens,
-        cache_d AS split_cache_tokens
+        cache_d AS split_cache_tokens,
+        -- Only a delta equal to this request can establish a long-prompt tier.
+        CASE WHEN provider = 'codex' AND request_tokens = d THEN d - output_d END AS prompt_tokens
       FROM cumulative_delta
       UNION ALL
-      SELECT thread_id, created_at, provider, instanceId, model, reasoning, dispatch_origin, d AS tokens,
+      SELECT thread_id, turn_id, created_at, provider, instanceId, model, reasoning, dispatch_origin, d AS tokens,
         0 AS cache_tokens, MIN(d, output_d) AS output_tokens, MIN(d, write_d) AS cache_write_tokens,
-        MIN(d, split_cache_d) AS split_cache_tokens
+        MIN(d, split_cache_d) AS split_cache_tokens, NULL AS prompt_tokens
       FROM used_only_delta
       UNION ALL
       SELECT
         c.thread_id,
+        c.turn_id,
         c.created_at,
         'claudeAgent',
         COALESCE(tm.instanceId, s.provider_instance_id, 'claudeAgent'),
@@ -1409,6 +1432,7 @@ export function tokenDeltaCtes(sql: SqlClient.SqlClient, scope?: TokenStatsThrea
         c.tokens,
         c.cache_tokens,
         -- Claude reports its own cost per turn, so its split is not needed.
+        NULL,
         NULL,
         NULL,
         NULL

@@ -22,6 +22,7 @@ export const RIGHT_DOCK_PANE_KINDS = [
   "sidechat",
   "subagents",
   "canvas",
+  "artifact",
   "backgroundTasks",
   "git",
   "pullRequest",
@@ -47,6 +48,7 @@ export interface RightDockPane {
   pullRequestNumber: number | null;
   pullRequestInitialTab: PullRequestInitialTab | null;
   // canvas panes show one design canvas work, on a page (absent on older saved panes).
+  artifactId?: string | null;
   canvasWorkId?: string | null;
   canvasPageId?: string | null;
 }
@@ -131,6 +133,11 @@ function sanitizePersistedPane(value: unknown): RightDockPane | null {
       candidate.pullRequestInitialTab === "code"
         ? candidate.pullRequestInitialTab
         : null,
+    ...(candidate.kind === "artifact" &&
+    typeof candidate.artifactId === "string" &&
+    /^[a-f0-9]{32}$/.test(candidate.artifactId)
+      ? { artifactId: candidate.artifactId }
+      : {}),
     canvasWorkId: typeof candidate.canvasWorkId === "string" ? candidate.canvasWorkId : null,
     canvasPageId: typeof candidate.canvasPageId === "string" ? candidate.canvasPageId : null,
   };
@@ -191,6 +198,7 @@ export interface OpenPaneInput {
   pullRequestRepository?: string | null;
   pullRequestNumber?: number | null;
   pullRequestInitialTab?: PullRequestInitialTab | null;
+  artifactId?: string | null;
   canvasWorkId?: string | null;
   canvasPageId?: string | null;
 }
@@ -207,6 +215,7 @@ function createPane(input: OpenPaneInput): RightDockPane {
     pullRequestRepository: input.pullRequestRepository ?? null,
     pullRequestNumber: input.pullRequestNumber ?? null,
     pullRequestInitialTab: input.pullRequestInitialTab ?? null,
+    ...(input.kind === "artifact" ? { artifactId: input.artifactId ?? null } : {}),
     canvasWorkId: input.canvasWorkId ?? null,
     canvasPageId: input.canvasPageId ?? null,
   };
@@ -218,6 +227,9 @@ function createPane(input: OpenPaneInput): RightDockPane {
 function singletonPaneReopenPatch(input: OpenPaneInput): Partial<RightDockPane> | null {
   if (input.kind === "sidechat" && input.threadId !== undefined) {
     return { threadId: input.threadId ?? null };
+  }
+  if (input.kind === "artifact" && input.artifactId !== undefined) {
+    return { artifactId: input.artifactId };
   }
   if (input.kind === "canvas" && input.canvasWorkId !== undefined) {
     return { canvasWorkId: input.canvasWorkId ?? null, canvasPageId: input.canvasPageId ?? null };

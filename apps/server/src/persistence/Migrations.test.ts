@@ -897,6 +897,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
         [194, "AutomationWatchGate"],
         [195, "MateMemoryCapture"],
         [196, "ShellSnapshotRevision"],
+        [197, "MateParallelTasks"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1039,6 +1040,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
           { migration_id: 194, name: "AutomationWatchGate" },
           { migration_id: 195, name: "MateMemoryCapture" },
           { migration_id: 196, name: "ShellSnapshotRevision" },
+          { migration_id: 197, name: "MateParallelTasks" },
         ],
       );
       const groupConfigColumns = yield* sql<{ readonly name: string }>`
@@ -1265,6 +1267,7 @@ agentGatewayRetentionLegacyLayer(
           [194, "AutomationWatchGate"],
           [195, "MateMemoryCapture"],
           [196, "ShellSnapshotRevision"],
+          [197, "MateParallelTasks"],
         ]);
 
         const columns = yield* sql<{ readonly name: string }>`
@@ -1450,6 +1453,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [194, "AutomationWatchGate"],
         [195, "MateMemoryCapture"],
         [196, "ShellSnapshotRevision"],
+        [197, "MateParallelTasks"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1576,6 +1580,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [194, "AutomationWatchGate"],
           [195, "MateMemoryCapture"],
           [196, "ShellSnapshotRevision"],
+          [197, "MateParallelTasks"],
         ],
       );
 
@@ -1756,6 +1761,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [194, "AutomationWatchGate"],
         [195, "MateMemoryCapture"],
         [196, "ShellSnapshotRevision"],
+        [197, "MateParallelTasks"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1878,6 +1884,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [194, "AutomationWatchGate"],
           [195, "MateMemoryCapture"],
           [196, "ShellSnapshotRevision"],
+          [197, "MateParallelTasks"],
         ],
       );
       const preservedSpaces = yield* sql<{ readonly spaceId: string }>`
@@ -3000,12 +3007,14 @@ const upstreamMateMigrations = [
 
 // Upstream v2.0.0 appended ImportedScopedAuth (upstream 152); the fork carries it at 192.
 // Upstream v2.1.0 appended 153-156; the fork carries them at 193-196.
+// Upstream v2.2.0 appended MateParallelTasks (upstream 157); the fork carries it at 197.
 const migrationsAfterMates = [
   [192, "ImportedScopedAuth"],
   [193, "ArchivedAntigravityUsageIdentity"],
   [194, "AutomationWatchGate"],
   [195, "MateMemoryCapture"],
   [196, "ShellSnapshotRevision"],
+  [197, "MateParallelTasks"],
 ] as const;
 const upstreamMateMigrationsThroughLatest = [...upstreamMateMigrations, ...migrationsAfterMates];
 

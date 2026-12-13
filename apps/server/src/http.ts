@@ -71,7 +71,11 @@ import {
 } from "./projectAgent/libraryStore";
 import { ProjectAgentRepository } from "./persistence/Services/ProjectAgentRepository";
 import { resolveCachedEditorIcon } from "./editorAppIcons";
-import { LOCAL_IMAGE_ROUTE_PATH, resolveAllowedLocalPreviewFile } from "./localImageFiles.ts";
+import {
+  LOCAL_IMAGE_ROUTE_PATH,
+  readVersionedLocalVideo,
+  resolveAllowedLocalPreviewFile,
+} from "./localImageFiles.ts";
 import { resolveScratchWorkspacesRoot } from "./scratchWorkspaces.ts";
 import { ProjectFaviconResolver } from "./project/Services/ProjectFaviconResolver";
 import { OrchestrationEngineService } from "./orchestration/Services/OrchestrationEngine";
@@ -787,7 +791,7 @@ export const projectFaviconEffectRouteLayer = HttpRouter.add(
     // Reuse local-image/attachment streaming: the desktop route stack does not
     // supply the extra HttpPlatform service used by HttpServerResponse.file.
     return streamedFileResponse({
-      fileSystem,
+      stream: (offset, length) => fileSystem.stream(faviconPath, { offset, bytesToRead: length }),
       path: faviconPath,
       sizeBytes: Number(fileInfo.size),
       headers: {
@@ -968,7 +972,6 @@ function attachmentContentDisposition(fileName: string): string {
 // point aborts the connection mid-stream, which clients surface as a failed
 // load (the same outcome the buffered 404 produced, minus the status code).
 function streamedFileResponse(input: {
-  readonly fileSystem: FileSystem.FileSystem;
   readonly path: string;
   readonly sizeBytes: number;
   readonly headers: Record<string, string>;
@@ -976,6 +979,7 @@ function streamedFileResponse(input: {
   readonly acceptRanges?: boolean | undefined;
   /** Raw Range header; parsed here when the caller did not pre-resolve `byteRange`. */
   readonly range?: string | undefined;
+  readonly stream: (offset: number, length: number) => Stream.Stream<Uint8Array, unknown>;
 }): HttpServerResponse.HttpServerResponse {
   let byteRange = input.byteRange;
   if (!byteRange && input.range !== undefined) {
@@ -993,27 +997,20 @@ function streamedFileResponse(input: {
     if (parsed.kind === "range") byteRange = { start: parsed.start, end: parsed.end };
   }
   const acceptRanges = input.acceptRanges ?? input.range !== undefined;
+  const start = byteRange?.start ?? 0;
   const contentLength = byteRange ? byteRange.end - byteRange.start + 1 : input.sizeBytes;
-  return HttpServerResponse.stream(
-    input.fileSystem.stream(
-      input.path,
-      byteRange ? { offset: byteRange.start, bytesToRead: contentLength } : undefined,
-    ),
-    {
-      status: byteRange ? 206 : 200,
-      contentType: Mime.getType(input.path) ?? "application/octet-stream",
-      contentLength,
-      headers: {
-        ...input.headers,
-        ...(acceptRanges ? { "Accept-Ranges": "bytes" } : {}),
-        ...(byteRange
-          ? {
-              "Content-Range": `bytes ${byteRange.start}-${byteRange.end}/${input.sizeBytes}`,
-            }
-          : {}),
-      },
+  return HttpServerResponse.stream(input.stream(start, contentLength), {
+    status: byteRange ? 206 : 200,
+    contentType: Mime.getType(input.path) ?? "application/octet-stream",
+    contentLength,
+    headers: {
+      ...input.headers,
+      ...(acceptRanges ? { "Accept-Ranges": "bytes" } : {}),
+      ...(byteRange
+        ? { "Content-Range": `bytes ${byteRange.start}-${byteRange.end}/${input.sizeBytes}` }
+        : {}),
     },
-  );
+  });
 }
 
 type LocalPreviewRange =
@@ -1126,8 +1123,22 @@ export const localImageEffectRouteLayer = HttpRouter.add(
     const fileSystem = yield* FileSystem.FileSystem;
 
     const isSvg = nodePath.extname(previewFile.path).toLowerCase() === ".svg";
+    const { videoEtag } = previewFile;
+    // If-Range requires a strong match. A stale validator gets the complete
+    // current representation and no Content-Range, so it cannot be spliced in.
+    const ifRange = request.headers["if-range"];
+    const range =
+      videoEtag === undefined || ifRange === undefined || ifRange === videoEtag
+        ? request.headers.range
+        : undefined;
     const headers = {
-      "Cache-Control": "private, max-age=60",
+      "Cache-Control": videoEtag === undefined ? "private, max-age=60" : "private, no-store",
+      ...(videoEtag === undefined
+        ? {}
+        : {
+            ETag: videoEtag,
+            "Access-Control-Expose-Headers": "ETag, Accept-Ranges, Content-Range",
+          }),
       // The PDF viewer fetches bytes from either the desktop app origin or
       // the configured Vite dev origin. Reflect only those trusted origins:
       // auth-token-less local servers must not expose workspace files to any
@@ -1141,7 +1152,7 @@ export const localImageEffectRouteLayer = HttpRouter.add(
         ? { "Content-Disposition": attachmentContentDisposition(previewFile.fileName) }
         : {}),
     };
-    const requestedRange = parseLocalPreviewRange(request.headers.range, previewFile.sizeBytes);
+    const requestedRange = parseLocalPreviewRange(range, previewFile.sizeBytes);
     if (requestedRange.kind === "unsatisfiable") {
       return HttpServerResponse.stream(Stream.empty, {
         status: 416,
@@ -1156,7 +1167,6 @@ export const localImageEffectRouteLayer = HttpRouter.add(
     }
 
     return streamedFileResponse({
-      fileSystem,
       path: previewFile.path,
       sizeBytes: previewFile.sizeBytes,
       headers,
@@ -1166,6 +1176,13 @@ export const localImageEffectRouteLayer = HttpRouter.add(
             byteRange: { start: requestedRange.start, end: requestedRange.end },
           }
         : {}),
+      stream: (offset, length) =>
+        videoEtag === undefined
+          ? fileSystem.stream(previewFile.path, { offset, bytesToRead: length })
+          : Stream.fromAsyncIterable(
+              readVersionedLocalVideo(previewFile.path, videoEtag, offset, length),
+              (cause) => cause,
+            ),
     });
   }).pipe(Effect.catchTag("AuthError", (error) => Effect.succeed(authErrorResponse(error)))),
 );
@@ -1699,10 +1716,10 @@ export const attachmentsEffectRouteLayer = HttpRouter.add(
     // Mirror local-image serving instead of using HttpServerResponse.file; the Effect
     // route stack used by the desktop server can miss that helper's file services.
     return streamedFileResponse({
-      fileSystem,
       path: filePath,
       sizeBytes: Number(fileInfo.size),
       range: request.headers.range,
+      stream: (offset, length) => fileSystem.stream(filePath, { offset, bytesToRead: length }),
       headers: {
         ...lifecycleHeaders,
         ...(nodePath.extname(filePath).toLowerCase() === ".svg"

@@ -36,7 +36,6 @@ import {
   COMPUTER_SETUP_REQUIRED_ACTIVITY_KIND,
   COMPUTER_CONTROL_DENIED_ACTIVITY_KIND,
   CommandId,
-  INLINE_VISUAL_ACTIVITY_KIND,
   CANVAS_TURN_ACTIVITY_KIND,
   EventId,
   SYNARA_GATEWAY_MAX_THREADS_PER_OPERATION,
@@ -199,6 +198,8 @@ import { makeAgentGatewayUsageTools } from "../usageTools.ts";
 import { makeAgentGatewayKanbanTools } from "../kanbanTools.ts";
 import { makeAgentGatewayTodoTools } from "../todoTools.ts";
 import { makeSeedConversationTools } from "../seedConversationTools.ts";
+import { makeVisualInputs } from "../visualInputs.ts";
+import { makeArtifactTools } from "../artifactTools.ts";
 import { makeAgentGatewayInlineVisualTools } from "../inlineVisualTools.ts";
 import { makeAgentGatewaySecretTools } from "../secretTools.ts";
 import { secretRequestGate } from "../../secrets/SecretRequestGate.ts";
@@ -1149,12 +1150,19 @@ export const makeAgentGateway = Effect.gen(function* () {
         const dispatchMode: TurnDispatchMode = resolveFollowUpDispatchMode({
           requested: modeArg,
           target,
-          hubFollowUp: sourceMessages.length > 0 && hubGateway != null,
           selfSend: !context.remoteCaller && target.id === context.callerThreadId,
         });
+        // The id must not depend on live state: `auto` resolves to steer or queue by whether
+        // the target is mid-turn, and a retry after that turn ended must still find the first
+        // delivery. `auto` keeps the "queue" token it always resolved to for Hub follow-ups.
         const suffix = sourceMessages.length
           ? stableGatewayDigest(
-              { sourceMessages, targetThreadId: target.id, message, dispatchMode },
+              {
+                sourceMessages,
+                targetThreadId: target.id,
+                message,
+                dispatchMode: modeArg === "auto" ? "queue" : modeArg,
+              },
               40,
             )
           : randomUUID();
@@ -1726,17 +1734,16 @@ export const makeAgentGateway = Effect.gen(function* () {
     assertCallerMayDriveThread,
     resolveAutomationTarget,
     surfaceAutomationProposal: ({ callerThreadId, definition }) => {
-      const createdAt = isoNow();
       return orchestrationEngine
         .dispatch({
           type: "thread.activity.append",
-          commandId: CommandId.makeUnsafe(`agent:${randomUUID()}:automation-proposal`),
+          commandId: CommandId.makeUnsafe(`agent:${definition.id}:automation-proposal`),
           threadId: callerThreadId,
           activity: buildAutomationProposalActivity({
             definition,
             proposalState: "pending",
           }),
-          createdAt,
+          createdAt: definition.createdAt,
         })
         .pipe(Effect.asVoid);
     },
@@ -2311,35 +2318,13 @@ export const makeAgentGateway = Effect.gen(function* () {
     requireThreadShell,
   });
 
-  const inlineVisualTools = makeAgentGatewayInlineVisualTools({
-    attachmentsDir: serverConfig.attachmentsDir,
-    appendVisualActivity: ({ threadId, turnId, digest, payload }) => {
-      const createdAt = isoNow();
-      return orchestrationEngine
-        .dispatch({
-          type: "thread.activity.append",
-          commandId: CommandId.makeUnsafe(`agent:${digest}:inline-visual`),
-          threadId: ThreadId.makeUnsafe(threadId),
-          activity: {
-            id: EventId.makeUnsafe(`gateway:${digest}:inline-visual`),
-            tone: "info",
-            kind: INLINE_VISUAL_ACTIVITY_KIND,
-            summary: `Visual: ${payload.title}`,
-            // Spelled out: the activity payload is JSON, which has no optional fields.
-            payload: { ...payload, format: payload.format ?? "html" },
-            turnId: TurnId.makeUnsafe(turnId),
-            createdAt,
-          },
-          createdAt,
-        })
-        .pipe(
-          Effect.asVoid,
-          // An identical retry reuses the command id with a later timestamp. The
-          // first attempt already recorded this visual, so the retry succeeds.
-          Effect.catchTag("OrchestrationCommandIdentityCollisionError", () => Effect.void),
-        );
-    },
-  });
+  const visualInputs = makeVisualInputs(
+    serverConfig.attachmentsDir,
+    orchestrationEngine,
+    snapshotQuery,
+  );
+  const inlineVisualTools = makeAgentGatewayInlineVisualTools(visualInputs);
+  const artifactTools = makeArtifactTools(visualInputs);
 
   const executionTools =
     workspaceEntries && workspaceFiles
@@ -2525,6 +2510,7 @@ export const makeAgentGateway = Effect.gen(function* () {
       // Same switch as the todo.* RPCs: a build without Tasks offers agents no to-do tools.
       ...(isServerBetaFeatureEnabled("tasks") ? todoTools : []),
       // Shared policy enables inline visuals in both Stable and Beta.
+      ...artifactTools,
       ...(isServerBetaFeatureEnabled(INLINE_VISUALS_BETA_FEATURE) ? inlineVisualTools : []),
       // Advertised only to sessions holding `turn:plan` (Claude; see sessionLease.ts).
       ...makeAgentGatewayTurnPlanTools(),

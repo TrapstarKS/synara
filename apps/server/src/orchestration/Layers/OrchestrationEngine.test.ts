@@ -4451,6 +4451,8 @@ describe("OrchestrationEngine", () => {
     },
   );
 
+  // Upstream's "keeps a completed child with background work active" is replaced in the fork: an orchestrator's synara_mcp workers always archive with it (Orchestra stops them).
+
   it("compacts idle thread detail in commandReadModel beyond LRU cap while preserving durable replay and bind-turn", async () => {
     const system = await createOrchestrationSystem();
     const { engine } = system;

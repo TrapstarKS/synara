@@ -149,6 +149,10 @@ const HANDLED_RELEASED_DIVERGENCES: readonly MigrationLineageAllowance[] = [
   { id: 154, name: "AutomationWatchGate" },
   { id: 155, name: "MateMemoryCapture" },
   { id: 156, name: "ShellSnapshotRevision" },
+  // Upstream v2.2.0 appended 157; the fork carries it at 197. It only moves the exact
+  // old defaults (a mate cap of 1, Parallel tasks of 3), so a replay from 185 is a no-op
+  // unless the user picked 3 again afterwards, which then becomes 8 like on upstream.
+  { id: 157, name: "MateParallelTasks" },
 ];
 
 const entriesBlockPattern = /export const migrationEntries\s*=\s*\[([\s\S]*?)\]\s*as const;/u;

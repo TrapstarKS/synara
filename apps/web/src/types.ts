@@ -417,6 +417,8 @@ export interface SidebarThreadSummary {
   /** Sidebar-only activity rollup; never changes the parent session or turn. */
   hasWorkingSubagents?: boolean;
   pendingBackgroundWorkCount: number;
+  hasUsageLimitRecovery?: boolean;
+  hasClaudeCacheReview?: boolean;
   forkSourceThreadId?: ThreadId | null;
   sidechatSourceThreadId?: ThreadId | null;
   sidechatContext?: ThreadSidechatContext | null;

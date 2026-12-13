@@ -28,14 +28,15 @@ import { Schema } from "effect";
 import { resolveThreadEnvironmentPresentation } from "~/lib/threadEnvironment";
 
 import {
+  ActivityFilterIcon,
   AddPlusIcon,
   ClearReadIcon,
   ClockIcon,
   FolderIcon,
   GitBranchIcon,
   GlobeIcon,
+  MarkAllReadIcon,
   NewThreadIcon,
-  SortIcon,
   WorktreeIcon,
 } from "~/lib/icons";
 import { beginThreadDrag, endThreadDrag } from "~/lib/threadDrag";
@@ -918,6 +919,35 @@ function ActivityScopeMenu({
 }
 
 /**
+ * The filter menu's "Mark all as read", one click away beside it. Stays in place when nothing
+ * is unread (aria-disabled keeps it focusable and its tooltip reachable) so the header never shifts.
+ */
+function ActivityMarkAllReadButton({
+  disabled,
+  onMarkAllRead,
+}: {
+  disabled: boolean;
+  onMarkAllRead: () => void;
+}) {
+  const { t } = useTranslation();
+  const label = t("workspace:markAllAsRead");
+
+  return (
+    <SidebarIconButton
+      icon={MarkAllReadIcon}
+      label={label}
+      tooltip={label}
+      tooltipSide="bottom"
+      aria-disabled={disabled || undefined}
+      className="aria-disabled:cursor-default aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground/60"
+      onClick={() => {
+        if (!disabled) onMarkAllRead();
+      }}
+    />
+  );
+}
+
+/**
  * Header filter control: picks how the feed groups its sections (by time or by
  * project) and hosts "Mark all as read" and "Clear read from Priority" below that choice.
  */
@@ -945,7 +975,7 @@ function ActivityFilterMenu({
   return (
     <Menu>
       <SidebarIconButton
-        icon={SortIcon}
+        icon={ActivityFilterIcon}
         label={t("workspace:activityOptions")}
         tooltip={t("workspace:activityOptions")}
         tooltipSide="bottom"
@@ -1557,6 +1587,10 @@ export function SidebarActivityView({
     [onVisibleThreadIdsChange],
   );
 
+  // A peer's rows can be marked read here too (their computer records it); other remote rows cannot.
+  const markAllReadDisabled = !unreadThreads.some(
+    (thread) => !externalRows?.has(thread.id) || externalRows.get(thread.id)?.peer,
+  );
   const markAllRead = () => {
     for (const thread of unreadThreads) {
       // A peer's rows are read on their own computer too; other remote rows are not ours to mark.
@@ -1770,16 +1804,13 @@ export function SidebarActivityView({
             onClick={onAddProject}
           />
         </SidebarSectionToolbar>
+        <ActivityMarkAllReadButton disabled={markAllReadDisabled} onMarkAllRead={markAllRead} />
         <ActivityFilterMenu
           groupMode={groupMode}
           onChangeGroupMode={onChangeGroupMode}
           density={density}
           onChangeDensity={setDensity}
-          markAllReadDisabled={
-            !unreadThreads.some(
-              (thread) => !externalRows?.has(thread.id) || externalRows.get(thread.id)?.peer,
-            )
-          }
+          markAllReadDisabled={markAllReadDisabled}
           onMarkAllRead={markAllRead}
           clearReadPriorityDisabled={clearReadPriorityDisabled}
           onClearReadPriority={clearReadPriority}

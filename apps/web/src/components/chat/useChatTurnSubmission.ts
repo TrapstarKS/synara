@@ -19,7 +19,6 @@ import {
 import { resolveProviderSendAvailabilityWithRefresh } from "~/lib/providerAvailability";
 import { newMessageId, randomUUID } from "~/lib/utils";
 import { readNativeApi } from "~/nativeApi";
-import { resolveFollowUpDispatchMode } from "../../appSettings";
 import { cloneComposerImageAttachment } from "../../composerDraftDomain";
 import {
   stageQueuedComposerImageBlobs,
@@ -54,6 +53,7 @@ import {
   queuedChatTurnDispatchFields,
   queuedPlanFollowUpDispatchFields,
   resolveBlockedComposerSendReason,
+  resolveComposerSendDispatchMode,
   resolveEnvironmentPanelPreferenceAfterFirstSend,
   resolveQueuedTurnDispatchSettings,
   turnNeedsProviderHandoff,
@@ -104,7 +104,7 @@ export function useChatTurnSubmission(input: ChatTurnSubmissionInput) {
   const {
     threadId,
     hasLiveTurn,
-    steerFollowUps: steerFollowUpsOption,
+    mateFollowUpMode: mateFollowUpModeOption,
     canSendWithProviderHandoff,
     lateComposerSendHandlersRef,
     activeThread,
@@ -198,7 +198,7 @@ export function useChatTurnSubmission(input: ChatTurnSubmissionInput) {
   } = input.automationState;
   const { prepareAutomationFormForCreate, createAutomationFromForm } = input.automationCreation;
   // Defaulted here, not in the parameter list: the React Compiler bails out on that pattern.
-  const steerFollowUps = steerFollowUpsOption ?? false;
+  const mateFollowUpMode = mateFollowUpModeOption ?? null;
   const anchorSentMessagesToTopRef = useRef(settings.anchorSentMessagesToTop);
   useLayoutEffect(() => {
     anchorSentMessagesToTopRef.current = settings.anchorSentMessagesToTop;
@@ -212,15 +212,14 @@ export function useChatTurnSubmission(input: ChatTurnSubmissionInput) {
       requestedDispatchMode?: "queue" | "steer",
       queuedTurn?: QueuedComposerChatTurn,
     ): Promise<boolean> => {
-      const dispatchMode =
-        steerFollowUps && hasLiveTurn && !queuedTurn
-          ? "steer"
-          : (requestedDispatchMode ??
-            resolveFollowUpDispatchMode({
-              behavior: settings.followUpBehavior,
-              hasLiveTurn,
-              turnStarting: isAwaitingTurnStart,
-            }));
+      const dispatchMode = resolveComposerSendDispatchMode({
+        mateFollowUpMode,
+        requestedDispatchMode,
+        isQueuedTurn: queuedTurn !== undefined,
+        hasLiveTurn,
+        turnStarting: isAwaitingTurnStart,
+        behavior: settings.followUpBehavior,
+      });
       e?.preventDefault();
       const api = readNativeApi();
       const lateSendHandlers = lateComposerSendHandlersRef.current;
@@ -1009,7 +1008,7 @@ export function useChatTurnSubmission(input: ChatTurnSubmissionInput) {
       threadId,
       hasLiveTurn,
       isAwaitingTurnStart,
-      steerFollowUps,
+      mateFollowUpMode,
       lateComposerSendHandlersRef,
       activeThread,
       isConnecting,

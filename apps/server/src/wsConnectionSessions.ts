@@ -10,6 +10,7 @@
 // request headers are filtered before the RPC transport adds this trusted key.
 import { randomUUID } from "node:crypto";
 import { WS_PEER_ACTOR_AGENT, type WsPeerActor } from "@synara/contracts";
+import { CurrentArtifactDevice } from "./artifactSessions";
 import { CurrentDesktopUpdateAuthority } from "./desktopUpdateRpc";
 
 import { Effect, Layer, Scope, ServiceMap } from "effect";
@@ -44,6 +45,7 @@ export const CurrentWsPeerActor = ServiceMap.Reference<WsPeerActor>("synara/ws/C
 export interface WsConnectionSession {
   readonly role: WsSessionRole;
   readonly attachmentPrincipal: ManagedAttachmentPrincipal;
+  readonly artifactDevice?: (() => boolean) | undefined;
   readonly desktopUpdateAuthority?: string | undefined;
   /** Companion bridge session id behind a `peer` connection (UPD-04); set only with that role. */
   readonly peerId?: string | undefined;
@@ -171,6 +173,7 @@ export function provideWsConnectionSession<A, E, R>(
 ): Effect.Effect<A, E, R> {
   return session
     ? effect.pipe(
+        Effect.provideService(CurrentArtifactDevice, session.artifactDevice),
         Effect.provideService(CurrentWsSessionRole, session.role),
         Effect.provideService(CurrentManagedAttachmentPrincipal, session.attachmentPrincipal),
         Effect.provideService(CurrentDesktopUpdateAuthority, session.desktopUpdateAuthority),

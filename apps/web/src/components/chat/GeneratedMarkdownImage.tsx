@@ -9,7 +9,7 @@
 //        (`chat-generated-image__*`) rather than shadcn Button.
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type MouseEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { DownloadIcon, Loader2Icon, Maximize2 } from "~/lib/icons";
 import {
@@ -48,6 +48,10 @@ export interface GeneratedMarkdownImageProps {
   attachmentId?: string | undefined;
   isLinked?: boolean;
   onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
+  /** Shown instead of the error card when the image cannot load (for example, the original link). */
+  fallback?: ReactNode;
+  /** The expand button's name; defaults to the generic "Expand image". */
+  expandAriaLabel?: string | undefined;
 }
 
 function stopPropagation(event: MouseEvent<HTMLElement>) {
@@ -252,6 +256,7 @@ function GeneratedMarkdownImageContent(
   }
 
   if (status === "error" && !resolvingGrant) {
+    if (props.fallback !== undefined) return props.fallback;
     return (
       <LocalImageErrorCard
         downloadUrl={downloadUrl}
@@ -283,7 +288,7 @@ function GeneratedMarkdownImageContent(
         type="button"
         className="chat-generated-image__frame"
         onClick={expandImage}
-        aria-label={t("chat:generatedImage_expandImage")}
+        aria-label={props.expandAriaLabel ?? t("chat:generatedImage_expandImage")}
       >
         {status === "loading" || resolvingGrant ? (
           <span className="chat-generated-image__skeleton" aria-hidden="true">

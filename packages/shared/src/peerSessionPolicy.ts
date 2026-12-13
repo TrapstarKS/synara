@@ -136,6 +136,8 @@ export const PEER_WS_METHOD_ACCESS = {
   serverGetStorageUsage: "deny",
   serverCleanupStorage: "deny",
   serverListLocalServers: "deny",
+  // Proxies this computer's dev servers; not for paired computers.
+  serverPreviewWebsite: "deny",
   serverStopLocalServer: "deny",
   serverGetProviderUsageSnapshot: "deny",
   serverListProviderUsage: "deny",
@@ -428,6 +430,8 @@ export const PEER_ORCHESTRATION_METHOD_ACCESS = {
   getTurnDiff: "allow",
   getFullThreadDiff: "allow",
   getInlineVisual: "deny",
+  // Artifacts are tied to this computer's Alto account.
+  artifact: "deny",
   replayEvents: "deny",
   listProviderDeliveryBlockers: "allow",
   reconcileProviderDelivery: "deny",

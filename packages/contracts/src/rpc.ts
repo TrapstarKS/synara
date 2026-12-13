@@ -580,6 +580,8 @@ import {
   ServerLifecycleStreamEvent,
   ServerGetSettingsResult,
   ServerKeepAwakeUpdatedPayload,
+  ServerPreviewWebsiteInput,
+  ServerPreviewWebsiteResult,
   ServerListLocalServersResult,
   ServerListWorktreesResult,
   ServerProviderUpdateError,
@@ -800,6 +802,12 @@ export const WsOrchestrationRepairStateRpc = Rpc.make(ORCHESTRATION_WS_METHODS.r
 export const WsOrchestrationGetTurnDiffRpc = Rpc.make(ORCHESTRATION_WS_METHODS.getTurnDiff, {
   payload: OrchestrationRpcSchemas.getTurnDiff.input,
   success: OrchestrationRpcSchemas.getTurnDiff.output,
+  error: WsRpcError,
+});
+
+export const WsOrchestrationArtifactRpc = Rpc.make(ORCHESTRATION_WS_METHODS.artifact, {
+  payload: OrchestrationRpcSchemas.artifact.input,
+  success: OrchestrationRpcSchemas.artifact.output,
   error: WsRpcError,
 });
 
@@ -2022,6 +2030,12 @@ export const WsServerGetStorageUsageRpc = Rpc.make(WS_METHODS.serverGetStorageUs
 export const WsServerCleanupStorageRpc = Rpc.make(WS_METHODS.serverCleanupStorage, {
   payload: ServerStorageCleanupInput,
   success: ServerStorageCleanupResult,
+  error: WsRpcError,
+});
+
+export const WsServerPreviewWebsiteRpc = Rpc.make(WS_METHODS.serverPreviewWebsite, {
+  payload: ServerPreviewWebsiteInput,
+  success: ServerPreviewWebsiteResult,
   error: WsRpcError,
 });
 
@@ -3307,6 +3321,7 @@ const WsOrchestrationFeatureRpcGroup = RpcGroup.make(
   WsOrchestrationRepairStateRpc,
   WsOrchestrationGetTurnDiffRpc,
   WsOrchestrationGetFullThreadDiffRpc,
+  WsOrchestrationArtifactRpc,
   WsOrchestrationGetInlineVisualRpc,
   WsOrchestrationReplayEventsRpc,
   WsOrchestrationListProviderDeliveryBlockersRpc,
@@ -3439,6 +3454,7 @@ const WsServerProviderFeatureRpcGroup = RpcGroup.make(
   WsServerListWorktreesRpc,
   WsServerGetStorageUsageRpc,
   WsServerCleanupStorageRpc,
+  WsServerPreviewWebsiteRpc,
   WsServerListLocalServersRpc,
   WsServerStopLocalServerRpc,
   WsServerGetProviderUsageSnapshotRpc,

@@ -206,6 +206,9 @@ export function makeServerRuntimeServicesLayer(
   );
   const automationServiceLayer = AutomationServiceLive.pipe(
     Layer.provideMerge(AutomationRepositoryLive),
+    // Mate automations read their mate's profile and Hub config (upstream 2.2.0).
+    Layer.provideMerge(MateRepositoryLive),
+    Layer.provideMerge(ProjectAgentRepositoryLive),
     Layer.provideMerge(ProjectionTurnRepositoryLive),
     Layer.provideMerge(GitCoreLive),
     Layer.provideMerge(TextGenerationLayerLive),
