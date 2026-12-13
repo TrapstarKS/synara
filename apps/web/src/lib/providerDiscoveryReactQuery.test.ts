@@ -3,10 +3,13 @@
 //          stale-catalog preservation, and initial-vs-background pending (#103).
 // Layer: Web data fetching tests
 
-import type {
-  NativeApi,
-  ProviderListAgentsResult,
-  ProviderListModelsResult,
+import {
+  EnvironmentId,
+  type NativeApi,
+  ProviderInstanceId,
+  type ProviderListAgentsResult,
+  type ProviderListModelsResult,
+  WS_METHODS,
 } from "@synara/contracts";
 import { hashKey, QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -16,6 +19,7 @@ import {
   prioritizeProviderModelDiscovery,
   providerAgentsQueryOptions,
   providerCommandsQueryOptions,
+  providerComposerCapabilitiesQueryOptions,
   providerDiscoveryQueryKeys,
   providerModelsQueryOptions,
 } from "./providerDiscoveryReactQuery";
@@ -535,6 +539,64 @@ describe("providerCommandsQueryOptions", () => {
 
   it("shares other providers' commands across threads of a workspace", () => {
     expect(keyFor("codex", "thread-a")).toBe(keyFor("codex", "thread-b"));
+  });
+
+  it("asks the paired computer for a peer chat's commands, never this computer", async () => {
+    const ensure = vi.spyOn(nativeApi, "ensureNativeApi");
+    const commands = { commands: [{ name: "compact" }], source: "sdk", cached: false };
+    const request = vi.fn().mockResolvedValue(commands);
+    const peer = { environmentId: EnvironmentId.makeUnsafe("env-windows"), request };
+    const options = providerCommandsQueryOptions({
+      provider: "claudeAgent",
+      instanceId: ProviderInstanceId.makeUnsafe("claudeAgent"),
+      cwd: "C:\\work\\repo",
+      threadId: "hub-thread",
+      binaryPath: "/usr/local/bin/claude",
+      peer,
+    });
+
+    await expect(new QueryClient().fetchQuery(options)).resolves.toEqual(commands);
+    expect(ensure).not.toHaveBeenCalled();
+    // Only the account, workspace and thread cross: the peer runs its own binary.
+    expect(request).toHaveBeenCalledWith(WS_METHODS.providerListCommands, {
+      provider: "claudeAgent",
+      instanceId: "claudeAgent",
+      cwd: "C:\\work\\repo",
+      threadId: "hub-thread",
+    });
+    expect(hashKey(options.queryKey)).not.toBe(
+      hashKey(
+        providerCommandsQueryOptions({
+          provider: "claudeAgent",
+          instanceId: ProviderInstanceId.makeUnsafe("claudeAgent"),
+          cwd: "C:\\work\\repo",
+          threadId: "hub-thread",
+          binaryPath: "/usr/local/bin/claude",
+        }).queryKey,
+      ),
+    );
+  });
+});
+
+describe("providerComposerCapabilitiesQueryOptions", () => {
+  it("reads a peer chat's capabilities from the paired computer under its own key", async () => {
+    const ensure = vi.spyOn(nativeApi, "ensureNativeApi");
+    const capabilities = { provider: "claudeAgent", supportsNativeSlashCommandDiscovery: true };
+    const request = vi.fn().mockResolvedValue(capabilities);
+    const peer = { environmentId: EnvironmentId.makeUnsafe("env-windows"), request };
+    const options = providerComposerCapabilitiesQueryOptions("claudeAgent", null, peer);
+
+    await expect(new QueryClient().fetchQuery(options)).resolves.toEqual(capabilities);
+    expect(ensure).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledWith(WS_METHODS.providerGetComposerCapabilities, {
+      provider: "claudeAgent",
+    });
+    expect(options.queryKey).toEqual(
+      providerDiscoveryQueryKeys.composerCapabilities("claudeAgent", null, peer.environmentId),
+    );
+    expect(hashKey(options.queryKey)).not.toBe(
+      hashKey(providerComposerCapabilitiesQueryOptions("claudeAgent", null).queryKey),
+    );
   });
 });
 

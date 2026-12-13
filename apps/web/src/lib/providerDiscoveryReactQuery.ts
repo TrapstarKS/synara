@@ -1,13 +1,15 @@
-import type {
-  ProviderComposerCapabilities,
-  ProviderInstanceId,
-  ProviderKind,
-  ProviderListAgentsResult,
-  ProviderListCommandsResult,
-  ProviderListModelsResult,
-  ProviderListPluginsResult,
-  ProviderListSkillsResult,
-  ProviderSkillsCatalogResult,
+import {
+  WS_METHODS,
+  type EnvironmentId,
+  type ProviderComposerCapabilities,
+  type ProviderInstanceId,
+  type ProviderKind,
+  type ProviderListAgentsResult,
+  type ProviderListCommandsResult,
+  type ProviderListModelsResult,
+  type ProviderListPluginsResult,
+  type ProviderListSkillsResult,
+  type ProviderSkillsCatalogResult,
 } from "@synara/contracts";
 import { queryOptions } from "@tanstack/react-query";
 import { ensureNativeApi } from "~/nativeApi";
@@ -15,6 +17,16 @@ import {
   expensiveReadErrorRefetchInterval,
   isRpcCapacityExceededError,
 } from "./expensiveReadRetry";
+
+/**
+ * A chat on a paired computer asks that computer, never this one: its threads, sessions and
+ * workspace paths only exist there. Only the account and workspace are sent; the peer runs
+ * discovery with its own binaries and settings.
+ */
+export interface ProviderDiscoveryPeer {
+  readonly environmentId: EnvironmentId;
+  readonly request: <T = unknown>(method: string, params?: unknown) => Promise<T>;
+}
 
 const EMPTY_SKILLS_RESULT: ProviderListSkillsResult = {
   skills: [],
@@ -267,8 +279,20 @@ function requireDiscoveredModels(
 export const providerDiscoveryQueryKeys = {
   all: ["provider-discovery"] as const,
   modelsAll: ["provider-discovery", "models"] as const,
-  composerCapabilities: (provider: ProviderKind, instanceId: ProviderInstanceId | null) =>
-    ["provider-discovery", "composer-capabilities", provider, instanceId] as const,
+  composerCapabilities: (
+    provider: ProviderKind,
+    instanceId: ProviderInstanceId | null,
+    environmentId: EnvironmentId | null = null,
+  ) =>
+    environmentId === null
+      ? (["provider-discovery", "composer-capabilities", provider, instanceId] as const)
+      : ([
+          "provider-discovery",
+          "composer-capabilities",
+          provider,
+          instanceId,
+          environmentId,
+        ] as const),
   commands: (
     provider: ProviderKind,
     cwd: string | null,
@@ -358,18 +382,26 @@ export function providerModelDiscoveryRetry(provider: ProviderKind): number {
 export function providerComposerCapabilitiesQueryOptions(
   provider: ProviderKind,
   instanceId?: ProviderInstanceId | null,
+  peer?: ProviderDiscoveryPeer | null,
 ) {
   // The default instance shares the provider-level key so new-thread prefetches
   // (which warm by provider) serve the composer's first read.
   const keyInstanceId = instanceId && instanceId !== provider ? instanceId : null;
   return queryOptions({
-    queryKey: providerDiscoveryQueryKeys.composerCapabilities(provider, keyInstanceId),
+    queryKey: providerDiscoveryQueryKeys.composerCapabilities(
+      provider,
+      keyInstanceId,
+      peer?.environmentId ?? null,
+    ),
     queryFn: async () => {
-      const api = ensureNativeApi();
-      return api.provider.getComposerCapabilities({
-        provider,
-        ...(instanceId ? { instanceId } : {}),
-      });
+      const input = { provider, ...(instanceId ? { instanceId } : {}) };
+      if (peer) {
+        return peer.request<ProviderComposerCapabilities>(
+          WS_METHODS.providerGetComposerCapabilities,
+          input,
+        );
+      }
+      return ensureNativeApi().provider.getComposerCapabilities(input);
     },
     staleTime: Infinity,
   });
@@ -437,8 +469,10 @@ export function providerCommandsQueryOptions(input: {
   experimentalWebSockets?: boolean | undefined;
   agentDir?: string | null;
   enabled?: boolean;
+  peer?: ProviderDiscoveryPeer | null;
 }) {
   const connectionKey = JSON.stringify({
+    ...(input.peer ? { environmentId: input.peer.environmentId } : {}),
     binaryPath: input.binaryPath ?? null,
     serverUrl: input.serverUrl ?? null,
     experimentalWebSockets: input.experimentalWebSockets ?? null,
@@ -455,10 +489,18 @@ export function providerCommandsQueryOptions(input: {
       input.instanceId ?? null,
     ),
     queryFn: async () => {
-      const api = ensureNativeApi();
       if (!input.cwd) {
         throw new Error("Command discovery is unavailable.");
       }
+      if (input.peer) {
+        return input.peer.request<ProviderListCommandsResult>(WS_METHODS.providerListCommands, {
+          provider: input.provider,
+          ...(input.instanceId ? { instanceId: input.instanceId } : {}),
+          cwd: input.cwd,
+          ...(input.threadId ? { threadId: input.threadId } : {}),
+        });
+      }
+      const api = ensureNativeApi();
       return api.provider.listCommands({
         provider: input.provider,
         ...(input.instanceId ? { instanceId: input.instanceId } : {}),

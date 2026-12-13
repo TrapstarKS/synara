@@ -66,6 +66,7 @@ describe("peerSessionPolicy", () => {
         WS_METHODS.serverGetRuntimeStatus,
         WS_METHODS.providerListModels,
         WS_METHODS.providerGetComposerCapabilities,
+        WS_METHODS.providerListCommands,
         WS_METHODS.gitStatus,
         WS_METHODS.gitReadWorkingTreeDiff,
         WS_METHODS.serverReadThreadDiagnostics,

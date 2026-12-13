@@ -174,7 +174,8 @@ export const PEER_WS_METHOD_ACCESS = {
   providerCompactThread: "deny",
   providerPrewarmThread: "deny",
   providerClaudeCacheKeepWarm: "deny",
-  providerListCommands: "deny",
+  // A chat on a paired computer needs its native commands (e.g. /compact for a summary resume).
+  providerListCommands: "allow",
   providerListSkills: "deny",
   providerListSkillsCatalog: "deny",
   providerListPlugins: "deny",

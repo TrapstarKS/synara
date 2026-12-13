@@ -13,12 +13,14 @@ import { useDebouncedValue } from "@tanstack/react-pacer";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { isLocalFolderMentionQuery } from "~/lib/localFolderMentions";
+import { useEnvironmentApi } from "~/lib/peers/EnvironmentApiProvider";
 import { projectSearchEntriesQueryOptions } from "~/lib/projectReactQuery";
 import {
   providerCommandsQueryOptions,
   providerComposerCapabilitiesQueryOptions,
   providerPluginsQueryOptions,
   providerSkillsQueryOptions,
+  type ProviderDiscoveryPeer,
   supportsNativeSlashCommandDiscovery,
   supportsPluginDiscovery,
   supportsSkillDiscovery,
@@ -96,8 +98,22 @@ export function useComposerDiscovery({
         : null;
   const openCode =
     selectedProvider === "opencode" ? providerOptionsForDispatch?.opencode : undefined;
+  // A chat on a paired computer discovers commands there: the thread, its Claude session and
+  // the workspace path exist only on that computer.
+  const environmentApi = useEnvironmentApi();
+  const discoveryPeer = useMemo<ProviderDiscoveryPeer | null>(
+    () =>
+      environmentApi.kind === "peer" && environmentApi.environmentId
+        ? { environmentId: environmentApi.environmentId, request: environmentApi.request }
+        : null,
+    [environmentApi],
+  );
   const providerComposerCapabilitiesQuery = useQuery(
-    providerComposerCapabilitiesQueryOptions(selectedProvider, selectedProviderInstanceId),
+    providerComposerCapabilitiesQueryOptions(
+      selectedProvider,
+      selectedProviderInstanceId,
+      discoveryPeer,
+    ),
   );
   const providerCommandsQuery = useQuery(
     providerCommandsQueryOptions({
@@ -109,6 +125,7 @@ export function useComposerDiscovery({
       serverUrl: openCode?.serverUrl ?? null,
       experimentalWebSockets: openCode?.experimentalWebSockets,
       agentDir,
+      peer: discoveryPeer,
       enabled:
         (composerTriggerKind === "slash-command" ||
           composerTriggerKind === "slash-model" ||

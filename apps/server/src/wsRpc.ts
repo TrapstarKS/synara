@@ -4293,7 +4293,24 @@ const makeWsRpcHandlersLayer = () =>
             "Failed to configure Claude cache keep-warm",
           ),
         [WS_METHODS.providerListCommands]: (input) =>
-          rpcEffect(providerDiscoveryService.listCommands(input), "Failed to list commands"),
+          Effect.gen(function* () {
+            // A paired computer names an account, workspace and thread; it never supplies a
+            // binary, home, endpoint, password or environment for this computer to run with.
+            const scoped =
+              (yield* CurrentWsSessionRole) === "peer"
+                ? {
+                    provider: input.provider,
+                    ...(input.instanceId !== undefined ? { instanceId: input.instanceId } : {}),
+                    cwd: input.cwd,
+                    ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+                    ...(input.forceReload !== undefined ? { forceReload: input.forceReload } : {}),
+                  }
+                : input;
+            return yield* rpcEffect(
+              providerDiscoveryService.listCommands(scoped),
+              "Failed to list commands",
+            );
+          }),
         [WS_METHODS.providerListSkills]: (input) =>
           rpcEffect(providerDiscoveryService.listSkills(input), "Failed to list skills"),
         [WS_METHODS.providerListSkillsCatalog]: (input) =>
