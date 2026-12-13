@@ -1511,12 +1511,22 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
               threadId: event.payload.threadId,
             });
           } else if (event.payload.decision === "continue") {
+            const savedRequestedAt =
+              event.payload.review.requestedAt ?? event.payload.review.createdAt;
             yield* projectionTurnRepository.replacePendingTurnStart({
               threadId: event.payload.threadId,
               messageId: event.payload.review.messageId,
               sourceProposedPlanThreadId: event.payload.review.sourceProposedPlan?.threadId ?? null,
               sourceProposedPlanId: event.payload.review.sourceProposedPlan?.planId ?? null,
-              requestedAt: event.payload.review.requestedAt ?? event.payload.review.createdAt,
+              // After a summary compaction the saved message resumes in a new
+              // turn. Its request time must not predate the compaction turn,
+              // or every latest-turn read (ordered by requested_at) would keep
+              // returning the settled compaction turn while the continuation
+              // runs, and the continuation's MCP writes lose their authority.
+              requestedAt:
+                event.payload.review.compactionTurnId !== undefined
+                  ? maxIso(savedRequestedAt, event.payload.createdAt)
+                  : savedRequestedAt,
             });
           }
           return;

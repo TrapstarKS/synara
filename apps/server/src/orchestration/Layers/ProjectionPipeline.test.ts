@@ -4615,6 +4615,139 @@ it.effect("restores pending turn-start metadata across projection pipeline resta
   ),
 );
 
+it.effect("keeps the summary continuation as the latest turn after a cache compaction", () =>
+  Effect.gen(function* () {
+    const { dbPath } = yield* ServerConfig;
+    const projectionLayer = OrchestrationProjectionPipelineLive.pipe(
+      Layer.provideMerge(OrchestrationEventStoreLive),
+      Layer.provideMerge(makeSqlitePersistenceLive(dbPath)),
+    );
+
+    const threadId = ThreadId.makeUnsafe("thread-cache-compaction");
+    const messageId = MessageId.makeUnsafe("message-cache-compaction");
+    const compactionTurnId = TurnId.makeUnsafe("turn-z-compaction");
+    // Sorts below the compaction turn id, so turn_id cannot break the tie.
+    const continuationTurnId = TurnId.makeUnsafe("turn-a-continuation");
+    const messageAt = "2026-12-13T15:00:36.186Z";
+    const compactionStartedAt = "2026-12-13T15:00:41.559Z";
+    const compactedAt = "2026-12-13T15:01:18.139Z";
+    const continuationStartedAt = "2026-12-13T15:01:19.725Z";
+    const review = {
+      reviewId: "claude-cache:review-1",
+      messageId,
+      sourceEventSequence: 1,
+      assessment: {
+        nativeSessionId: "native-claude-session",
+        lifecycleGeneration: "generation-1",
+        model: "claude-opus-5-5",
+        observedAt: messageAt,
+        contextTokens: 325_000,
+        lastResponseAt: "2026-12-13T06:40:00.000Z",
+        ttlSeconds: 3_600,
+        state: "likely-expired" as const,
+        source: "request-usage" as const,
+      },
+      requestedAt: messageAt,
+      createdAt: messageAt,
+    };
+    const session = (
+      status: "running" | "ready",
+      activeTurnId: TurnId | null,
+      updatedAt: string,
+    ) => ({
+      threadId,
+      status,
+      providerName: "claudeAgent",
+      providerInstanceId: "claudeAgent",
+      runtimeMode: "full-access" as const,
+      activeTurnId,
+      lastError: null,
+      updatedAt,
+    });
+
+    const latestTurn = yield* Effect.gen(function* () {
+      const eventStore = yield* OrchestrationEventStore;
+      const projectionPipeline = yield* OrchestrationProjectionPipeline;
+      const events = [
+        {
+          type: "thread.turn-start-requested",
+          occurredAt: messageAt,
+          payload: { threadId, messageId, runtimeMode: "full-access", createdAt: messageAt },
+        },
+        {
+          type: "thread.claude-cache-set",
+          occurredAt: compactionStartedAt,
+          payload: {
+            threadId,
+            review: { ...review, status: "compacting", compactionTurnId },
+            updatedAt: compactionStartedAt,
+          },
+        },
+        {
+          type: "thread.session-set",
+          occurredAt: compactionStartedAt,
+          payload: { threadId, session: session("running", compactionTurnId, compactionStartedAt) },
+        },
+        {
+          type: "thread.session-set",
+          occurredAt: compactedAt,
+          payload: { threadId, session: session("ready", null, compactedAt) },
+        },
+        {
+          type: "thread.claude-cache-response-requested",
+          occurredAt: compactedAt,
+          payload: {
+            threadId,
+            review: { ...review, status: "compacting", compactionTurnId },
+            decision: "continue",
+            createdAt: compactedAt,
+          },
+        },
+        {
+          type: "thread.session-set",
+          occurredAt: continuationStartedAt,
+          payload: {
+            threadId,
+            session: session("running", continuationTurnId, continuationStartedAt),
+          },
+        },
+      ] as const;
+      for (const [index, event] of events.entries()) {
+        yield* eventStore.append({
+          ...event,
+          ...envelope(`evt-cache-compaction-${index}`, `cmd-cache-compaction-${index}`),
+          aggregateKind: "thread",
+          aggregateId: threadId,
+        } as Parameters<typeof eventStore.append>[0]);
+      }
+      yield* projectionPipeline.bootstrap;
+
+      const query = yield* ProjectionSnapshotQuery;
+      return yield* query.getLatestTurnByThreadId(threadId);
+    }).pipe(
+      Effect.provide(
+        Layer.provideMerge(OrchestrationProjectionSnapshotQueryLive, projectionLayer).pipe(
+          Layer.provideMerge(ServerSettingsService.layerTest()),
+        ),
+      ),
+    );
+
+    // MCP write authority binds to this turn. Returning the settled
+    // compaction turn here rejected every write of the continuation.
+    assert.strictEqual(latestTurn?.turnId, continuationTurnId);
+    assert.strictEqual(latestTurn?.state, "running");
+  }).pipe(
+    Effect.provide(
+      Layer.provideMerge(
+        ServerConfig.layerTest(process.cwd(), {
+          prefix: "synara-projection-pipeline-cache-compaction-",
+        }),
+        NodeServices.layer,
+      ),
+    ),
+  ),
+);
+
 const engineLayer = it.layer(
   OrchestrationEngineLive.pipe(
     Layer.provide(OrchestrationProjectionPipelineLive),
