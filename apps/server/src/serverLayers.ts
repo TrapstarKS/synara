@@ -20,6 +20,7 @@ import { BrowserAutomationHostLive } from "./browserAutomation/Layers/BrowserAut
 import { AutomationRunReactorLive } from "./automation/Layers/AutomationRunReactor";
 import { AutomationSchedulerLive } from "./automation/Layers/AutomationScheduler";
 import { AutomationServiceLive } from "./automation/Layers/AutomationService";
+import { AutomationWatchGatesLive } from "./automation/Layers/AutomationWatchGates";
 import { CheckpointDiffQueryLive } from "./checkpointing/Layers/CheckpointDiffQuery";
 import { CheckpointStoreLive } from "./checkpointing/Layers/CheckpointStore";
 import { CheckpointReactorLive } from "./orchestration/Layers/CheckpointReactor";
@@ -371,9 +372,18 @@ export function makeServerRuntimeServicesLayer(
     Layer.provideMerge(todoServiceLayer),
     Layer.provideMerge(runtimeServicesLayer),
   );
+  // The automation scheduler hands each due pass the watch gate checker, which reads pull
+  // requests, git and the project read model (upstream).
+  const automationWatchGatesLayer = AutomationWatchGatesLive.pipe(
+    Layer.provideMerge(pullRequestServiceLayer),
+    Layer.provideMerge(ProjectAgentRepositoryLive),
+    Layer.provideMerge(GitCoreLive),
+    Layer.provideMerge(runtimeServicesLayer),
+  );
   const automationSchedulerLayer = AutomationSchedulerLive.pipe(
     Layer.provideMerge(automationServiceLayer),
     Layer.provideMerge(AutomationRepositoryLive),
+    Layer.provideMerge(automationWatchGatesLayer),
   );
   const automationRunReactorLayer = AutomationRunReactorLive.pipe(
     Layer.provideMerge(automationServiceLayer),

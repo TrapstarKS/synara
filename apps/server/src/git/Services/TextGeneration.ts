@@ -225,6 +225,26 @@ export interface ProjectDigestGenerationResult {
   }>;
 }
 
+export interface MemoryNotesExtractionInput {
+  cwd: string;
+  /** The user's own messages, oldest first; untrusted transcript data. */
+  messages: ReadonlyArray<string>;
+  /** The current memory index (MEMORY.md), so what is already saved is skipped. */
+  memoryIndex: string;
+  codexHomePath?: string;
+  /** Model to use for generation. Uses the Git writing default if not specified. */
+  model?: string;
+  /** Optional provider-aware selection for providers that need more than a raw model slug. */
+  modelSelection?: ModelSelection;
+  /** Optional provider startup overrides, such as custom binary paths or server URLs. */
+  providerOptions?: ProviderStartOptions;
+}
+
+export interface MemoryNotesExtractionResult {
+  /** Candidates only: the caller keeps a note only when its quote is the user's own words. */
+  notes: ReadonlyArray<{ title: string; note: string; quote: string }>;
+}
+
 export type TextGenerationOperation =
   | "generateCommitMessage"
   | "generatePrContent"
@@ -236,6 +256,7 @@ export type TextGenerationOperation =
   | "generateProjectDigest"
   | "generateAutomationIntent"
   | "evaluateAutomationCompletion"
+  | "extractMemoryNotes"
   | "classifyClaudeAutoTurn";
 
 export interface ClaudeAutoTurnClassificationInput {
@@ -316,6 +337,13 @@ export interface TextGenerationShape {
   readonly evaluateAutomationCompletion: (
     input: AutomationCompletionEvaluationInput,
   ) => Effect.Effect<AutomationCompletionEvaluationResult, TextGenerationError>;
+
+  /**
+   * Pick the conventions, preferences and facts worth remembering from a user's messages.
+   */
+  readonly extractMemoryNotes: (
+    input: MemoryNotesExtractionInput,
+  ) => Effect.Effect<MemoryNotesExtractionResult, TextGenerationError>;
 
   /**
    * Claude Auto tie-breaker (MOD-14). Only the Claude implementation provides it.

@@ -1,7 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import ChatMarkdown, {
+  getSharedParseCacheSizeForTests,
+  streamingCodeHighlightIntervalMs,
+} from "./ChatMarkdown";
+import { splitStreamingMarkdownBlocks } from "./chat/streamingMarkdownBlocks";
 import { encodeFilePathForUrl } from "@synara/shared/fileUrls";
 
 vi.mock("@pierre/diffs", () => ({
@@ -18,8 +23,6 @@ vi.mock("../hooks/useTheme", () => ({
   useTheme: () => ({ resolvedTheme: "light" }),
 }));
 
-const HEAVY_MODULE_TEST_TIMEOUT_MS = 30_000;
-
 function renderWithQueryClient(ui: ReactElement) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -27,25 +30,11 @@ function renderWithQueryClient(ui: ReactElement) {
   return renderToStaticMarkup(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
 }
 
-async function renderMarkdown(text: string, cwd = "C:\\Users\\LENOVO\\synara") {
-  const { default: ChatMarkdown } = await import("./ChatMarkdown");
+type MarkdownProps = Partial<React.ComponentProps<typeof ChatMarkdown>>;
 
-  return renderWithQueryClient(<ChatMarkdown text={text} cwd={cwd} isStreaming={false} />);
-}
-
-async function renderAutoDirectionMarkdown(text: string) {
-  const { default: ChatMarkdown } = await import("./ChatMarkdown");
-
+function renderMarkdown(text: string, props: MarkdownProps = { cwd: "C:\\Users\\LENOVO\\synara" }) {
   return renderWithQueryClient(
-    <ChatMarkdown text={text} cwd={undefined} isStreaming={false} directionMode="auto-blocks" />,
-  );
-}
-
-async function renderUserMarkdown(text: string) {
-  const { default: ChatMarkdown } = await import("./ChatMarkdown");
-
-  return renderWithQueryClient(
-    <ChatMarkdown text={text} cwd={undefined} isStreaming={false} variant="user" />,
+    <ChatMarkdown text={text} cwd={undefined} isStreaming={false} {...props} />,
   );
 }
 
@@ -58,11 +47,6 @@ function localImagePaths(markup: string): string[] {
 }
 
 describe("ChatMarkdown local image paths", () => {
-  // Load the heavy renderer before the short per-path cases. A cold full-suite
-  // run compiles the route graph concurrently with the other workspaces.
-  beforeAll(async () => {
-    await import("./ChatMarkdown");
-  }, HEAVY_MODULE_TEST_TIMEOUT_MS);
   it.each([
     [
       String.raw`C:\Users\pedro\.synara\codex-home-overlay\generated_images\thread\call.png`,
@@ -77,8 +61,8 @@ describe("ChatMarkdown local image paths", () => {
       String.raw`/Users/José/.synara/image %20 (draft) #? &copy;\name.png`,
       String.raw`/Users/José/.synara/image %20 (draft) #? &copy;\name.png`,
     ],
-  ])("round-trips generated destinations through the real renderer: %s", async (path, expected) => {
-    const markup = await renderMarkdown(`![Generated image](${encodeFilePathForUrl(path)})`);
+  ])("round-trips generated destinations through the real renderer: %s", (path, expected) => {
+    const markup = renderMarkdown(`![Generated image](${encodeFilePathForUrl(path)})`);
     const paths = localImagePaths(markup);
     expect(paths).toHaveLength(2);
     expect(paths).toEqual([expected, expected]);
@@ -107,8 +91,8 @@ describe("ChatMarkdown local image paths", () => {
       String.raw`![Generated image](</Users/José/.synara/image %2520 (draft%29.png>)`,
       "/Users/José/.synara/image %20 (draft).png",
     ],
-  ])("recovers persisted image Markdown: %s", async (text, expected) => {
-    const markup = await renderMarkdown(text);
+  ])("recovers persisted image Markdown: %s", (text, expected) => {
+    const markup = renderMarkdown(text);
     expect(localImagePaths(markup)).toEqual([expected, expected]);
   });
 
@@ -128,14 +112,13 @@ describe("ChatMarkdown local image paths", () => {
       String.raw`![Preview](C:\Users\José\My Project\image.png "Image title")`,
       "C:/Users/José/My Project/image.png",
     ],
-  ])("automatically repairs malformed local images: %s", async (text, expected) => {
-    const markup = await renderMarkdown(text);
+  ])("automatically repairs malformed local images: %s", (text, expected) => {
+    const markup = renderMarkdown(text);
     expect(localImagePaths(markup)).toEqual([expected, expected]);
     expect(markup).toContain('aria-label="Expand generated image"');
   });
 
-  it("keeps source positions when repairing an image before a search result and task", async () => {
-    const { default: ChatMarkdown } = await import("./ChatMarkdown");
+  it("keeps source positions when repairing an image before a search result and task", () => {
     const text = String.raw`![Preview](C:\My Project\image.png)` + "\n\nafter\n\n- [ ] Task";
     const startOffset = text.indexOf("after");
     const markup = renderWithQueryClient(
@@ -153,9 +136,9 @@ describe("ChatMarkdown local image paths", () => {
     expect(markup).not.toContain('type="checkbox" disabled');
   });
 
-  it("does not repair code, escaped examples, incomplete images, or unsafe destinations", async () => {
+  it("does not repair code, escaped examples, incomplete images, or unsafe destinations", () => {
     const image = String.raw`![Preview](C:\My Project\image.png)`;
-    const markup = await renderMarkdown(
+    const markup = renderMarkdown(
       [
         `\`${image}\``,
         `\`\`\`markdown\n${image}\n\`\`\``,
@@ -170,8 +153,7 @@ describe("ChatMarkdown local image paths", () => {
     expect(markup).not.toContain('src="javascript:');
   });
 
-  it("preserves find offsets after recovering a historical Windows image", async () => {
-    const { default: ChatMarkdown } = await import("./ChatMarkdown");
+  it("preserves find offsets after recovering a historical Windows image", () => {
     const text = String.raw`Use $PATH ![Generated image](C:\Users\pedro\.synara\call.png) after`;
     const startOffset = text.indexOf("after");
     const markup = renderWithQueryClient(
@@ -190,9 +172,9 @@ describe("ChatMarkdown local image paths", () => {
     expect(markup).toContain('data-chat-find-match="active"');
   });
 
-  it("leaves code examples and remote images alone and retains unsafe URL filtering", async () => {
+  it("leaves code examples and remote images alone and retains unsafe URL filtering", () => {
     const code = String.raw`![Generated image](C:\Users\pedro\.synara\call.png)`;
-    const markup = await renderMarkdown(
+    const markup = renderMarkdown(
       `\`${code}\`\n\n![remote](https://example.com/image.png)\n\n![unsafe](javascript:bad.png)`,
     );
     expect(localImagePaths(markup)).toEqual([]);
@@ -202,33 +184,21 @@ describe("ChatMarkdown local image paths", () => {
   });
 });
 
-async function renderMarkdownWithThreadOpener(text: string) {
-  const { default: ChatMarkdown } = await import("./ChatMarkdown");
-
-  return renderWithQueryClient(
-    <ChatMarkdown text={text} cwd={undefined} isStreaming={false} onOpenThread={() => {}} />,
-  );
-}
-
 describe("streamingCodeHighlightIntervalMs", () => {
-  it(
-    "keeps the base cadence for small blocks and stretches it with block size",
-    async () => {
-      const { streamingCodeHighlightIntervalMs } = await import("./ChatMarkdown");
-      expect(streamingCodeHighlightIntervalMs(0)).toBe(160);
-      expect(streamingCodeHighlightIntervalMs(8_000)).toBe(160);
-      expect(streamingCodeHighlightIntervalMs(44_000)).toBe(580);
-      expect(streamingCodeHighlightIntervalMs(80_000)).toBe(1_000);
-      expect(streamingCodeHighlightIntervalMs(500_000)).toBe(1_000);
-    },
-    HEAVY_MODULE_TEST_TIMEOUT_MS,
-  );
+  it("keeps the base cadence for small blocks and stretches it with block size", () => {
+    expect(streamingCodeHighlightIntervalMs(0)).toBe(160);
+    expect(streamingCodeHighlightIntervalMs(8_000)).toBe(160);
+    expect(streamingCodeHighlightIntervalMs(44_000)).toBe(580);
+    expect(streamingCodeHighlightIntervalMs(80_000)).toBe(1_000);
+    expect(streamingCodeHighlightIntervalMs(500_000)).toBe(1_000);
+  });
 });
 
 describe("ChatMarkdown", () => {
-  it("gives a block its direction from its dominant script, not its first word", async () => {
-    const persian = await renderAutoDirectionMarkdown(
+  it("gives a block its direction from its dominant script, not its first word", () => {
+    const persian = renderMarkdown(
       "netkeep وقتی یک rule از نوع `*.github.com` را ارزیابی می‌کند، یک رشته را با نام آن جریان مقایسه می‌کند.",
+      { directionMode: "auto-blocks" },
     );
 
     expect(persian).toContain('data-direction-mode="auto-blocks"');
@@ -236,31 +206,36 @@ describe("ChatMarkdown", () => {
     expect(persian).toContain('<p dir="rtl">');
     expect(persian).toContain('<code dir="ltr">*.github.com</code>');
 
-    const english = await renderAutoDirectionMarkdown("Run `bun run test` before you push.");
+    const english = renderMarkdown("Run `bun run test` before you push.", {
+      directionMode: "auto-blocks",
+    });
     expect(english).toContain('<p dir="ltr">');
   });
 
-  it("keeps Persian and English paragraphs in one message on their own sides", async () => {
-    const markup = await renderAutoDirectionMarkdown(
+  it("keeps Persian and English paragraphs in one message on their own sides", () => {
+    const markup = renderMarkdown(
       "این پاراگراف فارسی است و باید راست‌چین بماند.\n\nThis paragraph is English and should stay left aligned.",
+      { directionMode: "auto-blocks" },
     );
 
     expect(markup).toContain('<p dir="rtl">');
     expect(markup).toContain('<p dir="ltr">');
   });
 
-  it("keeps Latin-first list items and bold labels inside a Persian message RTL", async () => {
-    const markup = await renderAutoDirectionMarkdown(
+  it("keeps Latin-first list items and bold labels inside a Persian message RTL", () => {
+    const markup = renderMarkdown(
       "- **Stripe، Linear، GitHub:** حالت خالی معمولاً یک جمله و یک دکمه است.\n- **Airbnb و Material Design:** حالت خالی باید کوتاه و عملی باشد.",
+      { directionMode: "auto-blocks" },
     );
 
     expect(markup).toContain('<ul dir="rtl">');
     expect(markup).toContain('<li dir="rtl">');
   });
 
-  it("keeps table columns in source order while cells resolve their own direction", async () => {
-    const markup = await renderAutoDirectionMarkdown(
+  it("keeps table columns in source order while cells resolve their own direction", () => {
+    const markup = renderMarkdown(
       "این یک پیام فارسی است.\n\n| بررسی | نتیجه |\n| --- | --- |\n| `cargo test` | پاک |",
+      { directionMode: "auto-blocks" },
     );
 
     expect(markup).toMatch(/<table[^>]*dir="ltr"/);
@@ -268,16 +243,16 @@ describe("ChatMarkdown", () => {
     expect(markup).toMatch(/<td[^>]*dir=/);
   });
 
-  it("leaves direction untouched for consumers that do not opt in", async () => {
-    const markup = await renderMarkdown("سلام دنیا");
+  it("leaves direction untouched for consumers that do not opt in", () => {
+    const markup = renderMarkdown("سلام دنیا");
 
     expect(markup).not.toContain("data-direction-mode");
     expect(markup).not.toContain('dir="rtl"');
     expect(markup).not.toContain('dir="ltr"');
   });
 
-  it("renders GitHub alert blockquotes with a title and strips the marker", async () => {
-    const markup = await renderMarkdown("> [!NOTE]\n> **Medium Risk**\n> Details");
+  it("renders GitHub alert blockquotes with a title and strips the marker", () => {
+    const markup = renderMarkdown("> [!NOTE]\n> **Medium Risk**\n> Details");
 
     expect(markup).toContain('data-github-alert="note"');
     expect(markup).toContain('class="markdown-alert-title"');
@@ -286,8 +261,8 @@ describe("ChatMarkdown", () => {
     expect(markup).toContain("<strong>Medium Risk</strong>");
   });
 
-  it("renders <br> tags as line breaks instead of literal text", async () => {
-    const markup = await renderMarkdown(
+  it("renders <br> tags as line breaks instead of literal text", () => {
+    const markup = renderMarkdown(
       "One<br>two<BR/>three\n\n| a |\n| - |\n| x<br />y |\n\nDone.\n\n<br>",
     );
 
@@ -297,12 +272,13 @@ describe("ChatMarkdown", () => {
     expect(markup).toMatch(/<p>Done\.<\/p><\/div>$/);
   });
 
-  it("keeps raw HTML escaped unless an authored preview opts in", async () => {
-    const escaped = await renderMarkdown("<details><summary>More</summary>text</details>");
+  it("keeps raw HTML escaped unless an authored preview opts in", () => {
+    const escaped = renderMarkdown("<details><summary>More</summary>text</details>");
     expect(escaped).toContain("&lt;details&gt;");
-    expect(await renderUserMarkdown("<details>user HTML</details>")).toContain("&lt;details&gt;");
+    expect(renderMarkdown("<details>user HTML</details>", { variant: "user" })).toContain(
+      "&lt;details&gt;",
+    );
 
-    const { default: ChatMarkdown } = await import("./ChatMarkdown");
     const rendered = renderWithQueryClient(
       <ChatMarkdown
         text="<details><summary>More</summary>text</details>"
@@ -316,8 +292,7 @@ describe("ChatMarkdown", () => {
     expect(rendered).not.toContain("&lt;details&gt;");
   });
 
-  it("sanitizes dangerous HTML in authored previews", async () => {
-    const { default: ChatMarkdown } = await import("./ChatMarkdown");
+  it("sanitizes dangerous HTML in authored previews", () => {
     const rendered = renderWithQueryClient(
       <ChatMarkdown
         text={
@@ -340,8 +315,7 @@ describe("ChatMarkdown", () => {
     expect(rendered).not.toContain('name="location"');
   });
 
-  it("preserves Markdown features in authored HTML previews", async () => {
-    const { default: ChatMarkdown } = await import("./ChatMarkdown");
+  it("preserves Markdown features in authored HTML previews", () => {
     const text = [
       "Euler $x^2$.",
       "$$\n x^2 \n$$",
@@ -372,16 +346,17 @@ describe("ChatMarkdown", () => {
     expect(rendered).toContain("<button");
   });
 
-  it("leaves blockquotes with inline text after the marker as plain quotes", async () => {
-    const markup = await renderMarkdown("> [!NOTE] not an alert");
+  it("leaves blockquotes with inline text after the marker as plain quotes", () => {
+    const markup = renderMarkdown("> [!NOTE] not an alert");
 
     expect(markup).not.toContain("data-github-alert");
     expect(markup).toContain("[!NOTE] not an alert");
   });
 
-  it("renders synara://thread links as thread buttons, accepting encoded titles", async () => {
-    const markup = await renderMarkdownWithThreadOpener(
+  it("renders synara://thread links as thread buttons, accepting encoded titles", () => {
+    const markup = renderMarkdown(
       "Finished [Mars public opinion research](synara://thread/Mars%20public%20opinion%20research) and [raw id](synara://thread/thread-abc-123).",
+      { onOpenThread: () => {} },
     );
 
     // Both links take the thread-button branch instead of rendering as raw
@@ -392,18 +367,18 @@ describe("ChatMarkdown", () => {
     expect(markup).not.toContain("synara://thread/");
   });
 
-  it("renders thread:// links as thread buttons", async () => {
-    const markup = await renderMarkdownWithThreadOpener(
-      "Finished [Mars research](thread://thread-abc-123).",
-    );
+  it("renders thread:// links as thread buttons", () => {
+    const markup = renderMarkdown("Finished [Mars research](thread://thread-abc-123).", {
+      onOpenThread: () => {},
+    });
 
     expect(markup).toContain("<button");
     expect(markup).toContain("Mars research");
     expect(markup).not.toContain("thread://thread-abc-123");
   });
 
-  it("keeps links and code intact when math is present", async () => {
-    const markup = await renderMarkdown(
+  it("keeps links and code intact when math is present", () => {
+    const markup = renderMarkdown(
       [
         "Read [local notes](./notes.md) and [external docs](https://example.com).",
         "",
@@ -427,8 +402,8 @@ describe("ChatMarkdown", () => {
     expect(markup.match(/class="katex"/g) ?? []).toHaveLength(1);
   });
 
-  it("keeps KaTeX trust-gated commands inert", async () => {
-    const markup = await renderMarkdown(
+  it("keeps KaTeX trust-gated commands inert", () => {
+    const markup = renderMarkdown(
       String.raw`Math $\href{javascript:alert(1)}{x}$ and $\htmlClass{evil}{y}$.`,
     );
 
@@ -437,8 +412,8 @@ describe("ChatMarkdown", () => {
     expect(markup).not.toContain("<a ");
   });
 
-  it("keeps bracketed display formulas intact without swallowing subsequent prose and tables", async () => {
-    const markup = await renderMarkdown(String.raw`- **Decay gate**:
+  it("keeps bracketed display formulas intact without swallowing subsequent prose and tables", () => {
+    const markup = renderMarkdown(String.raw`- **Decay gate**:
 
 $$
 \alpha_t
@@ -468,8 +443,8 @@ $$
     expect(markup).toContain('href="/src/_chat.$threadId.tsx"');
   });
 
-  it("preserves brackets inside inline math and ordinary prose beside links", async () => {
-    const markup = await renderMarkdown(
+  it("preserves brackets inside inline math and ordinary prose beside links", () => {
+    const markup = renderMarkdown(
       String.raw`[note] $x[0]+y[1]$ and $\left[f(x)\right]$; [route](/src/$id.tsx). Price $5.`,
     );
 
@@ -480,10 +455,10 @@ $$
     expect(markup).toContain("Price $5.");
   });
 
-  it("keeps dollar signs in markdown file links from becoming math", async () => {
+  it("keeps dollar signs in markdown file links from becoming math", () => {
     const source =
       "Files touched:\n\n- [_chat.$threadId.tsx](/Users/julius/project/apps/web/src/routes/_chat.$threadId.tsx:1192)";
-    const markup = await renderMarkdown(source, "/Users/julius/project");
+    const markup = renderMarkdown(source, { cwd: "/Users/julius/project" });
 
     expect(markup).toContain(
       'href="/Users/julius/project/apps/web/src/routes/_chat.$threadId.tsx:1192"',
@@ -495,8 +470,8 @@ $$
 
   it.each([["Price $5/month; [plan](/pricing/$tier).", "Price $5/month;", "/pricing/$tier"]])(
     "keeps literal dollars before Markdown links: %s",
-    async (text, literal, href) => {
-      const markup = await renderMarkdown(text);
+    (text, literal, href) => {
+      const markup = renderMarkdown(text);
 
       expect(markup).toContain(literal);
       expect(markup).toContain(`href="${href}"`);
@@ -504,8 +479,8 @@ $$
     },
   );
 
-  it("keeps literal dollars before Markdown images without consuming their URLs", async () => {
-    const markup = await renderMarkdown(
+  it("keeps literal dollars before Markdown images without consuming their URLs", () => {
+    const markup = renderMarkdown(
       "Use $ASSET for ![preview](https://example.com/assets/$variant.png).",
     );
 
@@ -514,8 +489,41 @@ $$
     expect(markup).not.toContain('class="katex"');
   });
 
-  it("puts images that share a paragraph with prose on their own row", async () => {
-    const markup = await renderMarkdown(
+  it("previews the resolved local video target without decoding its filename twice", () => {
+    const markup = renderMarkdown("File: [synara-210.mp4](/tmp/film%2520final.MP4)", {
+      cwd: "/repo",
+      previewVideoLinks: true,
+    });
+    expect(markup).toContain("<video");
+    expect(markup).toContain("path=%2Ftmp%2Ffilm%2520final.MP4");
+    expect(markup).toContain('aria-label="synara-210.mp4"');
+  });
+
+  it("previews a video file chip resolved from an inline code span", () => {
+    const markup = renderMarkdown("`/tmp/film.mp4`", { previewVideoLinks: true });
+    expect(markup).toContain("<video");
+    expect(markup).toContain("path=%2Ftmp%2Ffilm.mp4");
+  });
+
+  it("keeps ordinary video links passive outside assistant replies", () => {
+    const text = "[film](/tmp/film.mp4)";
+    expect(renderMarkdown(text)).not.toContain("<video");
+    expect(renderMarkdown(text, { previewVideoLinks: true, variant: "user" })).not.toContain(
+      "<video",
+    );
+  });
+
+  it("leaves remote URLs, linked images and non-video links alone", () => {
+    const markup = renderMarkdown(
+      "[remote](https://example.com/film.mp4) [cdn](//example.com/film.mp4) [![poster](/tmp/poster.png)](/tmp/film.mp4) [notes](/tmp/film.md)",
+      { previewVideoLinks: true },
+    );
+    expect(markup).not.toContain("<video");
+    expect(markup).toContain("<img");
+  });
+
+  it("puts images that share a paragraph with prose on their own row", () => {
+    const markup = renderMarkdown(
       "Retry:\n![a](https://example.com/a.png)\n![b](https://example.com/b.png)  \nAfter.\n\n" +
         "![solo](https://example.com/solo.png) ![pair](https://example.com/pair.png)",
     );
@@ -529,8 +537,7 @@ $$
     );
   });
 
-  it("keeps the image row class in sanitized authored previews", async () => {
-    const { default: ChatMarkdown } = await import("./ChatMarkdown");
+  it("keeps the image row class in sanitized authored previews", () => {
     const rendered = renderWithQueryClient(
       <ChatMarkdown
         text={'Shot: ![a](https://example.com/a.png)\n\n<span class="evil">x</span>'}
@@ -544,8 +551,8 @@ $$
     expect(rendered).not.toContain('class="evil"');
   });
 
-  it("preserves bracketed TeX that also resembles a dollar-free Markdown link", async () => {
-    const markup = await renderMarkdown("Math $[f](x)$ and $2[f](x)$.");
+  it("preserves bracketed TeX that also resembles a dollar-free Markdown link", () => {
+    const markup = renderMarkdown("Math $[f](x)$ and $2[f](x)$.");
 
     expect(markup.match(/class="katex"/g) ?? []).toHaveLength(2);
     expect(markup).not.toContain("katex-error");
@@ -555,23 +562,20 @@ $$
   it.each([
     ["$x[0]+y[", "$x[0]+y[1]$"],
     ["$$\n\\left[x[0]", "$$\n\\left[x[0]\\right]\n$$"],
-  ])(
-    "renders partial and completed bracketed formulas beside links: %s",
-    async (partial, complete) => {
-      const prefix = "Use $PATH and [route](/src/$id.tsx).\n\n";
-      const partialMarkup = await renderMarkdown(prefix + partial);
-      const completeMarkup = await renderMarkdown(prefix + complete + "\n\n**Still prose.**");
+  ])("renders partial and completed bracketed formulas beside links: %s", (partial, complete) => {
+    const prefix = "Use $PATH and [route](/src/$id.tsx).\n\n";
+    const partialMarkup = renderMarkdown(prefix + partial);
+    const completeMarkup = renderMarkdown(prefix + complete + "\n\n**Still prose.**");
 
-      expect(partialMarkup).not.toContain('class="katex"');
-      expect(completeMarkup.match(/class="katex"/g) ?? []).toHaveLength(1);
-      expect(completeMarkup).toContain("<strong>Still prose.</strong>");
-      for (const markup of [partialMarkup, completeMarkup]) {
-        expect(markup).toContain("Use $PATH and");
-        expect(markup).toContain('href="/src/$id.tsx"');
-        expect(markup).not.toContain("katex-error");
-      }
-    },
-  );
+    expect(partialMarkup).not.toContain('class="katex"');
+    expect(completeMarkup.match(/class="katex"/g) ?? []).toHaveLength(1);
+    expect(completeMarkup).toContain("<strong>Still prose.</strong>");
+    for (const markup of [partialMarkup, completeMarkup]) {
+      expect(markup).toContain("Use $PATH and");
+      expect(markup).toContain('href="/src/$id.tsx"');
+      expect(markup).not.toContain("katex-error");
+    }
+  });
 
   it.each([
     [
@@ -579,18 +583,15 @@ $$
       ["$5 to $10", "$E=mc^2$"],
     ],
     ["Use $USD$ for price and $PATH$ for shell lookup.", ["$USD$", "$PATH$"]],
-  ])(
-    "keeps ordinary and all-caps dollar text literal instead of math: %s",
-    async (text, literals) => {
-      const markup = await renderMarkdown(text);
+  ])("keeps ordinary and all-caps dollar text literal instead of math: %s", (text, literals) => {
+    const markup = renderMarkdown(text);
 
-      for (const literal of literals) expect(markup).toContain(literal);
-      expect(markup).not.toContain('class="katex"');
-    },
-  );
+    for (const literal of literals) expect(markup).toContain(literal);
+    expect(markup).not.toContain('class="katex"');
+  });
 
-  it("renders numeric coefficients in every table row", async () => {
-    const markup = await renderMarkdown(String.raw`| Operation | FLOPs |
+  it("renders numeric coefficients in every table row", () => {
+    const markup = renderMarkdown(String.raw`| Operation | FLOPs |
 |---|---:|
 | Decay | $d_kd_v$ |
 | Read | $2d_kd_v$ |
@@ -601,8 +602,8 @@ $$
     expect(markup).not.toContain("$2d_kd_v$");
   });
 
-  it("renders numeric expressions while keeping prices and code literal", async () => {
-    const markup = await renderMarkdown(
+  it("renders numeric expressions while keeping prices and code literal", () => {
+    const markup = renderMarkdown(
       String.raw`Prices $5, $5 to $10, $5-$10 and $29.470. Math $2x$, $2.5x$, $2 + 3 = 5$, $2^{10}$ and $2\pi$.` +
         " Code `$2d_kd_v$`.",
     );
@@ -614,11 +615,11 @@ $$
     expect(markup).toContain("<code>$2d_kd_v$</code>");
   });
 
-  it("renders a table whose delimiter row is missing cells", async () => {
+  it("renders a table whose delimiter row is missing cells", () => {
     // Models regularly emit a delimiter row with fewer cells than the header;
     // GFM rejects the whole block on the mismatch and the table degrades into
     // one run-on paragraph of pipes. The repair pass pads the delimiter row.
-    const markup = await renderMarkdown(
+    const markup = renderMarkdown(
       [
         "Studio vs. normal mode:",
         "",
@@ -634,8 +635,8 @@ $$
     expect(markup).not.toContain("|---|");
   });
 
-  it("marks table columns by content and offers a copy button", async () => {
-    const markup = await renderMarkdown(
+  it("marks table columns by content and offers a copy button", () => {
+    const markup = renderMarkdown(
       [
         "| | Peak memory | Time | Cost |",
         "|---|---|---|---|",
@@ -653,15 +654,14 @@ $$
     expect(markup).toMatch(/<td data-table-column="text">Reading the transcript/);
   });
 
-  it("keeps pipe-and-dash lines inside code fences out of table repair", async () => {
-    const markup = await renderMarkdown(["```", "| a | b |", "|---|", "```"].join("\n"));
+  it("keeps pipe-and-dash lines inside code fences out of table repair", () => {
+    const markup = renderMarkdown(["```", "| a | b |", "|---|", "```"].join("\n"));
 
     expect(markup).not.toContain("<table>");
     expect(markup).toContain("|---|");
   });
 
-  it("wraps in-thread find matches and records source offsets", async () => {
-    const { default: ChatMarkdown } = await import("./ChatMarkdown");
+  it("wraps in-thread find matches and records source offsets", () => {
     const markup = renderToStaticMarkup(
       <ChatMarkdown
         text="Error in src/app.ts and another error here."
@@ -678,8 +678,7 @@ $$
     expect(markup).toContain('data-chat-find-start="32"');
   });
 
-  it("keeps fenced-code find matches after the highlighter replaces children", async () => {
-    const { default: ChatMarkdown } = await import("./ChatMarkdown");
+  it("keeps fenced-code find matches after the highlighter replaces children", () => {
     const markup = renderToStaticMarkup(
       <ChatMarkdown
         text={["```", "Error: command failed", "```"].join("\n")}
@@ -692,8 +691,7 @@ $$
     expect(markup).toContain("Error");
   });
 
-  it("keeps active find offsets aligned inside inline file chips", async () => {
-    const { default: ChatMarkdown } = await import("./ChatMarkdown");
+  it("keeps active find offsets aligned inside inline file chips", () => {
     const text = "See `/tmp/error.ts` for details.";
     const startOffset = text.indexOf("error");
     const markup = renderToStaticMarkup(
@@ -714,10 +712,10 @@ $$
   it.each([
     ["scripts/delete_uploadthing.py", "scripts/delete_uploadthing.py"],
     ["SKILL.md:1", "SKILL.md"],
-  ])("joins relative chip %s onto a directory declared in the same message", async (chip, file) => {
-    const markup = await renderMarkdown(
+  ])("joins relative chip %s onto a directory declared in the same message", (chip, file) => {
+    const markup = renderMarkdown(
       ["**Dir:** `/Users/tester/.agents/skills/annotate-pr`", "", `- \`${chip}\``].join("\n"),
-      "/Users/tester/Documents/Synara/thread",
+      { cwd: "/Users/tester/Documents/Synara/thread" },
     );
 
     expect(markup).toContain(`title="/Users/tester/.agents/skills/annotate-pr/${file}"`);
@@ -726,62 +724,61 @@ $$
 });
 
 describe("ChatMarkdown user variant", () => {
-  it("keeps single newlines as hard breaks", async () => {
-    const markup = await renderUserMarkdown("first line\nsecond line");
+  it("keeps single newlines as hard breaks", () => {
+    const markup = renderMarkdown("first line\nsecond line", { variant: "user" });
 
     expect(markup).toContain("first line<br/>\nsecond line");
   });
 
-  it("keeps dollars literal instead of parsing math", async () => {
-    const markup = await renderUserMarkdown("It costs $5 and $x^2$ stays literal.");
+  it("keeps dollars literal instead of parsing math", () => {
+    const markup = renderMarkdown("It costs $5 and $x^2$ stays literal.", { variant: "user" });
 
     expect(markup).toContain("$5");
     expect(markup).toContain("$x^2$");
     expect(markup).not.toContain('class="katex"');
   });
 
-  it("renders composer skill tokens as chips", async () => {
-    const markup = await renderUserMarkdown("run $deep-research on this");
+  it("renders composer skill tokens as chips", () => {
+    const markup = renderMarkdown("run $deep-research on this", { variant: "user" });
 
     expect(markup).toContain("Deep Research");
     expect(markup).not.toContain("$deep-research");
   });
 
-  it("keeps composer tokens literal inside inline code", async () => {
-    const markup = await renderUserMarkdown("literal `$deep-research` here");
+  it("keeps composer tokens literal inside inline code", () => {
+    const markup = renderMarkdown("literal `$deep-research` here", { variant: "user" });
 
     expect(markup).toContain("<code>$deep-research</code>");
     expect(markup).not.toContain("Deep Research");
   });
 
-  it("keeps Object.prototype member names as literal inline code", async () => {
+  it("keeps Object.prototype member names as literal inline code", () => {
     // `inlineCodeFilePath` strips wrapping quotes, so the quoted forms reach the icon
     // tables as the bare keys `constructor` / `__proto__`.
     for (const token of ["constructor", "__proto__", '"constructor"', '"__proto__"']) {
-      const markup = await renderUserMarkdown(`what if a key is \`${token}\``);
+      const markup = renderMarkdown(`what if a key is \`${token}\``, { variant: "user" });
 
       expect(markup).toContain("<code>");
       expect(markup).not.toContain('data-slot="central-icon"');
     }
   });
 
-  it("renders @-mention tokens as mention chips", async () => {
-    const markup = await renderUserMarkdown("check @src/utils/model.ts please");
+  it("renders @-mention tokens as mention chips", () => {
+    const markup = renderMarkdown("check @src/utils/model.ts please", { variant: "user" });
 
     expect(markup).toContain('title="src/utils/model.ts"');
     expect(markup).not.toContain("@src/utils/model.ts");
   });
 
-  it("renders pasted URLs as interactive link chips", async () => {
-    const markup = await renderUserMarkdown("see https://example.com/docs now");
+  it("renders pasted URLs as interactive link chips", () => {
+    const markup = renderMarkdown("see https://example.com/docs now", { variant: "user" });
 
     expect(markup).toContain('title="https://example.com/docs"');
     expect(markup).toContain("<button");
   });
 });
 
-it("opens Obsidian aliases relative to the vault and leaves code unchanged", async () => {
-  const { default: ChatMarkdown } = await import("./ChatMarkdown");
+it("opens Obsidian aliases relative to the vault and leaves code unchanged", () => {
   const markup = renderWithQueryClient(
     <ChatMarkdown
       text={
@@ -798,8 +795,7 @@ it("opens Obsidian aliases relative to the vault and leaves code unchanged", asy
   expect(markup).not.toContain("[[03-Resources");
 });
 
-it("shares a settled parse only between opted-in renders with the same parse inputs", async () => {
-  const { default: ChatMarkdown } = await import("./ChatMarkdown");
+it("shares a settled parse only between opted-in renders with the same parse inputs", () => {
   const text = "Shared parse: see [[My note]] and **bold**.";
   const render = (props: { wikiLinkRoot: string; variant?: "user" }) =>
     renderWithQueryClient(<ChatMarkdown text={text} cwd="/vault/notes" shareParse {...props} />);
@@ -816,8 +812,7 @@ it("shares a settled parse only between opted-in renders with the same parse inp
   expect(user).not.toContain('href="/vault/My%20note.md"');
 });
 
-it("keeps previews, huge messages and streaming text out of the shared parse cache", async () => {
-  const { default: ChatMarkdown, getSharedParseCacheSizeForTests } = await import("./ChatMarkdown");
+it("keeps previews, huge messages and streaming text out of the shared parse cache", () => {
   const before = getSharedParseCacheSizeForTests();
   // Not opted in: file previews, PR bodies and dialogs change or can be huge.
   renderWithQueryClient(<ChatMarkdown text={"# Preview\n\nbody v1"} cwd="/repo" parseHtml />);
@@ -833,22 +828,18 @@ it("keeps previews, huge messages and streaming text out of the shared parse cac
   expect(getSharedParseCacheSizeForTests()).toBe(before + 1);
 });
 
-it.each(["\n", "\r\n"])(
-  "keeps wiki links on the first line of a GitHub alert (%j)",
-  async (eol) => {
-    const { default: ChatMarkdown } = await import("./ChatMarkdown");
-    const markup = renderWithQueryClient(
-      <ChatMarkdown
-        text={`> [!NOTE]${eol}> See [[My note]] now`}
-        cwd="/vault"
-        wikiLinkRoot="/vault"
-      />,
-    );
-    expect(markup).toContain('data-github-alert="note"');
-    expect(markup).toContain('href="/vault/My%20note.md"');
-    expect(markup).not.toContain("[[My note]]");
-  },
-);
+it.each(["\n", "\r\n"])("keeps wiki links on the first line of a GitHub alert (%j)", (eol) => {
+  const markup = renderWithQueryClient(
+    <ChatMarkdown
+      text={`> [!NOTE]${eol}> See [[My note]] now`}
+      cwd="/vault"
+      wikiLinkRoot="/vault"
+    />,
+  );
+  expect(markup).toContain('data-github-alert="note"');
+  expect(markup).toContain('href="/vault/My%20note.md"');
+  expect(markup).not.toContain("[[My note]]");
+});
 
 describe("workspace Wiki links", () => {
   it.each([
@@ -863,8 +854,7 @@ describe("workspace Wiki links", () => {
       "//server/share/vault/My%20%2520%20note.md",
       "//server/share/vault/My %20 note.md",
     ],
-  ])("opens encoded file paths under %s", async (root, href, target) => {
-    const { default: ChatMarkdown } = await import("./ChatMarkdown");
+  ])("opens encoded file paths under %s", (root, href, target) => {
     const markup = renderWithQueryClient(
       <ChatMarkdown text="[[My %20 note|Read note]]" cwd={root} wikiLinkRoot={root} />,
     );
@@ -883,8 +873,7 @@ describe("workspace Wiki links", () => {
     "[[note]] &amp; \\* after",
     "[[note|Label &amp; after]]",
     "Cost \\$5 [[note]] after",
-  ])("keeps find source offsets in %s", async (text) => {
-    const { default: ChatMarkdown } = await import("./ChatMarkdown");
+  ])("keeps find source offsets in %s", (text) => {
     const startOffset = text.indexOf("after");
     const markup = renderWithQueryClient(
       <ChatMarkdown
@@ -898,10 +887,10 @@ describe("workspace Wiki links", () => {
     expect(markup).toContain('data-chat-find-match="active"');
   });
 
-  it("leaves escaped syntax, embeds, and unsupported headings literal", async () => {
-    const markup = await renderMarkdown(
+  it("leaves escaped syntax, embeds, and unsupported headings literal", () => {
+    const markup = renderMarkdown(
       "\\[\\[escaped]] ![[embed]] [[note#Heading]] [[#Heading]] `[[code]]`",
-      "/vault",
+      { cwd: "/vault" },
     );
     expect(markup).toContain("[[escaped]]");
     expect(markup).toContain("![[embed]]");
@@ -912,16 +901,16 @@ describe("workspace Wiki links", () => {
 
 it.each(["> First line\n> [[note|Read note]] after", "- First line\n  [[note|Read note]] after"])(
   "opens Wiki links on Markdown continuation lines: %s",
-  async (text) => {
-    const markup = await renderMarkdown(text, "/vault");
+  (text) => {
+    const markup = renderMarkdown(text, { cwd: "/vault" });
     expect(markup).toContain('href="/vault/note.md"');
     expect(markup).toContain("Read note");
   },
 );
 
-it("keeps dollar filenames separate from math and rejects escaped delimiters", async () => {
+it("keeps dollar filenames separate from math and rejects escaped delimiters", () => {
   const text = String.raw`Use $PATH: [[notes/$threadId.tsx|Route]]. Formula $2x[0]$; \[\[literal\]\]. [[foo\]] [[note\|alias]]`;
-  const markup = await renderMarkdown(text, "/vault");
+  const markup = renderMarkdown(text, { cwd: "/vault" });
   expect(markup).toContain('href="/vault/notes/$threadId.tsx"');
   expect(markup.match(/class="katex"/g)).toHaveLength(1);
   expect(markup).toContain("[[literal]]");
@@ -1018,11 +1007,7 @@ describe("ChatMarkdown streaming block split", () => {
       "See [the docs][docs].\n\n## Section\n\nMore[^1].\n\n[docs]: https://example.com\n\n[^1]: A note.",
   };
 
-  async function renderStreamingAndComplete(
-    text: string,
-    props: Partial<React.ComponentProps<typeof import("./ChatMarkdown").default>> = {},
-  ) {
-    const { default: ChatMarkdown } = await import("./ChatMarkdown");
+  function renderStreamingAndComplete(text: string, props: MarkdownProps = {}) {
     const render = (isStreaming: boolean) =>
       renderWithQueryClient(
         <ChatMarkdown text={text} cwd="/tmp/project" isStreaming={isStreaming} {...props} />,
@@ -1032,18 +1017,17 @@ describe("ChatMarkdown streaming block split", () => {
 
   it.each(Object.entries(PARITY_CORPUS))(
     "renders %s identically while streaming and when complete",
-    async (_name, text) => {
-      const { streaming, complete } = await renderStreamingAndComplete(text);
+    (_name, text) => {
+      const { streaming, complete } = renderStreamingAndComplete(text);
       expect(streaming).toBe(complete);
       // A find query exposes every text node's source offset in the markup.
-      const found = await renderStreamingAndComplete(text, { findQuery: "e" });
+      const found = renderStreamingAndComplete(text, { findQuery: "e" });
       expect(found.streaming).toBe(found.complete);
       expect(found.streaming).toContain("data-chat-find-start");
     },
   );
 
-  it("splits the streaming samples into several blocks", async () => {
-    const { splitStreamingMarkdownBlocks } = await import("./chat/streamingMarkdownBlocks");
+  it("splits the streaming samples into several blocks", () => {
     for (const [name, text] of Object.entries(PARITY_CORPUS)) {
       const blockCount = splitStreamingMarkdownBlocks(text).blocks.length;
       // Definitions and comment blocks spanning blank lines are never split.
@@ -1052,10 +1036,10 @@ describe("ChatMarkdown streaming block split", () => {
     }
   });
 
-  it("keeps find offsets and bidi blocks aligned in later blocks", async () => {
+  it("keeps find offsets and bidi blocks aligned in later blocks", () => {
     const text = PARITY_CORPUS.fences! + "\n\nAn error appears here, and `/tmp/error.ts` too.";
     const startOffset = text.lastIndexOf("error");
-    const { streaming, complete } = await renderStreamingAndComplete(text, {
+    const { streaming, complete } = renderStreamingAndComplete(text, {
       findQuery: "error",
       findActiveRange: { startOffset, endOffset: startOffset + "error".length },
       directionMode: "auto-blocks",

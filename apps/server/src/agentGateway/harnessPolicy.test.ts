@@ -59,8 +59,8 @@ describe("Synara harness policy", () => {
   });
 
   it("marks the current policy version", () => {
-    assert.equal(SYNARA_HARNESS_POLICY_VERSION, "2026-12-09.3");
-    assert.equal(SYNARA_HARNESS_POLICY_MARKER, "[Synara harness policy 2026-12-09.3]");
+    assert.equal(SYNARA_HARNESS_POLICY_VERSION, "2026-12-13.1");
+    assert.equal(SYNARA_HARNESS_POLICY_MARKER, "[Synara harness policy 2026-12-13.1]");
   });
 
   it("points to batched reads without exceeding the shared prompt budget", () => {
@@ -251,16 +251,17 @@ describe("Synara harness policy", () => {
       policy,
       "In Orchestra mode, follow the <synara_orchestra> block for delegation.",
     );
-    assert.include(SYNARA_HARNESS_POLICY_MARKER, "2026-12-09.3");
+    assert.include(SYNARA_HARNESS_POLICY_MARKER, "2026-12-13.1");
     assert.include(SYNARA_E2E_REVIEW_GUIDANCE, "in Orchestra mode, use synara_delegate instead");
   });
 
   it("keeps the gateway policy below its prompt budget", () => {
-    // Role, waiting, batched-read and secrets guidance add one line each; keep the optional visual guidance in its own budget.
-    assert.isAtMost(renderSynaraHarnessPolicy({ gatewayControlAvailable: true }).length, 6_700);
+    // Role, waiting, batched-read and secrets guidance add one line each (plus upstream's
+    // one-file-per-link rule); keep the optional visual guidance in its own budget.
+    assert.isAtMost(renderSynaraHarnessPolicy({ gatewayControlAvailable: true }).length, 6_720);
     assert.isAtMost(
       renderSynaraHarnessPolicy({ gatewayControlAvailable: true, inlineVisuals: true }).length,
-      6_830,
+      6_850,
     );
   });
 

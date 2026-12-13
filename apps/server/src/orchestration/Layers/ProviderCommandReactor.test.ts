@@ -2,7 +2,7 @@ import {
   buildOrchestraOrchestratorBlock,
   orchestraWorkerLabel,
 } from "../../agentGateway/orchestraInstructions.ts";
-import { captureCrashResumeRecord } from "../quitResume.ts";
+import { captureCrashResumeRecord, planQuitResumeTurns } from "../quitResume.ts";
 import { reconcileRestartStuckTurns } from "../startupTurnReconciliation.ts";
 // FILE: ProviderCommandReactor.test.ts
 // Purpose: Verifies provider intent orchestration, queueing, rollback, and transcript bootstrap flows.
@@ -3191,6 +3191,60 @@ describe("ProviderCommandReactor", () => {
     });
   });
 
+  it("uses the project root for Claude worktree checks without granting another folder", async () => {
+    const harness = await createHarness({
+      threadModelSelection: { provider: "claudeAgent", model: "claude-opus-4-6" },
+    });
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.makeUnsafe("claude-worktree-mode"),
+        threadId: ThreadId.makeUnsafe("thread-1"),
+        envMode: "worktree",
+        branch: "synara/worktree",
+        worktreePath: "/tmp/provider-worktrees/claude",
+      }),
+    );
+    await dispatchHarnessUserTurn(harness, {
+      messageId: "claude-worktree",
+      text: "Check the change",
+      createdAt: new Date().toISOString(),
+    });
+    await harness.drain();
+    const launch = harness.startSessionWithOutcome.mock.calls[0];
+    expect(launch?.[1].cwd).toBe("/tmp/provider-worktrees/claude");
+    expect(launch?.[1]).not.toHaveProperty("additionalDirectories");
+    expect(launch?.[1]).not.toHaveProperty("interactiveChat");
+    expect(launch?.[2]?.interactiveChat).toEqual({ projectRoot: "/tmp/provider-project" });
+    expect(harness.sendTurn.mock.calls[0]?.[1]?.interactiveChat).toEqual(
+      launch?.[2]?.interactiveChat,
+    );
+  });
+
+  it.each(["user", "agent", "automation"] as const)(
+    "classifies a Claude launch from the %s dispatch origin",
+    async (dispatchOrigin) => {
+      const harness = await createHarness({
+        threadModelSelection: { provider: "claudeAgent", model: "claude-opus-4-6" },
+      });
+      await dispatchHarnessUserTurn(harness, {
+        messageId: "claude-launch",
+        text: "Check the change",
+        dispatchOrigin,
+        createdAt: new Date().toISOString(),
+      });
+      await harness.drain();
+      expect(harness.startSessionWithOutcome).toHaveBeenCalledTimes(1);
+      expect(harness.startSessionWithOutcome.mock.calls[0]?.[2]?.interactiveChat).toEqual(
+        dispatchOrigin === "user" ? {} : undefined,
+      );
+      expect(harness.sendTurn).toHaveBeenCalledTimes(1);
+      expect(harness.sendTurn.mock.calls[0]?.[1]?.interactiveChat).toEqual(
+        dispatchOrigin === "user" ? {} : undefined,
+      );
+    },
+  );
+
   it.each(["agent", "automation"] as const)(
     "does not give passive completion context to a %s-originated send",
     async (dispatchOrigin) => {
@@ -3496,7 +3550,7 @@ describe("ProviderCommandReactor", () => {
   });
 
   it.each(["thread.turn.interrupt", "thread.session.stop"] as const)(
-    "replays a pending %s before considering crash continuation",
+    "fences a pending %s from crash recovery and replays it on boot",
     async (type) => {
       const harness = await createHarness({ startReactor: false });
       const threadId = ThreadId.makeUnsafe("thread-1");
@@ -3543,27 +3597,50 @@ describe("ProviderCommandReactor", () => {
           createdAt,
         }),
       );
+      const capture = () => harness.runtime.runPromise(captureCrashResumeRecord);
+      const beforeStop = await capture();
+      if (beforeStop.kind !== "record")
+        throw new Error("Expected to capture the orphan before Stop");
+      expect(beforeStop.record.threads).toEqual([{ threadId, turnId }]);
+
       const control = {
         commandId: CommandId.makeUnsafe("pending-durable-stop"),
         threadId,
-        createdAt,
+        createdAt: new Date().toISOString(),
       };
-      await Effect.runPromise(
+      const stop = await Effect.runPromise(
         harness.engine.dispatch(
           type === "thread.turn.interrupt"
             ? { ...control, type, turnId, requestedBy: "user" }
             : { ...control, type },
         ),
       );
+      const readStopDelivery = () =>
+        Effect.runPromise(
+          harness.deliveryRepository.getDelivery({
+            consumerName: PROVIDER_COMMAND_REACTOR_CONSUMER,
+            eventSequence: stop.sequence,
+          }),
+        );
       expect((await readHarnessThread(harness))?.session?.activeTurnId).toBe(turnId);
-      const capture = () => harness.runtime.runPromise(captureCrashResumeRecord);
-      expect(await capture()).toMatchObject({
-        kind: "record",
-        record: { threads: [{ threadId, turnId }] },
-      });
+      expect(await readStopDelivery()).toEqual(Option.none());
+      expect(await capture()).toEqual({ kind: "absent" });
+
       await harness.startReactor();
+      expect(Option.getOrThrow(await readStopDelivery())).toMatchObject({
+        state: "succeeded",
+        attemptCount: 1,
+      });
       expect((await readHarnessThread(harness))?.session?.activeTurnId).toBeNull();
       expect(await capture()).toEqual({ kind: "absent" });
+      const { threads, projects } = await Effect.runPromise(harness.engine.getReadModel());
+      expect(
+        planQuitResumeTurns({
+          record: beforeStop.record,
+          threads,
+          projects,
+        }),
+      ).toEqual({ commands: [], skipped: [{ threadId, reason: "turn-stopped" }] });
       expect(harness.sendTurn).not.toHaveBeenCalled();
     },
   );
@@ -4074,7 +4151,7 @@ describe("ProviderCommandReactor", () => {
       ).toBe("uncertain");
     });
 
-    it("keeps a previously claimed wake uncertain during restart recovery", async () => {
+    it("settles a previously claimed wake without replay during restart recovery", async () => {
       const h = await createHarness({ startReactor: false });
       const a = await seedAwait(h, true);
       await a.finish();
@@ -4102,7 +4179,9 @@ describe("ProviderCommandReactor", () => {
             }),
           ),
         ).state,
-      ).toBe("uncertain");
+        // Upstream 6444e8d18: with no live owner the expired send is settled without
+        // replay (it may have reached the provider) instead of quarantining the thread.
+      ).toBe("succeeded");
     });
 
     it("keeps source completion valid after raw runtime journal retention", async () => {
@@ -10043,7 +10122,16 @@ describe("ProviderCommandReactor", () => {
           }),
         ),
       ),
-    ).toMatchObject({ state: "uncertain", attemptCount: 1 });
+    ).toMatchObject({ state: "succeeded", attemptCount: 1 });
+    expect(
+      await Effect.runPromise(
+        harness.deliveryRepository.listBlockingDeliveries({
+          consumerName: PROVIDER_COMMAND_REACTOR_CONSUMER,
+          threadId: "thread-1",
+          limit: 10,
+        }),
+      ),
+    ).toEqual([]);
     expect(
       Option.getOrThrow(
         await Effect.runPromise(
@@ -10684,7 +10772,7 @@ describe("ProviderCommandReactor", () => {
     expect(blockers.map((blocker) => blocker.eventSequence)).toEqual([interruptRequested.sequence]);
   });
 
-  it("REL-01B gate: quarantines an expired external turn-start claim without replaying it", async () => {
+  it("REL-01B gate: recovers an expired external turn-start claim without replaying it", async () => {
     const harness = await createHarness({ startReactor: false });
     const threadId = ThreadId.makeUnsafe("thread-1");
     await dispatchHarnessUserTurn(harness, {
@@ -10713,6 +10801,8 @@ describe("ProviderCommandReactor", () => {
 
     await harness.startReactor();
 
+    // The send may have reached the provider, so it is never replayed. It is
+    // abandoned only because no runtime or projected turn owns the thread.
     expect(harness.sendTurn).not.toHaveBeenCalled();
     const delivery = await Effect.runPromise(
       harness.deliveryRepository.getDelivery({
@@ -10721,7 +10811,7 @@ describe("ProviderCommandReactor", () => {
       }),
     );
     expect(delivery.pipe(Option.getOrThrow)).toMatchObject({
-      state: "uncertain",
+      state: "succeeded",
       attemptCount: 1,
       lastError: PROVIDER_COMMAND_CLAIM_EXPIRED_DETAIL,
     });
@@ -10732,7 +10822,20 @@ describe("ProviderCommandReactor", () => {
         limit: 10,
       }),
     );
-    expect(blockers.map((blocker) => blocker.eventSequence)).toEqual([turnStartRequested.sequence]);
+    expect(blockers).toEqual([]);
+    const audits = await Effect.runPromise(harness.sql<{ outcome: string; note: string }>`
+      SELECT outcome, note FROM provider_delivery_reconciliations
+      WHERE event_sequence = ${turnStartRequested.sequence}
+    `);
+    expect(audits).toEqual([
+      {
+        outcome: "abandon",
+        note: expect.stringContaining("without replay"),
+      },
+    ]);
+    expect((await readHarnessThread(harness))?.session?.lastError).toContain(
+      "Delivery of the previous message could not be confirmed.",
+    );
   });
 
   it("accepts a new message after a failed Codex startup without reconciliation", async () => {
@@ -12188,10 +12291,10 @@ describe("ProviderCommandReactor", () => {
   it.each([
     { scenario: "expired interrupt", sessionStatus: "error", recovered: true },
     { scenario: "expired interrupt", sessionStatus: "interrupted", recovered: true },
-    { scenario: "expired turn start", sessionStatus: "error", recovered: false },
+    { scenario: "expired turn start", sessionStatus: "error", recovered: true },
     { scenario: "interrupt with another error", sessionStatus: "error", recovered: false },
   ] as const)(
-    "reconciles only an expired interrupt claim blocker at startup: $scenario ($sessionStatus session)",
+    "reconciles only expired claim blockers at startup: $scenario ($sessionStatus session)",
     async ({ scenario, sessionStatus, recovered }) => {
       const harness = await createHarness({ startReactor: false });
       const threadId = ThreadId.makeUnsafe("thread-1");
@@ -12313,7 +12416,11 @@ describe("ProviderCommandReactor", () => {
       );
       expect(
         thread?.activities.some(
-          (activity) => activity.summary === "Previous messages were not sent",
+          (activity) =>
+            activity.summary ===
+            (scenario === "expired turn start"
+              ? "Previous message delivery is uncertain"
+              : "Previous messages were not sent"),
         ),
       ).toBe(recovered);
       const audits = await Effect.runPromise(harness.sql<{
@@ -12338,17 +12445,14 @@ describe("ProviderCommandReactor", () => {
       expect(harness.interruptTurn).not.toHaveBeenCalled();
       expect(harness.sendTurn).not.toHaveBeenCalled();
 
-      // A healed thread takes new messages; a still-blocked one skips them,
-      // except that a newer user turn supersedes an unresolved turn start.
+      // A healed thread takes new messages; a still-blocked one skips them.
       await dispatchHarnessUserTurn(harness, {
         messageId: "after-startup-recovery",
         text: "Next message",
         createdAt: new Date().toISOString(),
       });
       await harness.drain();
-      expect(harness.sendTurn).toHaveBeenCalledTimes(
-        recovered || scenario === "expired turn start" ? 1 : 0,
-      );
+      expect(harness.sendTurn).toHaveBeenCalledTimes(recovered ? 1 : 0);
     },
   );
 
@@ -18256,14 +18360,15 @@ describe("ProviderCommandReactor", () => {
             createdAt,
           }),
         );
-        if (stale) {
-          await waitFor(() => harness.steerTurn.mock.calls.length === 1);
-          expect(harness.startSession).not.toHaveBeenCalled();
-          expect(harness.interruptTurn).not.toHaveBeenCalled();
-        } else {
-          await waitFor(() => harness.interruptTurn.mock.calls.length === 1);
-          expect(harness.steerTurn).not.toHaveBeenCalled();
-          expect(harness.sendTurn).not.toHaveBeenCalled();
+        // Switching chat-mode Computer on never interrupts a live turn: the
+        // steer rides it with the current catalog either way.
+        await waitFor(() => harness.steerTurn.mock.calls.length === 1);
+        await harness.drain();
+        expect(harness.startSession).not.toHaveBeenCalled();
+        expect(harness.interruptTurn).not.toHaveBeenCalled();
+        expect(harness.sendTurn).not.toHaveBeenCalled();
+        if (!stale) {
+          // The next turn boundary installs the Computer catalog.
           harness.setRuntimeSessionTurnState({ threadId, status: "ready" });
           await harness.emitRuntimeEvent({
             type: "turn.completed",
@@ -18275,6 +18380,25 @@ describe("ProviderCommandReactor", () => {
             payload: { state: "completed" },
             providerRefs: {},
           } as ProviderRuntimeEvent);
+          await harness.drain();
+          await Effect.runPromise(
+            harness.engine.dispatch({
+              type: "thread.turn.start",
+              commandId: CommandId.makeUnsafe("coding-next-turn"),
+              threadId,
+              message: {
+                messageId: asMessageId("coding-next-message"),
+                role: "user",
+                text: "Now check it on screen",
+                attachments: [],
+              },
+              enableComputerControl: true,
+              computerControlGeneration: 0,
+              runtimeMode: "approval-required",
+              interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+              createdAt,
+            }),
+          );
           await waitFor(() => harness.sendTurn.mock.calls.length === 1);
           expect(harness.startSession.mock.calls.at(-1)?.[1].enableComputerControl).toBe(true);
         }

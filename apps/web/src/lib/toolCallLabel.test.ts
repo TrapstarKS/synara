@@ -11,8 +11,11 @@ import {
   extractMcpServerName,
   extractWebFetchUrl,
   humanizeMcpToolIdentifier,
+  humanizeMcpToolPair,
+  isCodeModeToolName,
   isSynaraBrowserToolCall,
   normalizeCompactToolLabel,
+  parseMcpToolPair,
   resolveCommandVisualKind,
   sanitizeSynaraMcpToolPreview,
 } from "./toolCallLabel";
@@ -173,6 +176,36 @@ describe("humanizeMcpToolIdentifier", () => {
       "Synara: Synara Update Plan",
     );
     expect(humanizeMcpToolIdentifier("Bash")).toBeNull();
+  });
+});
+
+describe("parseMcpToolPair", () => {
+  it("splits Code Mode server.tool and Claude mcp__server__tool identifiers", () => {
+    expect(parseMcpToolPair("searxng.web_url_read")).toEqual({
+      server: "searxng",
+      tool: "web_url_read",
+    });
+    expect(parseMcpToolPair("mcp__gitea__issue_create")).toEqual({
+      server: "gitea",
+      tool: "issue_create",
+    });
+    expect(humanizeMcpToolPair("gitea-mcp.issue_create")).toBe("Gitea MCP: Issue Create");
+  });
+
+  it("rejects paths and plain names that are not MCP pairs", () => {
+    expect(parseMcpToolPair("src/app.ts")).toBeNull();
+    expect(parseMcpToolPair("https://example.com/a.b")).toBeNull();
+    expect(parseMcpToolPair("execute")).toBeNull();
+  });
+});
+
+describe("isCodeModeToolName", () => {
+  it("recognizes the execute wrapper and ignores ordinary tools", () => {
+    expect(isCodeModeToolName("execute")).toBe(true);
+    expect(isCodeModeToolName("Execute")).toBe(true);
+    expect(isCodeModeToolName("code_mode")).toBe(true);
+    expect(isCodeModeToolName("bash")).toBe(false);
+    expect(isCodeModeToolName(undefined)).toBe(false);
   });
 });
 

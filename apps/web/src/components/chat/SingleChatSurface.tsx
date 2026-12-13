@@ -17,7 +17,10 @@ import {
 } from "react";
 import type { EditorLeaveGuard } from "../EditorWorkspaceView";
 
-import { closeDockTerminalPane } from "../../hooks/useTerminalSurfaceController";
+import {
+  closeDockTerminalPane,
+  toggleDockTerminalPane,
+} from "../../hooks/useTerminalSurfaceController";
 import { useAppSettings } from "../../appSettings";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import type { DiffRouteSearch } from "../../diffRouteSearch";
@@ -217,6 +220,7 @@ export function SingleChatSurface(props: {
   const openPane = useRightDockStore((store) => store.openPane);
   const toggleSingletonPane = useRightDockStore((store) => store.toggleSingletonPane);
   const closePane = useRightDockStore((store) => store.closePane);
+  const removePane = useRightDockStore((store) => store.removePane);
   const movePane = useRightDockStore((store) => store.movePane);
   const setActivePane = useRightDockStore((store) => store.setActivePane);
   const setDockOpen = useRightDockStore((store) => store.setDockOpen);
@@ -379,6 +383,10 @@ export function SingleChatSurface(props: {
   };
   const handleToggleRightDock = () => {
     setDockOpen(props.threadId, !dockState.open);
+  };
+  const handleToggleDockTerminal = () => {
+    requestImmediateDockHydration("terminal");
+    toggleDockTerminalPane(props.threadId);
   };
   const handleOpenBrowserUrl = () => {
     requestImmediateDockHydration("browser");
@@ -887,7 +895,7 @@ export function SingleChatSurface(props: {
     dockState,
     existingThreadIds,
     threadsHydrated,
-    closePane,
+    removePane,
   });
   const editorProjectOptions = projects.flatMap((project) =>
     project.kind === "project" ? [{ id: project.id, name: project.name }] : [],
@@ -1085,7 +1093,7 @@ export function SingleChatSurface(props: {
               hostThreadId={props.threadId}
               projectId={props.projectId}
               isActive={context.isActive && dockState.open}
-              onClosePanel={() => closePane(props.threadId, pane.id)}
+              onClosePanel={() => removePane(props.threadId, pane.id)}
             />
           </Suspense>
         );
@@ -1346,6 +1354,7 @@ export function SingleChatSurface(props: {
               panelState={chatPanelState}
               onToggleDiff={handleToggleDiff}
               onToggleRightDock={handleToggleRightDock}
+              onToggleDockTerminal={handleToggleDockTerminal}
               onToggleBrowser={handleToggleBrowser}
               onOpenBrowserUrl={handleOpenBrowserUrl}
               onOpenTurnDiff={handleOpenTurnDiff}

@@ -122,6 +122,8 @@ function verifyCanonicalIdentity(): void {
 }
 
 function verifyReleaseWorkflowSafety(): void {
+  const readText = (path: string) =>
+    readFileSync(resolve(repoRoot, path), "utf8").replaceAll("\r\n", "\n");
   const workflow = readFileSync(
     resolve(repoRoot, ".github/workflows/release.yml"),
     "utf8",
@@ -340,59 +342,31 @@ function verifyReleaseWorkflowSafety(): void {
     "node scripts/verify-packaged-desktop-startup.ts",
     "Expected every native payload to pass isolated packaged startup before upload.",
   );
+  // Synara Beta is retired: no job may cut or tag a new beta release.
+  for (const retired of ["cut_next_beta", "SYNARA_AUTO_BETA"])
+    assertNotContains(workflow, retired, `Synara Beta is retired; remove ${retired}.`);
 
-  const cliScript = readFileSync(resolve(repoRoot, "apps/server/scripts/cli.ts"), "utf8");
-  assertContains(
-    cliScript,
-    "makeTempDirectoryScoped",
-    "Expected CLI publication to build an exclusively owned temporary package tree.",
-  );
-  assertContains(
-    cliScript,
-    "cwd: stagedPackageDir",
-    "Expected npm publication to run only from the isolated CLI stage.",
-  );
-  assertContains(
-    cliScript,
-    "Staged CLI bin target is missing its Node shebang",
-    "Expected staged CLI commands to remain executable npm bin entries.",
-  );
+  const cliScript = readText("apps/server/scripts/cli.ts");
+  for (const [fragment, message] of [
+    ["makeTempDirectoryScoped", "CLI publication to build an exclusively owned package tree"],
+    ["cwd: stagedPackageDir", "npm publication to run only from the isolated CLI stage"],
+    ["Staged CLI bin target is missing its Node shebang", "staged CLI commands to stay executable"],
+  ] as const)
+    assertContains(cliScript, fragment, `Expected ${message}.`);
   assertNotContains(
     cliScript,
     ".publish-bak",
     "CLI publication must not mutate and restore source-tree assets.",
   );
-
-  const desktopBuildConfig = readFileSync(
-    resolve(repoRoot, "apps/desktop/tsdown.config.mts"),
-    "utf8",
-  );
   assertContains(
-    desktopBuildConfig,
+    readText("apps/desktop/tsdown.config.mts"),
     "__SYNARA_WINDOWS_UPDATER_PUBLISHER__",
     "Expected the Windows updater publisher identity to be compiled into the main bundle.",
   );
-
-  const updaterSecurity = readFileSync(
-    resolve(repoRoot, "apps/desktop/src/electronUpdaterSecurity.ts"),
-    "utf8",
-  );
   assertNotContains(
-    updaterSecurity,
+    readText("apps/desktop/src/electronUpdaterSecurity.ts"),
     "return feedPublisherNames",
     "Runtime signature verification must not trust publisher names from mutable updater config.",
-  );
-
-  // Synara Beta is retired: no job may cut or tag a new beta release.
-  assertNotContains(
-    workflow,
-    "cut_next_beta",
-    "Synara Beta is retired; the release workflow must not cut beta tags.",
-  );
-  assertNotContains(
-    workflow,
-    "SYNARA_AUTO_BETA",
-    "Synara Beta is retired; the release workflow must not read SYNARA_AUTO_BETA.",
   );
 }
 
@@ -489,6 +463,43 @@ function verifyDesktopStageLockAuthority(): void {
     "synaraWindowsPublisherSubject: resolvedBuildConfig.windowsPublisherSubject",
     "Expected signed Windows packages to carry the independently configured certificate subject DN.",
   );
+
+  // Release CI runs the prepare phase while the portable build, the icon
+  // catalog and the signing step are still ahead, so it must read none of them.
+  const prepareStart = buildScript.indexOf("const prepareDesktopStage = ");
+  const prepareEnd = buildScript.indexOf("const buildDesktopArtifact = ");
+  if (prepareStart < 0 || prepareEnd <= prepareStart)
+    throw new Error("Expected a separate desktop prepare phase before packaging.");
+  const preparePhase = buildScript.slice(prepareStart, prepareEnd);
+  for (const stage of [
+    '"cua-provision"',
+    '"appsnap-helper"',
+    '"window-material-addon"',
+    '"cloudflared-provision"',
+    '"production-dependencies"',
+  ])
+    assertContains(preparePhase, stage, `Expected the prepare phase to stage ${stage}.`);
+  for (const input of [
+    "dist-electron",
+    "serverDist",
+    "desktopDist",
+    "apps/server/dist",
+    "SYNARA_PORTABLE_BUILD_MANIFEST",
+    "verifyPortableBuild",
+    "assertPlatformBuildResources",
+    "SYNARA_MAC_ICON_CATALOG",
+    "createBuildConfig",
+    "signed",
+    "CSC_",
+    "APPLE_",
+    "AZURE_",
+    "electron-packaging",
+  ])
+    assertNotContains(
+      preparePhase,
+      input,
+      `The desktop prepare phase must not read ${input}; it runs before that input exists.`,
+    );
 
   const lockfile = readFileSync(resolve(repoRoot, RELEASE_LOCKFILE_PATH), "utf8");
   const packagesSectionOffset = lockfile.indexOf('\n  "packages": {');

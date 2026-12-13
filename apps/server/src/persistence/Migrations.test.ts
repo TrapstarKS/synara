@@ -893,6 +893,10 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
         [190, "SynMateApprovalRules"],
         [191, "InboxChatRecaps"],
         [192, "ImportedScopedAuth"],
+        [193, "ArchivedAntigravityUsageIdentity"],
+        [194, "AutomationWatchGate"],
+        [195, "MateMemoryCapture"],
+        [196, "ShellSnapshotRevision"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1031,6 +1035,10 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
           { migration_id: 190, name: "SynMateApprovalRules" },
           { migration_id: 191, name: "InboxChatRecaps" },
           { migration_id: 192, name: "ImportedScopedAuth" },
+          { migration_id: 193, name: "ArchivedAntigravityUsageIdentity" },
+          { migration_id: 194, name: "AutomationWatchGate" },
+          { migration_id: 195, name: "MateMemoryCapture" },
+          { migration_id: 196, name: "ShellSnapshotRevision" },
         ],
       );
       const groupConfigColumns = yield* sql<{ readonly name: string }>`
@@ -1253,6 +1261,10 @@ agentGatewayRetentionLegacyLayer(
           [190, "SynMateApprovalRules"],
           [191, "InboxChatRecaps"],
           [192, "ImportedScopedAuth"],
+          [193, "ArchivedAntigravityUsageIdentity"],
+          [194, "AutomationWatchGate"],
+          [195, "MateMemoryCapture"],
+          [196, "ShellSnapshotRevision"],
         ]);
 
         const columns = yield* sql<{ readonly name: string }>`
@@ -1434,6 +1446,10 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [190, "SynMateApprovalRules"],
         [191, "InboxChatRecaps"],
         [192, "ImportedScopedAuth"],
+        [193, "ArchivedAntigravityUsageIdentity"],
+        [194, "AutomationWatchGate"],
+        [195, "MateMemoryCapture"],
+        [196, "ShellSnapshotRevision"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1556,6 +1572,10 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [190, "SynMateApprovalRules"],
           [191, "InboxChatRecaps"],
           [192, "ImportedScopedAuth"],
+          [193, "ArchivedAntigravityUsageIdentity"],
+          [194, "AutomationWatchGate"],
+          [195, "MateMemoryCapture"],
+          [196, "ShellSnapshotRevision"],
         ],
       );
 
@@ -1732,6 +1752,10 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [190, "SynMateApprovalRules"],
         [191, "InboxChatRecaps"],
         [192, "ImportedScopedAuth"],
+        [193, "ArchivedAntigravityUsageIdentity"],
+        [194, "AutomationWatchGate"],
+        [195, "MateMemoryCapture"],
+        [196, "ShellSnapshotRevision"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1850,6 +1874,10 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [190, "SynMateApprovalRules"],
           [191, "InboxChatRecaps"],
           [192, "ImportedScopedAuth"],
+          [193, "ArchivedAntigravityUsageIdentity"],
+          [194, "AutomationWatchGate"],
+          [195, "MateMemoryCapture"],
+          [196, "ShellSnapshotRevision"],
         ],
       );
       const preservedSpaces = yield* sql<{ readonly spaceId: string }>`
@@ -2971,7 +2999,14 @@ const upstreamMateMigrations = [
 ] as const;
 
 // Upstream v2.0.0 appended ImportedScopedAuth (upstream 152); the fork carries it at 192.
-const migrationsAfterMates = [[192, "ImportedScopedAuth"]] as const;
+// Upstream v2.1.0 appended 153-156; the fork carries them at 193-196.
+const migrationsAfterMates = [
+  [192, "ImportedScopedAuth"],
+  [193, "ArchivedAntigravityUsageIdentity"],
+  [194, "AutomationWatchGate"],
+  [195, "MateMemoryCapture"],
+  [196, "ShellSnapshotRevision"],
+] as const;
 const upstreamMateMigrationsThroughLatest = [...upstreamMateMigrations, ...migrationsAfterMates];
 
 const insertClaimedAttachment = (sql: SqlClient.SqlClient) =>

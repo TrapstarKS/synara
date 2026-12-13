@@ -112,6 +112,12 @@ const approvedIdentityLines: readonly ApprovedIdentityLine[] = [
     path: "extensions/mobile-remote/service.mjs",
     line: `label: "${mobileCompanionServiceName}",`,
   },
+  // The Antigravity reader records the source of its undocumented field and model maps.
+  ...[
+    `// the model ID table and the rate-model rules follow ${retiredFirstName}'s antigravityUsageReader`,
+    `// (github.com/pingdotgg/${retiredFirstName}, MIT License, Copyright (c) ${retiredCompanyDisplayName} Inc.), checked against`,
+    `// From ${retiredFirstName}, which cross-checked them against ccusage and agent-cost-dashboard.`,
+  ].map((line) => ({ path: "apps/server/src/antigravityConversationUsage.ts", line })),
   // Preserve the recorded license provenance; these are exact attribution
   // lines, not permission to reintroduce retired product names in these docs.
   {

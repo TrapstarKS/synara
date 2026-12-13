@@ -31,7 +31,7 @@ import {
   type ServerSettings,
 } from "@synara/contracts";
 import { MEMORY_AUTO_DOCUMENT_PATH, memoryThreadDocumentPath } from "@synara/shared/projectAgent";
-import { afterAll, vi } from "vitest";
+import { afterAll, beforeEach, vi } from "vitest";
 import { PersistenceSqlError } from "../../persistence/Errors.ts";
 import { Cause, Clock, Deferred, Effect, Exit, Fiber, Layer, Option, Stream } from "effect";
 import { TestClock } from "effect/testing";
@@ -54,6 +54,7 @@ import { MateRepositoryLive } from "../../persistence/Layers/MateRepository.ts";
 import { MateRepository } from "../../persistence/Services/MateRepository.ts";
 import { ProjectAgentProposalRepositoryLive } from "../../persistence/Layers/ProjectAgentProposalRepository.ts";
 import { HubWorkRepository } from "../../persistence/Services/HubWorkRepository.ts";
+import { MATE_WAKE_PROMPT, renderMateHubIntro } from "../../mates/matePrompts.ts";
 import { SqlitePersistenceMemory } from "../../persistence/Layers/Sqlite.ts";
 import { ProjectAgentRepository } from "../../persistence/Services/ProjectAgentRepository.ts";
 import { ProjectionTurnRepositoryLive } from "../../persistence/Layers/ProjectionTurns.ts";
@@ -92,6 +93,17 @@ import {
   ProjectAgentServiceLive,
 } from "./ProjectAgentService.ts";
 import { ProjectAgentReactorLive } from "./ProjectAgentReactor.ts";
+
+/** The Mates gate (on outside Stable); a test turns it off to stand for Stable. */
+const matesGate = vi.hoisted(() => ({ enabled: true }));
+vi.mock("../../mates/matesGate.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../mates/matesGate.ts")>();
+  return { ...actual, isServerMatesEnabled: () => matesGate.enabled };
+});
+
+beforeEach(() => {
+  matesGate.enabled = true;
+});
 
 const groupId = ProjectId.makeUnsafe("project-group-1");
 const groupId2 = ProjectId.makeUnsafe("project-group-2");
@@ -141,6 +153,8 @@ function makeTestLayer(options?: {
   readonly providerSessions?: ReadonlyArray<ProviderSession>;
   /** Mirror the engine: one command id may only ever carry one content. */
   readonly enforceCommandIdentity?: boolean;
+  /** Apply automation updates to `automationDefinitions`, as the real service saves them. */
+  readonly applyAutomationUpdates?: boolean;
 }) {
   const threadShells: Record<
     string,
@@ -249,8 +263,12 @@ function makeTestLayer(options?: {
     readonly projectId?: string;
     readonly name?: string;
     readonly schedule?: unknown;
+    readonly mode?: string;
     readonly targetThreadId?: string | null;
     readonly sourceThreadId?: string | null;
+    readonly modelSelection?: unknown;
+    readonly stopAfterConsecutiveFailures?: number | null;
+    readonly disabledReason?: string | null;
   }> = [];
   const automationUpdates: Array<{
     readonly id: string;
@@ -259,6 +277,8 @@ function makeTestLayer(options?: {
     readonly sourceThreadId?: string | null;
     readonly targetThreadId?: string | null;
   }> = [];
+  /** Every automation update exactly as the service sent it. */
+  const automationUpdateInputs: Array<Record<string, unknown>> = [];
   const automationDeletes: string[] = [];
   const runNowCalls: string[] = [];
   const automationRuns: Array<{ readonly id: string; readonly createdAt?: string }> = [];
@@ -540,6 +560,18 @@ function makeTestLayer(options?: {
         ...(input.sourceThreadId === undefined ? {} : { sourceThreadId: input.sourceThreadId }),
         ...(input.targetThreadId === undefined ? {} : { targetThreadId: input.targetThreadId }),
       });
+      automationUpdateInputs.push({ ...input });
+      const index = automationDefinitions.findIndex((definition) => definition.id === input.id);
+      if (options?.applyAutomationUpdates === true && index >= 0) {
+        const { id: _id, ...changes } = input;
+        const current = automationDefinitions[index]!;
+        const reenabled = !current.enabled && input.enabled === true;
+        automationDefinitions.splice(index, 1, {
+          ...current,
+          ...changes,
+          ...(reenabled ? { disabledReason: null } : {}),
+        });
+      }
       return Effect.succeed({ id: input.id, prompt: "" });
     },
     runNow: (input: { readonly automationId: string }) => {
@@ -553,6 +585,7 @@ function makeTestLayer(options?: {
     commandContents,
     automationDefinitions,
     automationUpdates,
+    automationUpdateInputs,
     automationDeletes,
     runNowCalls,
     automationRuns,
@@ -2631,6 +2664,71 @@ it.effect("changing only the coordinator window rebinds the session", () => {
   }).pipe(Effect.provide(harness.layer));
 });
 
+/** A heartbeat watch on `targetThreadId`, as the automation store lists it. */
+const watch = (id: string, targetThreadId: string, model: unknown) => ({
+  id,
+  enabled: true,
+  archivedAt: null,
+  prompt: "Check the PR",
+  mode: "heartbeat",
+  targetThreadId,
+  modelSelection: model,
+});
+
+it.effect(
+  "leaves a model change for the next turn when asked, and moves the watches that followed it",
+  () => {
+    const harness = makeTestLayer();
+    return Effect.gen(function* () {
+      const service = yield* ProjectAgentService;
+      const first = yield* configureTestGroup(service, "req-next-turn-1");
+      const coordinatorThreadId = first.config?.coordinatorThreadId;
+      assert.isNotNull(coordinatorThreadId);
+      // A watched worker would make a plain configure run a check-in now.
+      harness.threadShells[groupMemberThreadId] = {
+        ...harness.threadShells[groupMemberThreadId]!,
+        creationSource: "synara_mcp",
+        sourceThreadId: coordinatorThreadId!,
+      };
+      yield* service.recordManagedWorkerThreads({
+        callerThreadId: coordinatorThreadId!,
+        requestId: "req-next-turn-worker",
+        threadIds: [groupMemberThreadId],
+        titles: ["Worker"],
+      });
+      // Watches on the chat: one on the old model, one set to another model, one on another chat.
+      const otherModel = { provider: "codex" as const, instanceId: "codex", model: "gpt-6-luna" };
+      harness.automationDefinitions.push(
+        watch("watch-follows", coordinatorThreadId!, modelSelection),
+        watch("watch-pinned", coordinatorThreadId!, otherModel),
+        watch("watch-elsewhere", groupMemberThreadId, modelSelection),
+      );
+      harness.dispatched.length = 0;
+      harness.runNowCalls.length = 0;
+      harness.automationUpdates.length = 0;
+
+      const nextModel = { provider: "claudeAgent" as const, model: "claude-sonnet-4-6" };
+      yield* service.configure(
+        { requestId: "req-next-turn-2", projectId: groupId, coordinatorModelSelection: nextModel },
+        { kind: "user" },
+        { rebindOnNextTurn: true },
+      );
+
+      // The chat, the heartbeat and the watch that followed it move onto the new model; no
+      // check-in is spent on it.
+      const metaUpdate = harness.dispatched.find(
+        (command) => command.type === "thread.meta.update" && command.modelSelection !== undefined,
+      );
+      assert.isOk(metaUpdate);
+      assert.deepEqual(harness.automationUpdates, [
+        { id: "automation-1", modelSelection: nextModel },
+        { id: "watch-follows", modelSelection: nextModel },
+      ]);
+      assert.deepEqual(harness.runNowCalls, []);
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
+
 it.effect("does not stop the session when the coordinator model keeps the same provider", () => {
   const harness = makeTestLayer();
   return Effect.gen(function* () {
@@ -4418,6 +4516,13 @@ it.effect("archive hides the hub and unarchive restores it", () => {
     yield* indexThread(repository, groupMemberThreadId);
     // A worker indexed under the group but living in a linked repo's project
     // must not be archived/unarchived with the group's own threads.
+    const alreadyArchived = ThreadId.makeUnsafe("already-archived");
+    yield* indexThread(repository, alreadyArchived);
+    harness.threadShells[alreadyArchived] = {
+      ...harness.threadShells[groupMemberThreadId]!,
+      projectId: groupId,
+      archivedAt: now,
+    };
     const linkedWorkerThreadId = ThreadId.makeUnsafe("thread-linked-worker-arch");
     yield* indexThread(repository, linkedWorkerThreadId);
     harness.threadShells[linkedWorkerThreadId] = {
@@ -4479,6 +4584,8 @@ it.effect("archive hides the hub and unarchive restores it", () => {
     assert.equal(unarchiveCommands.has(coordinatorThreadId), true);
     assert.equal(unarchiveCommands.has(groupMemberThreadId), true);
     assert.equal(unarchiveCommands.has(linkedWorkerThreadId), false);
+    assert.equal(archiveCommands.has(alreadyArchived), false);
+    assert.equal(unarchiveCommands.has(alreadyArchived), false);
     assert.equal(
       harness.automationUpdates.some(
         (update) => update.id === automationId && update.enabled === true,
@@ -5696,6 +5803,165 @@ it.effect("adds the TrapFast coordinator block only when the hub thread has the 
   }).pipe(Effect.provide(harness.layer));
 });
 
+/** Makes `projectId`'s Hub a mate's, as MateService does after it configures the Hub. */
+const seedMateProfile = (projectId: ProjectId) =>
+  Effect.gen(function* () {
+    const mates = yield* MateRepository;
+    yield* mates.upsertProfile({
+      projectId,
+      kind: "mate",
+      role: "Frontend",
+      mascot: { shape: "circle", color: "#1a80fa" },
+      scope: { projects: "all", paths: [] },
+      autonomy: "auto",
+      pinnedSkills: [],
+      pinned: false,
+      revision: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+it.effect("gives a mate's chat its Hub records without the coordinator playbook or watch", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const overview = yield* configureTestGroup(service, "req-mate-packet");
+    const coordinatorThreadId = overview.config!.coordinatorThreadId!;
+    yield* seedMateProfile(groupId);
+
+    const packet = yield* service.formatContextPacketForTurn(coordinatorThreadId);
+    assert.include(packet, renderMateHubIntro(groupId));
+    assert.notInclude(packet, hubContextPacketRoleIntro("coordinator"));
+    assert.notInclude(packet, sectionHeading("Playbook", "host-policy"));
+    assert.notInclude(packet, "Hub coordinator playbook");
+    assert.notInclude(packet, sectionHeading("Watch", "host-policy"));
+    assert.notInclude(packet, "Suggested threads");
+    // What a mate still needs from its Hub stays: memory, decisions, tasks and task reports.
+    assert.include(packet, HUB_CONTEXT_PACKET_PROVENANCE_LEGEND);
+    assert.include(packet, sectionHeading("Hub memory index", "hub-records"));
+    assert.include(packet, sectionHeading("Decisions", "hub-records"));
+    assert.include(packet, sectionHeading("Workers", "server-state"));
+    assert.include(packet, sectionHeading("Worker reports", "agent-report"));
+
+    // A playbook the user wrote is the user's instruction: a mate keeps it.
+    yield* service.writeDocument(
+      {
+        requestId: "mate-user-playbook",
+        projectId: groupId,
+        logicalPath: PROJECT_BOT_PLAYBOOK_PATH,
+        content: "# My rules\nAlways name the branch.",
+        expectedRevision: 1,
+      },
+      { kind: "user" },
+    );
+    const custom = yield* service.formatContextPacketForTurn(coordinatorThreadId);
+    assert.include(custom, sectionHeading("Playbook", "user-instructions"));
+    assert.include(custom, "Always name the branch.");
+    assert.notInclude(custom, sectionHeading("Watch", "host-policy"));
+
+    // With the Mates gate off (Stable), the same Hub reads as an ordinary Hub.
+    matesGate.enabled = false;
+    const stable = yield* service.formatContextPacketForTurn(coordinatorThreadId);
+    assert.include(stable, hubContextPacketRoleIntro("coordinator"));
+    assert.include(stable, sectionHeading("Watch", "host-policy"));
+    assert.notInclude(stable, renderMateHubIntro(groupId));
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("moves a mate's wake to the mate prompt once and leaves an ordinary Hub's alone", () => {
+  const harness = makeTestLayer({ applyAutomationUpdates: true });
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const mateHub = yield* configureTestGroup(service, "req-mate-wake");
+    const ordinaryHub = yield* configureTestGroup(service, "req-ordinary-wake", {
+      projectId: groupId2,
+    });
+    const mateWakeId = mateHub.config!.automationId!;
+    const ordinaryWakeId = AutomationId.makeUnsafe("automation-ordinary");
+    // Existing Hubs: both wakes carry the Hub heartbeat and stop after 3 failures.
+    harness.automationDefinitions.push({
+      id: mateWakeId,
+      enabled: true,
+      archivedAt: null,
+      prompt: PROJECT_BOT_HEARTBEAT_PROMPT,
+      stopAfterConsecutiveFailures: 3,
+      disabledReason: null,
+    });
+    yield* seedMateProfile(groupId);
+    const repository = yield* ProjectAgentRepository;
+    // The harness gives every Hub the same automation id; the ordinary Hub gets its own.
+    const ordinaryConfig = Option.getOrThrow(yield* repository.getConfig(groupId2));
+    yield* repository.saveConfig(
+      { ...ordinaryConfig, automationId: ordinaryWakeId, revision: ordinaryConfig.revision + 1 },
+      ordinaryConfig.revision,
+    );
+    harness.automationDefinitions.push({
+      id: ordinaryWakeId,
+      enabled: true,
+      archivedAt: null,
+      prompt: PROJECT_BOT_HEARTBEAT_PROMPT,
+      stopAfterConsecutiveFailures: 3,
+      disabledReason: null,
+    });
+    harness.automationUpdateInputs.length = 0;
+
+    yield* service.formatContextPacketForTurn(mateHub.config!.coordinatorThreadId!);
+    yield* service.formatContextPacketForTurn(mateHub.config!.coordinatorThreadId!);
+    yield* service.formatContextPacketForTurn(ordinaryHub.config!.coordinatorThreadId!);
+
+    // One update, on the mate's wake only: the mate prompt, never stopped by failures.
+    assert.deepEqual(harness.automationUpdateInputs, [
+      { id: mateWakeId, prompt: MATE_WAKE_PROMPT, stopAfterConsecutiveFailures: null },
+    ]);
+    const ordinary = harness.automationDefinitions.find((entry) => entry.id === ordinaryWakeId);
+    assert.equal(ordinary?.prompt, PROJECT_BOT_HEARTBEAT_PROMPT);
+    assert.equal(ordinary?.stopAfterConsecutiveFailures, 3);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("runs a mate's wake that failures stopped, but not one the user turned off", () => {
+  const harness = makeTestLayer({ applyAutomationUpdates: true });
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    const overview = yield* configureTestGroup(service, "req-mate-stopped-wake");
+    const wakeId = overview.config!.automationId!;
+    yield* seedMateProfile(groupId);
+    // A wake the user turned off stays off: it gets the mate prompt but does not run.
+    harness.automationDefinitions.push({
+      id: wakeId,
+      enabled: false,
+      archivedAt: null,
+      prompt: PROJECT_BOT_HEARTBEAT_PROMPT,
+      stopAfterConsecutiveFailures: 3,
+      disabledReason: "user",
+    });
+    harness.automationUpdateInputs.length = 0;
+    harness.runNowCalls.length = 0;
+    yield* seedInbox(repository, "inbox-mate-1", "mate-1", "2026-09-20T00:06:00.000Z");
+    yield* service.processPendingWakes(groupId);
+    yield* service.formatContextPacketForTurn(overview.config!.coordinatorThreadId!);
+    assert.equal(harness.runNowCalls.length, 0);
+    assert.deepEqual(harness.automationUpdateInputs, [
+      { id: wakeId, prompt: MATE_WAKE_PROMPT, stopAfterConsecutiveFailures: null },
+    ]);
+
+    // One that 3 failed wakes stopped (before this fix) runs again on the next ended task,
+    // without waiting for a chat turn.
+    harness.automationDefinitions.splice(0, 1, {
+      ...harness.automationDefinitions[0]!,
+      disabledReason: "failures",
+    });
+    harness.automationUpdateInputs.length = 0;
+    yield* service.processPendingWakes(groupId);
+    assert.equal(harness.runNowCalls.length, 1);
+    assert.deepEqual(harness.automationUpdateInputs, [
+      { id: wakeId, prompt: MATE_WAKE_PROMPT, stopAfterConsecutiveFailures: null, enabled: true },
+    ]);
+  }).pipe(Effect.provide(harness.layer));
+});
+
 it.effect("isolates coordinator instructions from member and worker packets", () => {
   const harness = makeTestLayer();
   return Effect.gen(function* () {
@@ -5801,6 +6067,8 @@ it.effect("isolates coordinator instructions from member and worker packets", ()
     const workerPacket = yield* service.formatContextPacketForTurn(workerThreadId);
     assert.equal(workerPacket.includes("welcome message from you"), false);
     assert.include(workerPacket, sectionHeading("Hub tools", "host-policy"));
+    // A worker's thread lives in a repository project: the packet names the hub to remember in.
+    assert.include(workerPacket, `synara_project_remember {projectId: "${groupId}"}`);
     assert.include(workerPacket, sectionHeading("Hub memory index", "hub-records"));
     assert.include(workerPacket, sectionHeading("Assigned Hub task", "server-state"));
     assert.include(workerPacket, "Work item: hub-work-packet");

@@ -9,7 +9,7 @@ import { computerToolInstructions } from "./computerGuidance.ts";
 import { AUTOMATION_AUTHORING_GUIDANCE } from "./automationAuthoringGuidance.ts";
 
 /** Canonical, versioned host policy delivered to every supported provider. */
-export const SYNARA_HARNESS_POLICY_VERSION = "2026-12-09.3";
+export const SYNARA_HARNESS_POLICY_VERSION = "2026-12-13.1";
 export const SYNARA_HARNESS_POLICY_MARKER = `[Synara harness policy ${SYNARA_HARNESS_POLICY_VERSION}]`;
 
 export interface SynaraHarnessCapabilities {
@@ -75,7 +75,7 @@ export function renderSynaraHarnessPolicy(capabilities: SynaraHarnessCapabilitie
   return [
     SYNARA_HARNESS_POLICY_MARKER,
     "You are running inside Synara. Synara is the host and harness for this session.",
-    "For known local files in user-facing Markdown, use readable labels and absolute file URLs, e.g. [config.ts](file:///absolute/path/config.ts). Relative links are only for the session working directory; otherwise use plain text and never invent a path.",
+    "For known local files in user-facing Markdown, use readable labels and absolute file URLs, one file per link, e.g. [config.ts](file:///absolute/path/config.ts). Relative links are only for the session working directory; otherwise use plain text and never invent a path.",
     'Synara collapses progress and tools under "Worked for...". Final responses must restate every needed scope, plan, decision, result, caveat, instruction, or question. Never request approval using "this", "the above", or another collapsed referent.',
     "When a structured user-input tool is available for a genuine decision, prefer it and include all decision context in its question or card.",
     "Waiting: use completion signals (background/task notifications, short tool timeouts). No foreground sleep over 30s, no sleep loops or chained sleeps; bound polls with timeout 60 or less.",

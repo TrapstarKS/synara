@@ -143,6 +143,12 @@ const HANDLED_RELEASED_DIVERGENCES: readonly MigrationLineageAllowance[] = [
   { id: 151, name: "InboxChatRecaps" },
   // Upstream v2.0.0 appended 152; the fork carries it at 192 (guarded, idempotent).
   { id: 152, name: "ImportedScopedAuth" },
+  // Upstream v2.1.0 appended 153–156; the fork carries them at 193–196 (guarded by
+  // columnExists or IF NOT EXISTS, so a fork-lineage replay from 185 is a no-op).
+  { id: 153, name: "ArchivedAntigravityUsageIdentity" },
+  { id: 154, name: "AutomationWatchGate" },
+  { id: 155, name: "MateMemoryCapture" },
+  { id: 156, name: "ShellSnapshotRevision" },
 ];
 
 const entriesBlockPattern = /export const migrationEntries\s*=\s*\[([\s\S]*?)\]\s*as const;/u;

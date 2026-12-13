@@ -1,4 +1,5 @@
 import { ProjectId, ThreadId, TurnId, type OrchestrationCommand } from "@synara/contracts";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Effect, Scope } from "effect";
 import { describe, expect, it } from "vitest";
 
@@ -164,6 +165,7 @@ describe("server boot resume", () => {
       }).pipe(
         Effect.provideService(OrchestrationEngineService, engine as never),
         Effect.provide(SqlitePersistenceMemory),
+        Effect.provide(NodeServices.layer),
       ),
     );
 

@@ -991,6 +991,7 @@ describe("reconcileRestartStuckTurns selection", () => {
             dispatch,
           } as never),
           Effect.provideService(ProjectionSnapshotQuery, {
+            getThreadRestartContextById: () => Effect.fail(new Error("invalid old task")),
             getThreadDetailById,
             listTaskLifecycleActivitiesByThreads: () => Effect.succeed([]),
           } as never),
@@ -1041,22 +1042,19 @@ describe("reconcileRestartStuckTurns selection", () => {
       createdAt: beforeBoot,
     };
     const dispatch = vi.fn(() => Effect.void);
-    const getThreadDetailById = vi.fn(() =>
+    const getThreadRestartContextById = vi.fn(() =>
       Effect.succeed(
         Option.some({
           ...thread,
-          // Detail tail no longer includes the old notice, only newer activity.
           activities: [
             {
-              id: EventId.makeUnsafe("tail-activity"),
-              tone: "info" as const,
-              kind: "turn.completed",
-              summary: "Turn completed",
-              payload: {},
-              turnId: null,
-              sequence: 500,
-              createdAt: beforeBoot,
+              ...oldNotice,
+              id: EventId.makeUnsafe("late-progress"),
+              kind: "task.updated",
+              payload: { taskId: "orphan-bg-1", status: "running" },
+              sequence: 600,
             },
+            oldNotice,
           ],
         }),
       ),
@@ -1064,24 +1062,8 @@ describe("reconcileRestartStuckTurns selection", () => {
     const idleThreads = Array.from({ length: 100 }, (_, index) =>
       makeThread(`idle-${index}`, { activities: [] }),
     );
-    const listTaskLifecycleActivitiesByThreads = vi.fn(
-      (threadIds: ReadonlyArray<ThreadId>, mode?: "discovery") =>
-        Effect.succeed(
-          !threadIds.includes(thread.id)
-            ? []
-            : mode === "discovery"
-              ? [oldNotice]
-              : [
-                  oldNotice,
-                  {
-                    ...oldNotice,
-                    id: EventId.makeUnsafe("late-progress"),
-                    kind: "task.updated",
-                    payload: { taskId: "orphan-bg-1", status: "running" },
-                    sequence: 600,
-                  },
-                ],
-        ),
+    const listTaskLifecycleActivitiesByThreads = vi.fn((threadIds: ReadonlyArray<ThreadId>) =>
+      Effect.succeed(threadIds.includes(thread.id) ? [oldNotice] : []),
     );
     await Effect.runPromise(
       reconcileRestartStuckTurns.pipe(
@@ -1096,7 +1078,7 @@ describe("reconcileRestartStuckTurns selection", () => {
           dispatch,
         } as never),
         Effect.provideService(ProjectionSnapshotQuery, {
-          getThreadDetailById,
+          getThreadRestartContextById,
           listTaskLifecycleActivitiesByThreads,
         } as never),
         Effect.provideService(ProjectionPendingInteractionRepository, {
@@ -1111,9 +1093,8 @@ describe("reconcileRestartStuckTurns selection", () => {
     expect(listTaskLifecycleActivitiesByThreads.mock.calls).toEqual([
       [idleThreads.map(({ id }) => id), "discovery"],
       [[thread.id], "discovery"],
-      [[thread.id], undefined],
     ]);
-    expect(getThreadDetailById).toHaveBeenCalledExactlyOnceWith(thread.id);
+    expect(getThreadRestartContextById).toHaveBeenCalledExactlyOnceWith(thread.id);
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         type: "thread.activity.append",

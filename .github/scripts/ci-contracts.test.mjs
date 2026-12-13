@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+const requireFromScripts = createRequire(new URL("../../scripts/package.json", import.meta.url));
+const yaml = requireFromScripts("yaml");
 const workflow = read("../workflows/ci.yml");
 const setup = read("../actions/setup-workspace/action.yml");
 const gate = workflow.match(
@@ -129,6 +134,54 @@ ${root.scripts.postinstall}`,
     ]);
   }
 });
+test("AppSnap release builds require an exact toolchain hit and intact bytes", () => {
+  const action = yaml.parse(read("../actions/appsnap-helper/action.yml"));
+  const steps = action.runs.steps;
+  const restore = steps.find((step) => step.id === "restore");
+  const select = steps.find((step) => step.name === "Select exact AppSnap build");
+  const compile = steps.find((step) => step.id === "compile");
+  const save = steps.find((step) => step.uses?.startsWith("actions/cache/save@"));
+  assert.equal(action.inputs["save-cache"].default, "false");
+  assert.ok(compile.if.includes("inputs.save-cache == 'true'"));
+  assert.ok(compile.if.includes("github.event.repository.default_branch"));
+  assert.equal(save.if, "steps.compile.outcome == 'success'");
+  assert.equal(save.with.key, "${{ steps.restore.outputs.cache-primary-key }}");
+  assert.equal(save.with.path, restore.with.path);
+  assert.equal(select.if, "steps.restore.outputs.cache-hit == 'true'");
+  assert.equal(restore.with["restore-keys"], undefined);
+  for (const input of [
+    "runner.arch",
+    "steps.toolchain.outputs.digest",
+    "apps/desktop/native/appsnap/*.swift",
+    "build-appsnap-helper.mjs",
+    "native-build-cache.mjs",
+    ".github/actions/appsnap-helper/action.yml",
+  ])
+    assert.ok(restore.with.key.includes(input), input);
+
+  const root = mkdtempSync(join(tmpdir(), "appsnap-release-"));
+  try {
+    const dir = join(root, "appsnap-release");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "helper"), "fixture", { mode: 0o755 });
+    writeFileSync(join(dir, "helper.build.json"), "{}");
+    const env = { ...process.env, RUNNER_TEMP: root, GITHUB_ENV: join(root, "env") };
+    const check = () => spawnSync("bash", ["-eo", "pipefail", "-c", select.run], { env }).status;
+    execFileSync("bash", ["-ec", "shasum -a 256 helper helper.build.json > helper.sha256"], {
+      cwd: dir,
+    });
+    assert.equal(check(), 0);
+    assert.ok(readFileSync(env.GITHUB_ENV, "utf8").includes("SYNARA_APPSNAP_RELEASE_HELPER="));
+    writeFileSync(join(dir, "helper"), "changed");
+    assert.notEqual(check(), 0);
+    writeFileSync(join(dir, "helper"), "fixture");
+    writeFileSync(join(dir, "helper.build.json"), "changed");
+    assert.notEqual(check(), 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("caches restore in every consumer and save from one owner per key", () => {
   const steps = Object.fromEntries(
     setup

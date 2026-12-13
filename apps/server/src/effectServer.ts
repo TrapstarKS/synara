@@ -52,7 +52,7 @@ import {
   captureCrashResumeRecord,
   persistCrashResumeRecord,
   type QuitResumeRecordRead,
-  readQuitResumeRecord,
+  readPendingQuitResumeRecord,
   resumeQuitInterruptedChats,
   resumeRestartContinuations,
 } from "./orchestration/quitResume";
@@ -207,7 +207,11 @@ export function resumeInterruptedWorkAfterBoot(input: {
   readonly continueThreadsAfterRestart: boolean;
   readonly bootId: string;
   readonly restartReconciledAt: string;
-}): Effect.Effect<void, never, OrchestrationEngineService | SqlClient.SqlClient> {
+}): Effect.Effect<
+  void,
+  never,
+  OrchestrationEngineService | SqlClient.SqlClient | FileSystem.FileSystem
+> {
   return resumeQuitInterruptedChats(input.quitResumeRecord, input.bootId).pipe(
     Effect.andThen(
       resumeRestartContinuations({
@@ -340,7 +344,7 @@ export const createEffectServer = Effect.fn(function* (
       subscriptionsScope,
     }),
   );
-  const previousResumeRecord = yield* readQuitResumeRecord(config.quitResumeStatePath);
+  const previousResumeRecord = yield* readPendingQuitResumeRecord(config.quitResumeStatePath);
   let inMemoryCrashResume: QuitResumeRecordRead = { kind: "absent" };
   // #154: turns this boot's reconciliation cut that may continue on their own.
   const bootId = randomUUID();

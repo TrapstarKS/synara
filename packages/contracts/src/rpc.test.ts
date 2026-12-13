@@ -111,6 +111,7 @@ describe("WS RPC contracts", () => {
     expect([...WsPeersRpcGroup.requests.keys()].toSorted()).toEqual([
       "peers.acceptRequest",
       "peers.add",
+      "peers.createPairingLink",
       "peers.declineRequest",
       "peers.list",
       "peers.listRequests",

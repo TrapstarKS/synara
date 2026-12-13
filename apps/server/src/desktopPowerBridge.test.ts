@@ -94,6 +94,8 @@ describe("reconcileOnDesktopWake", () => {
           getThreadDetailById: (threadId: ThreadId) =>
             Effect.sync(() => Option.fromNullishOr(threads.find((t) => t.id === threadId))),
           listTaskLifecycleActivitiesByThreads: () => Effect.succeed([]),
+          // Upstream's single-read restart context; none falls back to the detail read.
+          getThreadRestartContextById: () => Effect.succeed(Option.none()),
         } as never),
         Effect.provideService(ProjectionPendingInteractionRepository, {
           listUnsettled: () => Effect.succeed([]),

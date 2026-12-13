@@ -24,6 +24,10 @@
       "types": "./src/hostUsage.ts",
       "import": "./src/hostUsage.ts"
     },
+    "./releaseHistory": {
+      "types": "./src/releaseHistory.ts",
+      "import": "./src/releaseHistory.ts"
+    },
     "./projectImport": {
       "types": "./src/projectImport.ts",
       "import": "./src/projectImport.ts"
@@ -229,8 +233,8 @@
       "import": "./src/Net.ts"
     },
     "./KeyedDrainableWorker": {
-      "types": "./src/KeyedDrainableWorker.ts",
-      "import": "./src/KeyedDrainableWorker.ts"
+      "types": "./src/DrainableWorker.ts",
+      "import": "./src/DrainableWorker.ts"
     },
     "./DrainableWorker": {
       "types": "./src/DrainableWorker.ts",
@@ -591,6 +595,10 @@
     "./cloudflared": {
       "types": "./src/cloudflared.ts",
       "import": "./src/cloudflared.ts"
+    },
+    "./remotePairing": {
+      "types": "./src/remotePairing.ts",
+      "import": "./src/remotePairing.ts"
     },
     "./groupThreadState": {
       "types": "./src/groupThreadState.ts",

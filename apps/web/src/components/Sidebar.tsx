@@ -201,7 +201,7 @@ import { formatRelativeTime } from "../lib/relativeTime";
 import {
   isMacNavigatorPlatform,
   newCommandId,
-  newMessageId,
+  newProjectId,
   newThreadId,
   randomUUID,
 } from "../lib/utils";
@@ -276,7 +276,7 @@ import {
   readNativeApiServerCapability,
 } from "../nativeApi";
 import { isHomeChatContainerProject, prewarmHomeChatProject } from "../lib/chatProjects";
-import { createGroupProject, isGroupContainerProject } from "../lib/groupProjects";
+import { createGroupProject, isGroupContainerProject, postGroupPickup } from "../lib/groupProjects";
 import { useProjectEnvironmentStore } from "../projectEnvironmentStore";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { useLatestProjectStore } from "../latestProjectStore";
@@ -375,6 +375,7 @@ import {
   SidebarThreadRowContent,
   type SidebarThreadTerminalStatus,
 } from "./SidebarThreadRowContent";
+import { resolveDraftFallbackModelSelection } from "../lib/draftFallbackModelSelection";
 import { SidebarGroupsSurface } from "./SidebarGroupsSurface";
 import {
   activateThreadWhenHydrated,
@@ -3874,38 +3875,20 @@ export default function Sidebar() {
   // when moving a thread into a configured group).
   const postGroupPickupMessage = useCallback(
     async (coordinatorThreadId: ThreadId, text: string): Promise<boolean> => {
-      const api = readNativeApi();
-      if (!api) return false;
-      // Run the coordinator under its configured runtime mode — never a
-      // blanket full-access turn.
-      const runtimeMode =
-        useStore.getState().threadShellById?.[coordinatorThreadId]?.runtimeMode ??
-        "approval-required";
-      try {
-        await api.orchestration.dispatchCommand({
-          type: "thread.turn.start",
-          commandId: newCommandId(),
-          threadId: coordinatorThreadId,
-          message: {
-            messageId: newMessageId(),
-            role: "user",
-            text,
-            attachments: [],
-          },
-          runtimeMode,
-          interactionMode: "default",
-          createdAt: new Date().toISOString(),
-        });
-        return true;
-      } catch (error) {
-        toastManager.add({
-          type: "error",
-          title: t("workspace:couldNotNotifyTheCoordinator"),
-          description:
-            error instanceof Error ? error.message : t("common:proposedPlan_unknownError"),
-        });
-        return false;
-      }
+      return postGroupPickup(
+        coordinatorThreadId,
+        text,
+        t("workspace:hubVerifyPickup"),
+        (error, retry) => {
+          toastManager.add({
+            type: "error",
+            title: t("workspace:couldNotNotifyTheCoordinator"),
+            description:
+              error instanceof Error ? error.message : t("common:proposedPlan_unknownError"),
+            actionProps: { children: t("workspace:hubCheckRetry"), onClick: () => void retry() },
+          });
+        },
+      );
     },
     [t],
   );
@@ -3914,9 +3897,27 @@ export default function Sidebar() {
     async (thread: Thread) => {
       const api = readNativeApi();
       if (!api?.projectAgent) return;
+      const repo = useStore.getState().projects.find((project) => project.id === thread.projectId);
+      if (
+        !repo ||
+        !(await api.dialogs.confirm(
+          t("workspace:confirmNewHubHandoff", {
+            repo: repo.name,
+            hub: thread.title ?? t("workspace:newHub"),
+          }),
+        )) ||
+        api !== readNativeApi()
+      )
+        return;
+      const requestedId = newProjectId();
       const groupId = await createGroupProject({
+        projectId: requestedId,
         title: thread.title ?? t("workspace:newHub"),
       }).catch(() => null);
+      if (groupId && groupId !== requestedId) {
+        toastManager.add({ type: "error", title: t("workspace:hubDuplicate") });
+        return;
+      }
       if (!groupId) {
         toastManager.add({
           type: "error",
@@ -3925,6 +3926,7 @@ export default function Sidebar() {
         });
         return;
       }
+      if (api !== readNativeApi()) return;
       const overview = await api.projectAgent
         .linkProject({
           requestId: randomUUID(),
@@ -3942,7 +3944,7 @@ export default function Sidebar() {
       setProjectAgentDialogState({
         projectId: groupId,
         mode: "onboarding",
-        firstMessage: hubPickupMessageText(thread),
+        ...(overview ? { firstMessage: hubPickupMessageText(thread) } : {}),
         discardable: true,
       });
     },
@@ -3952,6 +3954,18 @@ export default function Sidebar() {
     async (thread: Thread, targetGroupProjectId: ProjectId) => {
       const api = readNativeApi();
       if (!api?.projectAgent) return;
+      const projects = useStore.getState().projects;
+      const hub = projects.find((project) => project.id === targetGroupProjectId);
+      const repo = projects.find((project) => project.id === thread.projectId);
+      if (
+        !hub ||
+        !repo ||
+        !(await api.dialogs.confirm(
+          t("workspace:confirmHubHandoff", { hub: hub.name, repo: repo.name }),
+        )) ||
+        api !== readNativeApi()
+      )
+        return;
       // The server links the repository and starts the coordinator's pickup turn.
       const moved = await api.projectAgent
         .moveThreadToHub({
@@ -4155,7 +4169,7 @@ export default function Sidebar() {
               },
               ...eligibleGroups.map((project, index) => ({
                 id: `move-to-group:${project.id}`,
-                label: t("workspace:moveTo", { value0: project.name }),
+                label: t("workspace:continueInHubNamed", { name: project.name }),
                 icon: THREAD_CONTEXT_MENU_ICONS.group,
                 separatorBefore: index === 0,
               })),
@@ -8993,6 +9007,32 @@ export default function Sidebar() {
   const editProjectDialogProject = editProjectDialog
     ? (projectById.get(editProjectDialog.projectId) ?? null)
     : null;
+  const openNewCoordinator = (coordinatorThreadId: ThreadId) => {
+    pendingCoordinatorActivationRef.current?.cancel();
+    pendingCoordinatorActivationRef.current = {
+      pathname,
+      cancel: activateThreadWhenHydrated({
+        hasThread: () =>
+          useStore.getState().sidebarThreadSummaryById[coordinatorThreadId] !== undefined,
+        subscribe: (listener) => useStore.subscribe(listener),
+        // The sidebar intent path resolves against the summary map captured at
+        // render time; a thread created by this dialog hydrates later, so wait
+        // for its row and then open it directly.
+        activate: () => {
+          prewarmThreadDetailForIntent(coordinatorThreadId);
+          setOptimisticActiveThreadId(coordinatorThreadId);
+          setSelectionAnchor(coordinatorThreadId);
+          openChatThreadPage(coordinatorThreadId);
+          rememberLastThreadRouteNow({ threadId: coordinatorThreadId });
+          void navigate({
+            to: "/$threadId",
+            params: { threadId: coordinatorThreadId },
+            search: (previous) => ({ ...previous, splitViewId: undefined }),
+          });
+        },
+      }),
+    };
+  };
   const projectAgentDialogProject = projectAgentDialogState
     ? (projectById.get(projectAgentDialogState.projectId) ?? null)
     : null;
@@ -9311,6 +9351,11 @@ export default function Sidebar() {
 
                   {isOnGroups ? (
                     <SidebarGroupsSurface
+                      defaultModelSelection={resolveDraftFallbackModelSelection({
+                        projectDefault: null,
+                        newChatDefault,
+                      })}
+                      onCreated={openNewCoordinator}
                       groupProjects={groupProjects}
                       remoteProjects={[
                         ...remoteGroupProjects.map((entry) => (
@@ -10283,31 +10328,7 @@ export default function Sidebar() {
                 void postGroupPickupMessage(coordinatorThreadId, firstMessage);
               }
               if (coordinatorThreadId) {
-                pendingCoordinatorActivationRef.current?.cancel();
-                pendingCoordinatorActivationRef.current = {
-                  pathname,
-                  cancel: activateThreadWhenHydrated({
-                    hasThread: () =>
-                      useStore.getState().sidebarThreadSummaryById[coordinatorThreadId] !==
-                      undefined,
-                    subscribe: (listener) => useStore.subscribe(listener),
-                    // The sidebar intent path resolves against the summary map captured at
-                    // render time; a thread created by this dialog hydrates later, so wait
-                    // for its row and then open it directly.
-                    activate: () => {
-                      prewarmThreadDetailForIntent(coordinatorThreadId);
-                      setOptimisticActiveThreadId(coordinatorThreadId);
-                      setSelectionAnchor(coordinatorThreadId);
-                      openChatThreadPage(coordinatorThreadId);
-                      rememberLastThreadRouteNow({ threadId: coordinatorThreadId });
-                      void navigate({
-                        to: "/$threadId",
-                        params: { threadId: coordinatorThreadId },
-                        search: (previous) => ({ ...previous, splitViewId: undefined }),
-                      });
-                    },
-                  }),
-                };
+                openNewCoordinator(coordinatorThreadId);
               }
             }}
           />

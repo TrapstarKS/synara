@@ -39,6 +39,14 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+      - name: Prepare the release Swift helper
+        if: runner.os == 'macOS'
+        uses: ./.github/actions/appsnap-helper
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+        with:
+          save-cache: "true"
+
   # Release tags restore this catalog on Linux by exact key and compile on
   # macOS 26 only on a miss. The key binds the Icon Composer source bytes, the
   # actool arguments and the pinned Xcode; it cannot observe the macOS 26 image

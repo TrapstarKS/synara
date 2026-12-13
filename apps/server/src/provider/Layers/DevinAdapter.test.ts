@@ -27,6 +27,7 @@ import { AcpRequestError, AcpTransportError } from "../acp/AcpErrors.ts";
 import { ProviderAdapterProcessError } from "../Errors.ts";
 import { ServerConfig } from "../../config.ts";
 import * as AcpErrors from "../acp/AcpErrors.ts";
+import { scopeAcpRuntimeItemIdForTurn } from "../acp/AcpAdapterSessionSupport.ts";
 import type { AcpSessionRuntimeShape } from "../acp/AcpSessionRuntime.ts";
 import {
   TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK,
@@ -56,7 +57,6 @@ import {
   resolveDevinStartModel,
   resolveDevinToolCallUpdatedTurnId,
   resolveRequestedModeId,
-  scopeDevinRuntimeItemIdForTurn,
   resolveDevinAdapterTimeouts,
 } from "./DevinAdapter.ts";
 
@@ -530,7 +530,7 @@ describe("Devin wedge auto-recovery", () => {
           expect.objectContaining({
             type: "item.completed",
             turnId: turn.turnId,
-            itemId: scopeDevinRuntimeItemIdForTurn(turn.turnId, "recovery-agent-call"),
+            itemId: scopeAcpRuntimeItemIdForTurn("devin", turn.turnId, "recovery-agent-call"),
           }),
         );
       }).pipe(Effect.scoped, Effect.provide(makeWedgeTestLayer(factory))),
@@ -1668,7 +1668,8 @@ describe("Devin adapter lifecycle", () => {
           expect.objectContaining({
             type: "item.completed",
             turnId: "original-replayed-turn",
-            itemId: scopeDevinRuntimeItemIdForTurn(
+            itemId: scopeAcpRuntimeItemIdForTurn(
+              "devin",
               TurnId.makeUnsafe("original-replayed-turn"),
               "replayed-done-agent-call",
             ),
@@ -3876,7 +3877,7 @@ it("routes late child tools, text and completion to the launch turn after a new 
       expect(events).toContainEqual(
         expect.objectContaining({
           type: "item.completed",
-          itemId: scopeDevinRuntimeItemIdForTurn(first.turnId, "early-child-message"),
+          itemId: scopeAcpRuntimeItemIdForTurn("devin", first.turnId, "early-child-message"),
         }),
       );
       yield* advanceTimers(100);
@@ -3908,7 +3909,7 @@ it("routes late child tools, text and completion to the launch turn after a new 
           type: "item.completed",
           turnId: first.turnId,
           providerRefs: refs,
-          itemId: scopeDevinRuntimeItemIdForTurn(first.turnId, "child-message"),
+          itemId: scopeAcpRuntimeItemIdForTurn("devin", first.turnId, "child-message"),
         }),
       );
       yield* adapter.stopSession(threadId);
@@ -4543,7 +4544,7 @@ it.each(["stop", "exit"] as const)(
         const completion = events.findIndex(
           (event) =>
             event.type === "item.completed" &&
-            event.itemId === scopeDevinRuntimeItemIdForTurn(turn.turnId, "child-message"),
+            event.itemId === scopeAcpRuntimeItemIdForTurn("devin", turn.turnId, "child-message"),
         );
         const terminal = events.findIndex((event) => event.type === "session.exited");
         expect(completion).toBeGreaterThanOrEqual(0);

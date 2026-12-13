@@ -11,6 +11,7 @@ import {
   resolvePrStatePresentation,
   resolveIssueStatePresentation,
 } from "../components/pullRequest/pullRequestStatePresentation";
+import { SettingsSection } from "../components/settings/SettingsPanelPrimitives";
 
 afterEach(() => setLanguagePreference("system"));
 
@@ -41,8 +42,7 @@ describe("locale-aware presentation", () => {
   });
 });
 
-it("keeps project names that match translation keys unchanged in settings groups", async () => {
-  const { SettingsSection } = await import("../components/settings/SettingsPanelPrimitives");
+it("keeps project names that match translation keys unchanged in settings groups", () => {
   setLanguagePreference("zh-CN");
   expect(
     renderToStaticMarkup(

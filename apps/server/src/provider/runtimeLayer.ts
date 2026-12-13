@@ -93,6 +93,7 @@ export function makeServerProviderLayer(
       options.agentGatewayCredentialsLayer ?? AgentGatewayCredentialsWithSecretsLive;
     // Provider turn inactivity timeouts follow Settings (upstream #2518).
     const settingsLayer = Layer.succeed(ServerSettingsService, serverSettings);
+    const providerHealthLayer = ProviderHealthLive.pipe(Layer.provide(settingsLayer));
     const timedAdapterOptions = {
       ...watchdogOptions,
       ...(nativeEventLogger ? { nativeEventLogger } : {}),
@@ -104,7 +105,12 @@ export function makeServerProviderLayer(
     // so both sides share one registry.
     const claudeAdapterLayer = makeClaudeAdapterLive(
       nativeEventLogger ? { nativeEventLogger } : undefined,
-    ).pipe(Layer.provide(agentGatewayCredentialsLayer), Layer.provide(TrapFastWorkerSlotsLive));
+    ).pipe(
+      Layer.provide(agentGatewayCredentialsLayer),
+      Layer.provide(TrapFastWorkerSlotsLive),
+      // The Claude adapter reads provider health when it is available (upstream).
+      Layer.provide(providerHealthLayer),
+    );
     const openCodeAdapterLayer = makeOpenCodeAdapterLive({
       ...(nativeEventLogger ? { nativeEventLogger } : {}),
       resolveServerPassword: resolveProviderServerPassword,
@@ -179,13 +185,7 @@ export function makeServerProviderLayer(
       Layer.provide(Layer.succeed(ServerConfig, serverConfig)),
     );
     const providerDiscoveryLayer = ProviderDiscoveryServiceLive.pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          adapterRegistryLayer,
-          ProviderHealthLive.pipe(Layer.provide(settingsLayer)),
-          settingsLayer,
-        ),
-      ),
+      Layer.provide(Layer.mergeAll(adapterRegistryLayer, providerHealthLayer, settingsLayer)),
     );
     return Layer.mergeAll(
       providerServiceLayer,

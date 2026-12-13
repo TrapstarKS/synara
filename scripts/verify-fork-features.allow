@@ -46,3 +46,31 @@ DROPPED_FORK_TEST apps/server/src/serverSettings.test.ts::points Beta-only provi
 LOST_TEST apps/server/src/decisions/Layers/DecisionRepository.test.ts::upserts, lists by project, revives and soft-deletes resolvers
 LOST_TEST apps/server/src/decisions/Layers/DecisionService.test.ts::grants by project, role, bots and enabled; a refused key is never active
 LOST_TEST apps/server/src/decisions/Layers/DecisionService.test.ts::keeps a bot card thread to a granted project (DEC-21)
+
+# Upstream merge 2.1.0 (8edf075a6): every entry below is an upstream test or export that
+# upstream itself rewrote or removed; none is fork-only behavior.
+# Upstream d12249441 "make quitting fast and ask only while chats are running" replaced the
+# quit handshake: an idle desktop quits without a question (covered by "quits a desktop with
+# nothing running without showing a question"), the platform presentation helper and the
+# window-close guard are gone, and the localized running-chat case is "asks in the chosen
+# language while a chat is running ($locale)". The fork's readyRunningCount() install-on-quit
+# gate is ported onto the new handshake and keeps its own tests.
+DROPPED_FORK_TEST apps/desktop/src/confirmDialog.test.ts::guardDesktopWindowClose
+LOST_TEST apps/desktop/src/confirmDialog.test.ts::resolves a translated close message when closing, after a language change
+LOST_TEST apps/desktop/src/runningChatsQuitGuard.test.ts::uses the in-app dialog on every desktop platform
+LOST_TEST apps/web/src/components/RunningChatsQuitCoordinator.browser.tsx::requires localized confirmation for an idle quit ($locale), supports Escape, and asks again after cancel
+# Still defined and used in the module; upstream made it module-private.
+LOST_EXPORT apps/web/src/components/RunningChatsQuitCoordinator.tsx::stopRunningChatsForDesktopQuit
+# Upstream 6444e8d18 renamed it to "... expired claim blocker ..." and now recovers the
+# "expired turn start" case the fork's rewrite added, so the same scenarios stay covered.
+DROPPED_FORK_TEST apps/server/src/orchestration/Layers/ProviderCommandReactor.deliveryRecovery.test.ts::reconciles only an expired interrupt claim blocker at startup: $scenario ($sessionStatus session)
+# Upstream 6444e8d18 settles a turn start left claimed by an earlier server process
+# without replay once no runtime or projected turn owns the thread, instead of keeping it
+# uncertain (which quarantined the thread forever). The fork's monolithic copies now carry
+# upstream's versions: "REL-01B gate: recovers an expired external turn-start claim without
+# replaying it" and "reconciles only expired claim blockers at startup: ...". The fork's
+# automatic-wake variant asserts the same no-replay settlement as "settles a previously
+# claimed wake without replay during restart recovery".
+LOST_TEST apps/server/src/orchestration/Layers/ProviderCommandReactor.test.ts::keeps a previously claimed wake uncertain during restart recovery
+LOST_TEST apps/server/src/orchestration/Layers/ProviderCommandReactor.test.ts::REL-01B gate: quarantines an expired external turn-start claim without replaying it
+LOST_TEST apps/server/src/orchestration/Layers/ProviderCommandReactor.test.ts::reconciles only an expired interrupt claim blocker at startup: $scenario ($sessionStatus session)

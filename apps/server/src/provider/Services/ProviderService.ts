@@ -53,6 +53,7 @@ import type { ProviderAdapterShape } from "./ProviderAdapter.ts";
 import type { PersistedProviderRuntimeEvent } from "../../persistence/Services/ProviderRuntimeEvents.ts";
 import type {
   ProviderAdapterCapabilities,
+  ProviderInteractiveChat,
   ProviderTurnDispatchOptions,
 } from "./ProviderAdapter.ts";
 
@@ -78,6 +79,8 @@ export interface ProviderSessionStartOutcome {
 }
 
 export interface ProviderSessionStartOutcomeOptions {
+  /** A direct user chat turn requested this launch. Background starts omit it. */
+  readonly interactiveChat?: ProviderInteractiveChat;
   /**
    * Persist a pending transcript bootstrap when this start cannot restore
    * provider-native context, even if no native resume was attempted. A failed
@@ -390,6 +393,8 @@ export interface ProviderServiceShape {
    */
   readonly prewarmSession?: (input: {
     readonly threadId: ThreadId;
+    /** The project's main checkout when the thread runs in a linked worktree. */
+    readonly projectRoot?: string;
   }) => Effect.Effect<boolean, ProviderServiceError>;
 
   /**

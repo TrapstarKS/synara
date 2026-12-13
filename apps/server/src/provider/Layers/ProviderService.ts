@@ -86,6 +86,7 @@ import {
 } from "../Errors.ts";
 import type {
   ProviderAdapterShape,
+  ProviderInteractiveChat,
   ProviderTurnDispatchOptions,
 } from "../Services/ProviderAdapter.ts";
 import { ProviderAdapterRegistry } from "../Services/ProviderAdapterRegistry.ts";
@@ -189,8 +190,8 @@ export interface ProviderServiceLiveOptions {
   ) => Effect.Effect<boolean, ProviderValidationError>;
 }
 
-const DEFAULT_PROVIDER_RUNTIME_IDLE_STOP_MS = 10 * 60 * 1000;
-const DEFAULT_MAX_IDLE_PROVIDER_RUNTIMES = 2;
+const DEFAULT_PROVIDER_RUNTIME_IDLE_STOP_MS = 90 * 1000;
+const DEFAULT_MAX_IDLE_PROVIDER_RUNTIMES = 1;
 // A runtime is idle-ready from startup until its first turn is sent, which for
 // a batch of delegated threads can be a few seconds. Evicting it in that window
 // restarts it, and a restart racing the first turn can kill that turn.
@@ -2612,6 +2613,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
     const recoverSessionForThread = (input: {
       readonly binding: ProviderRuntimeBinding;
       readonly operation: string;
+      readonly interactiveChat?: ProviderInteractiveChat;
     }) =>
       Effect.gen(function* () {
         const threadId = input.binding.threadId;
@@ -2854,6 +2856,9 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             const resumeStartInput = {
               threadId,
               provider: resolved.instance.driver,
+              ...(resolved.instance.driver === "claudeAgent" && input.interactiveChat
+                ? { interactiveChat: input.interactiveChat }
+                : {}),
               providerInstanceId: resolved.instance.instanceId,
               lifecycleGeneration: lease.generation,
               ...(persistedCwd ? { cwd: persistedCwd } : {}),
@@ -3129,6 +3134,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
       readonly threadId: ThreadId;
       readonly operation: string;
       readonly allowRecovery: boolean;
+      readonly interactiveChat?: ProviderInteractiveChat;
       /** Stop/cleanup paths must still route sessions of disabled instances. */
       readonly allowDisabled?: boolean;
       /**
@@ -3295,6 +3301,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
           adapter: yield* recoverSessionForThread({
             binding,
             operation: input.operation,
+            ...(input.interactiveChat ? { interactiveChat: input.interactiveChat } : {}),
           }),
           providerInstanceId: routedProviderInstanceId,
           isActive: true,
@@ -3685,6 +3692,9 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                 }
                 const resolvedAdapterStartInput = {
                   ...adapterStartInput,
+                  ...(resolved.instance.driver === "claudeAgent" && outcomeOptions?.interactiveChat
+                    ? { interactiveChat: outcomeOptions.interactiveChat }
+                    : {}),
                   provider: resolved.instance.driver,
                   providerInstanceId: resolved.instance.instanceId,
                   enableComputerControl: effectiveComputerControl,
@@ -4689,6 +4699,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
               threadId: input.threadId,
               operation: "ProviderService.sendTurn",
               allowRecovery: true,
+              ...(options?.interactiveChat ? { interactiveChat: options.interactiveChat } : {}),
             });
             const routeValidationError = validateModelSelectionMatchesRoute({
               operation: "ProviderService.sendTurn",
@@ -4774,6 +4785,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
               threadId: input.threadId,
               operation: "ProviderService.steerTurn",
               allowRecovery: options?.expectedTurnId === undefined,
+              ...(options?.interactiveChat ? { interactiveChat: options.interactiveChat } : {}),
             });
             if (
               !routed.adapter.steerTurn ||
@@ -6547,6 +6559,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             draftPrewarmHolder = { threadId, instanceId, adapter };
             return yield* adapter.prewarmSession({
               ...parsed,
+              ...(driver === "claudeAgent" ? { interactiveChat: {} } : {}),
               threadId,
               provider: driver,
               providerInstanceId: instanceId,
@@ -6589,6 +6602,8 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                 threadId: input.threadId,
                 operation: "ProviderService.prewarmSession",
                 allowRecovery: true,
+                // The turn that adopts this process sends the same origin.
+                interactiveChat: input.projectRoot ? { projectRoot: input.projectRoot } : {},
               });
               return true;
             }),

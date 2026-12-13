@@ -208,6 +208,10 @@ import SynMateMessageStateMigration from "./Migrations/149_SynMateMessageState.t
 import SynMateApprovalRulesMigration from "./Migrations/150_SynMateApprovalRules.ts";
 import InboxChatRecapsMigration from "./Migrations/151_InboxChatRecaps.ts";
 import ImportedScopedAuthMigration from "./Migrations/152_ImportedScopedAuth.ts";
+import ArchivedAntigravityUsageIdentityMigration from "./Migrations/153_ArchivedAntigravityUsageIdentity.ts";
+import AutomationWatchGateMigration from "./Migrations/154_AutomationWatchGate.ts";
+import MateMemoryCaptureMigration from "./Migrations/155_MateMemoryCapture.ts";
+import ShellSnapshotRevisionMigration from "./Migrations/156_ShellSnapshotRevision.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -422,8 +426,8 @@ export const migrationEntries = [
   // Upstream v1.8.x migrations (through upstream 0682a6cbb), appended after the fork lineage
   // (files keep upstream numbering 147..151, which the fork already used for other migrations).
   // 185 and 186 are reserved for hub messaging. When they land, the tracker gap makes
-  // reconcileMigrationLineage replay 185.. on databases that already ran 187-191, so these
-  // five must stay idempotent (CREATE ... IF NOT EXISTS, guarded ADD COLUMN).
+  // reconcileMigrationLineage replay 185.. on databases that already ran 187 onward, so these
+  // migrations must stay idempotent (CREATE ... IF NOT EXISTS, guarded ADD COLUMN).
   // An upstream v1.5+ database records AccountUsageSync at 136, which
   // classifyAccountMigrationLineage rejects before any tracker change, so it fails closed
   // instead of replaying these at their fork IDs. The same holds for 192.
@@ -434,6 +438,13 @@ export const migrationEntries = [
   [191, "InboxChatRecaps", InboxChatRecapsMigration],
   // Upstream 152 (v2.0.0), guarded by column checks so the 185.. replay stays a no-op.
   [192, "ImportedScopedAuth", ImportedScopedAuthMigration],
+  // Upstream 153-156 (v2.1.0, through upstream 8edf075a6), appended after the fork lineage
+  // (files keep upstream numbering). Each is guarded (columnExists / IF NOT EXISTS) so the
+  // 185.. replay described above stays a no-op.
+  [193, "ArchivedAntigravityUsageIdentity", ArchivedAntigravityUsageIdentityMigration],
+  [194, "AutomationWatchGate", AutomationWatchGateMigration],
+  [195, "MateMemoryCapture", MateMemoryCaptureMigration],
+  [196, "ShellSnapshotRevision", ShellSnapshotRevisionMigration],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>

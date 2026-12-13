@@ -4,9 +4,11 @@
 // Exports: provider-independent ACP session bookkeeping and turn-local item scoping helpers.
 
 import * as nodePath from "node:path";
+import { isObject } from "effect/Predicate";
 
 import type {
   ProviderApprovalDecision,
+  ThreadId,
   ProviderInteractionMode,
   ProviderKind,
   ProviderSession,
@@ -25,6 +27,7 @@ import {
   withPromptBlocks,
 } from "../trapFastMode.ts";
 import { REPEATED_FAILURE_NOTE_BLOCK } from "../repeatedFailureGuard.ts";
+import { ProviderAdapterSessionNotFoundError } from "../Errors.ts";
 import type { AcpSessionMode, AcpSessionModeState, AcpToolCallState } from "./AcpRuntimeModel.ts";
 import { forkAcpTurnIdleWatchdog } from "./AcpTurnIdleWatchdog.ts";
 
@@ -108,6 +111,18 @@ export function resolveRequestedAcpSessionModeId(input: {
     modeState.availableModes.find((mode) => !isAcpPlanMode(mode, input.aliases.plan))?.id ??
     modeState.currentModeId
   );
+}
+
+export function makeAcpSessionLookup<Session extends { readonly stopped: boolean }>(
+  provider: ProviderKind,
+  sessions: ReadonlyMap<ThreadId, Session>,
+) {
+  return (threadId: ThreadId): Effect.Effect<Session, ProviderAdapterSessionNotFoundError> => {
+    const session = sessions.get(threadId);
+    return session && !session.stopped
+      ? Effect.succeed(session)
+      : Effect.fail(new ProviderAdapterSessionNotFoundError({ provider, threadId }));
+  };
 }
 
 export interface AcpThreadLock {
@@ -409,19 +424,56 @@ export function takeAcpTrapFastTextPart(
   return text === null ? null : { type: "text", text };
 }
 
-export function resolveAcpSessionCwd(input: {
-  readonly inputCwd: string | undefined;
-  readonly serverCwd: string;
-  readonly homeDir: string;
-  readonly sessionCwd?: string | undefined;
-}): string | undefined {
-  const requestedCwd = input.inputCwd?.trim() || input.sessionCwd?.trim();
-  if (requestedCwd) {
-    return nodePath.resolve(requestedCwd);
-  }
+export function resolveAcpSessionCwd(
+  inputCwd: string | undefined,
+  server: { readonly cwd: string; readonly homeDir: string },
+  sessionCwd?: string,
+): string | undefined {
+  const cwd = inputCwd?.trim() || sessionCwd?.trim() || server.cwd.trim() || server.homeDir.trim();
+  return cwd ? nodePath.resolve(cwd) : undefined;
+}
 
-  const fallbackCwd = input.serverCwd.trim() || input.homeDir.trim();
-  return fallbackCwd ? nodePath.resolve(fallbackCwd) : undefined;
+export function readAcpResumeSessionId(cursor: unknown, version: number): string | undefined {
+  if (!isObject(cursor) || cursor.schemaVersion !== version) return undefined;
+  return typeof cursor.sessionId === "string" ? cursor.sessionId.trim() || undefined : undefined;
+}
+
+export function setAcpDiscoveryCacheEntry<T>(cache: Map<string, T>, key: string, value: T): void {
+  cache.delete(key);
+  cache.set(key, value);
+  while (cache.size > 16) {
+    const oldest = cache.keys().next();
+    if (oldest.done) break;
+    cache.delete(oldest.value);
+  }
+}
+
+// A stale segment can close before any visible assistant text arrives.
+export function isRenderableAcpAssistantDelta(input: {
+  readonly streamKind?: string | undefined;
+  readonly text: string;
+}): boolean {
+  return input.streamKind !== "reasoning_text" && input.text.trim().length > 0;
+}
+
+// Droid and OMP expose the parent Task but not its child session's progress.
+export function isAcpNestedTaskToolCall(toolCall: AcpToolCallState): boolean {
+  if (toolCall.title?.trim().toLowerCase() === "task") return true;
+  const rawInput = toolCall.data.rawInput;
+  return (
+    typeof rawInput === "object" &&
+    rawInput !== null &&
+    "subagent_type" in rawInput &&
+    typeof rawInput.subagent_type === "string"
+  );
+}
+
+export function shouldIgnoreAcpInterrupt(
+  requested: TurnId | undefined,
+  active: TurnId | undefined,
+): boolean {
+  // A turn-specific stop is stale during startup, before a new id is known.
+  return requested !== undefined && requested !== active;
 }
 
 export function clearAcpActiveTurn<PromptFiber, InteractionMode>(

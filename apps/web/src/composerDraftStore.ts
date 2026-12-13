@@ -65,6 +65,7 @@ export type {
   ComposerDraftStoreState,
   ComposerFileAttachment,
   ComposerImageAttachment,
+  ComposerDraftContent,
   ComposerPromptHistorySavedDraft,
   ComposerThreadDraftState,
   DraftThreadEnvMode,

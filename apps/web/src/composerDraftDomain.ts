@@ -111,12 +111,10 @@ export interface ComposerFileAttachment extends ChatFileAttachment {
   file: File;
 }
 
-export interface ComposerPromptHistorySavedDraft {
+export interface ComposerDraftContent {
   prompt: string;
   images: ComposerImageAttachment[];
   files: ComposerFileAttachment[];
-  nonPersistedImageIds: string[];
-  persistedAttachments: PersistedComposerImageAttachment[];
   assistantSelections: ComposerAssistantSelectionAttachment[];
   browserAnnotations: BrowserAnnotationDraft[];
   terminalContexts: TerminalContextDraft[];
@@ -125,6 +123,11 @@ export interface ComposerPromptHistorySavedDraft {
   pullRequestContexts: PullRequestContextDraft[];
   skills: ProviderSkillReference[];
   mentions: ProviderMentionReference[];
+}
+
+export interface ComposerPromptHistorySavedDraft extends ComposerDraftContent {
+  nonPersistedImageIds: string[];
+  persistedAttachments: PersistedComposerImageAttachment[];
 }
 
 export type ComposerAssistantSelectionAttachment = ChatAssistantSelectionAttachment;
@@ -140,26 +143,15 @@ export interface SharedNewThreadDefaults {
   orchestraWorker: ModelSelection | null;
 }
 
-export interface QueuedComposerChatTurn {
+export interface QueuedComposerChatTurn extends ComposerDraftContent {
   id: string;
   kind: "chat";
   createdAt: string;
   previewText: string;
-  prompt: string;
-  images: ComposerImageAttachment[];
   // Blob-backed images still unavailable in memory. The queue must wait for them.
   pendingBlobImages?: PersistedComposerImageAttachment[] | undefined;
   // Runtime-only confirms which images can no longer be recovered for Edit.
   missingBlobImageKeys?: string[] | undefined;
-  files: ComposerFileAttachment[];
-  assistantSelections: ComposerAssistantSelectionAttachment[];
-  browserAnnotations: BrowserAnnotationDraft[];
-  terminalContexts: TerminalContextDraft[];
-  fileComments: FileCommentDraft[];
-  pastedTexts: PastedTextDraft[];
-  pullRequestContexts: PullRequestContextDraft[];
-  skills: ProviderSkillReference[];
-  mentions: ProviderMentionReference[];
   selectedProvider: ProviderKind;
   selectedModel: string | null;
   selectedPromptEffort: string | null;
@@ -208,27 +200,16 @@ export function queuedComposerTurnHasPendingImages(turn: QueuedComposerTurn): bo
   return turn.kind === "chat" && (turn.pendingBlobImages?.length ?? 0) > 0;
 }
 
-export interface ComposerThreadDraftState {
+export interface ComposerThreadDraftState extends ComposerDraftContent {
   imageReferenceCounter?: number;
   pendingUserInputDrafts?: Record<string, PendingUserInputRecoveryDraft>;
-  prompt: string;
   // Non-null only while composer prompt-history browsing is active: the user's
   // real draft, kept safe while `prompt` temporarily holds a recalled history
   // entry. Restored (and cleared) when a browse is interrupted by a thread
   // switch or reload.
   promptHistorySavedDraft: ComposerPromptHistorySavedDraft | null;
-  images: ComposerImageAttachment[];
-  files: ComposerFileAttachment[];
   nonPersistedImageIds: string[];
   persistedAttachments: PersistedComposerImageAttachment[];
-  assistantSelections: ComposerAssistantSelectionAttachment[];
-  browserAnnotations: BrowserAnnotationDraft[];
-  terminalContexts: TerminalContextDraft[];
-  fileComments: FileCommentDraft[];
-  pastedTexts: PastedTextDraft[];
-  pullRequestContexts: PullRequestContextDraft[];
-  skills: ProviderSkillReference[];
-  mentions: ProviderMentionReference[];
   queuedTurns: QueuedComposerTurn[];
   // Turn the user stopped while this queue was waiting, and the turn whose stop or
   // failure the user acknowledged with Resume (see lib/queuedComposerPause.ts).
@@ -956,6 +937,18 @@ function clonePromptHistorySavedDraft(
     skills: [...savedDraft.skills],
     mentions: [...savedDraft.mentions],
   };
+}
+
+/** Publish one draft update without leaving empty drafts in persisted state. */
+export function withThreadDraft(
+  state: Pick<ComposerDraftStoreState, "draftsByThreadId">,
+  threadId: ThreadId,
+  draft: ComposerThreadDraftState,
+) {
+  const draftsByThreadId = { ...state.draftsByThreadId };
+  if (shouldRemoveDraft(draft)) delete draftsByThreadId[threadId];
+  else draftsByThreadId[threadId] = draft;
+  return { draftsByThreadId };
 }
 
 export function shouldRemoveDraft(draft: ComposerThreadDraftState): boolean {

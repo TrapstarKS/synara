@@ -241,13 +241,17 @@ export function limitPeerSettleCommand<C extends ClientOrchestrationCommand>(
 /**
  * mates.cardAction policy for `peer` sessions per card kind (BOTN-D08). Starting or turning down
  * a delegation is answering the mate, as a chat reply is. Creating mates from a suggestion or
- * proposal and initializing a repository are management, `human` until BOTN-D10.
+ * proposal, initializing a repository and merging or shipping a pull request are management,
+ * `human` until BOTN-D10.
  */
 export const PEER_MATE_CARD_KIND_ACCESS = {
   "delegation-start": "allow",
   "mate-suggestions": "human",
   "mate-proposal": "human",
   "git-init": "human",
+  // Merging or shipping a pull request publishes outside this computer: owner only.
+  "merge-pr": "human",
+  "ship-pr": "human",
 } as const satisfies Record<MateCardKind, PeerMethodAccess>;
 
 export const PEER_MATE_CARD_DENIED_MESSAGE =

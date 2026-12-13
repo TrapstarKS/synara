@@ -51,6 +51,7 @@ export {
   type WorkLogEntry,
   type WorkLogLiveActivity,
   type WorkLogLiveActivityState,
+  type WorkLogNestedToolCall,
   type WorkLogSubagent,
   type WorkLogSubagentAction,
   type WorkLogSubagentRun,

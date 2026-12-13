@@ -48,6 +48,7 @@ import {
   resolveNewThreadTarget,
 } from "../lib/projectShortcutTargets";
 import { resolveInheritedThreadContext } from "../lib/threadBootstrap";
+import { isCodeEditorFocused } from "../lib/codeEditorFocus";
 import { isTerminalFocused } from "../lib/terminalFocus";
 import { serverConfigQueryOptions } from "../lib/serverReactQuery";
 import { startFreshChatForActiveSurface } from "../lib/startContainerChat";
@@ -448,6 +449,9 @@ function ChatRouteGlobalShortcuts() {
         terminalFocus: isTerminalFocused(),
         terminalOpen,
         terminalWorkspaceOpen,
+        // The code editor handles its own chords (Mod+S saves the file), so the
+        // dispatcher must know it has focus before claiming a shared chord.
+        editorFocus: isCodeEditorFocused(),
       };
       const frame = readWorkspaceFrame();
       if (
@@ -608,6 +612,7 @@ function ChatRouteGlobalShortcuts() {
               terminalFocus: isTerminalFocused(),
               terminalOpen,
               terminalWorkspaceOpen,
+              editorFocus: isCodeEditorFocused(),
             }}
           />
         </Suspense>

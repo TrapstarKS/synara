@@ -11,6 +11,7 @@ import {
 } from "../ChatView.logic";
 import { toPeerAttachmentPreviewUrl } from "~/lib/wsHttpUrl";
 import type { PendingAutomationConversation } from "./useChatAutomationSetup";
+type OptimisticUserMessage = ChatMessage & { queuedTurnId?: string };
 const ATTACHMENT_PREVIEW_HANDOFF_TTL_MS = 5000;
 function revokeBlobPreviewUrlsAfterPaint(previewUrls: readonly string[]): void {
   if (previewUrls.length === 0 || typeof window === "undefined") {
@@ -40,7 +41,7 @@ export function useChatTimelineMessages({
 }: ChatTimelineMessagesInput) {
   // Not a destructuring default: React Compiler cannot lower one (chatHotPath.compiler.test.ts).
   const peerEnvironmentId = peerEnvironmentIdInput ?? null;
-  const [optimisticUserMessages, setOptimisticUserMessages] = useState<ChatMessage[]>([]);
+  const [optimisticUserMessages, setOptimisticUserMessages] = useState<OptimisticUserMessage[]>([]);
   const optimisticUserMessagesRef = useRef(optimisticUserMessages);
   // Mirror during the commit, before events or async continuations can observe
   // the new UI with the previous render's preview URLs.

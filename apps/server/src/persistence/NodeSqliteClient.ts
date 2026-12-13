@@ -130,6 +130,7 @@ const makeWithDatabase = (
       const getPreparedStatement = (
         sql: string,
         params: ReadonlyArray<unknown>,
+        cache = true,
       ): Effect.Effect<StatementSync, SqlError> => {
         const cached = prepareCache.get(sql);
         if (cached !== undefined && !hasLargeBinding(params)) {
@@ -142,11 +143,24 @@ const makeWithDatabase = (
         }
         try {
           const statement = db.prepare(sql);
+          // Node 24.13 can reuse the old SELECT * column list in StatementSync.all()
+          // after SQLite recompiles the statement. Keep only known schema-stable
+          // commands across reads. DDL, rollback and unknown prefixes (including
+          // comments) retire the cache and must themselves never be cached.
+          if (
+            !/^\s*(?:SELECT|WITH|INSERT|UPDATE|DELETE|REPLACE|PRAGMA|BEGIN|COMMIT|END|SAVEPOINT|RELEASE)\b/i.test(
+              sql,
+            )
+          ) {
+            prepareCache.clear();
+            return Effect.succeed(statement);
+          }
           // A cached statement with a large binding is prepared again here and
           // dropped after use, so the cached one never holds the value.
           if (cached !== undefined || !isCacheableStatement(sql, params)) {
             return Effect.succeed(statement);
           }
+          if (!cache || prepareCacheCapacity <= 0) return Effect.succeed(statement);
           if (prepareCache.size >= prepareCacheCapacity) {
             const oldestKey = prepareCache.keys().next().value;
             if (oldestKey !== undefined) {
@@ -155,18 +169,6 @@ const makeWithDatabase = (
           }
           prepareCache.set(sql, statement);
           return Effect.succeed(statement);
-        } catch (cause) {
-          return Effect.fail(new SqlError({ cause, message: "Failed to prepare statement" }));
-        }
-      };
-
-      const prepareDirect = (sql: string): Effect.Effect<StatementSync, SqlError> => {
-        const cached = prepareCache.get(sql);
-        if (cached !== undefined) {
-          return Effect.succeed(cached);
-        }
-        try {
-          return Effect.succeed(db.prepare(sql));
         } catch (cause) {
           return Effect.fail(new SqlError({ cause, message: "Failed to prepare statement" }));
         }
@@ -194,7 +196,9 @@ const makeWithDatabase = (
         Effect.flatMap(getPreparedStatement(sql, params), (s) => runStatement(s, params, raw));
 
       const runUnprepared = (sql: string, params: ReadonlyArray<unknown>) =>
-        Effect.flatMap(prepareDirect(sql), (s) => runStatement(s, params, false));
+        Effect.flatMap(getPreparedStatement(sql, params, false), (s) =>
+          runStatement(s, params, false),
+        );
 
       const runValues = (sql: string, params: ReadonlyArray<unknown>) =>
         Effect.acquireUseRelease(

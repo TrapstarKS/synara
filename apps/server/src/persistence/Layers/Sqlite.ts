@@ -6,13 +6,16 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { runMigrations } from "../Migrations.ts";
 import { MigrationSchemaTooNewError } from "../Errors.ts";
 import {
+  compressSettledMigrationBackupsEffect,
   inspectPendingMigrationRecovery,
   reclaimOrphanedMigrationArtifacts,
   resumeMarkedMigration,
   runWithPreMigrationBackup,
   type MigrationRecoveryMarker,
+  type MigrationSnapshotCopier,
 } from "../MigrationBackup.ts";
 import { createMigrationSchemaTooNewStartupBlockError } from "../MigrationSchemaTooNewStartupBlock.ts";
+import { platformMigrationSnapshotCopier } from "../MigrationSnapshotCopier.ts";
 import { ensurePrivateFileSync, repairPrivateFile } from "../../privatePathPermissions.ts";
 import { resolveSqliteMemoryBudget } from "../sqliteMemoryBudget.ts";
 import {
@@ -70,6 +73,7 @@ interface SqliteSetupOptions {
   readonly dbPath?: string | undefined;
   readonly pendingRecovery?: MigrationRecoveryMarker | null | undefined;
   readonly divergenceConsent?: string | undefined;
+  readonly snapshotCopier?: MigrationSnapshotCopier | null | undefined;
 }
 
 interface MigratedSchemaSnapshot {
@@ -152,6 +156,7 @@ const makeSetup = ({
   dbPath,
   pendingRecovery = null,
   divergenceConsent,
+  snapshotCopier: requestedSnapshotCopier,
 }: SqliteSetupOptions = {}) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
@@ -234,10 +239,17 @@ const makeSetup = ({
       // A pending marker means an earlier startup was interrupted mid-migration.
       // Resuming reuses that attempt's snapshot instead of taking a second one,
       // so the fallback stays the last known-good database.
+      const snapshotCopier =
+        requestedSnapshotCopier === undefined
+          ? platformMigrationSnapshotCopier()
+          : (requestedSnapshotCopier ?? undefined);
       const migrations = dbPath
         ? pendingRecovery
           ? resumeMarkedMigration(dbPath, pendingRecovery, runMigrations(), { divergenceConsent })
-          : runWithPreMigrationBackup(dbPath, runMigrations(), { divergenceConsent })
+          : runWithPreMigrationBackup(dbPath, runMigrations(), {
+              divergenceConsent,
+              snapshotCopier,
+            })
         : undefined;
       if (migrations === undefined) {
         if (migratedMemorySnapshot === undefined) {
@@ -259,6 +271,18 @@ const makeSetup = ({
         ),
       );
       if (dbPath) {
+        if (snapshotCopier) {
+          // A copied snapshot is published uncompressed so startup does not wait
+          // for gzip. Compress it once startup work has settled.
+          yield* Effect.forkScoped(
+            Effect.sleep("30 seconds").pipe(
+              Effect.andThen(compressSettledMigrationBackupsEffect(dbPath)),
+              Effect.catch((cause) =>
+                Effect.logWarning("Migration backup compression deferred", { cause }),
+              ),
+            ),
+          );
+        }
         // The one-time full VACUUM that switches old databases to incremental
         // vacuum needs the database to itself, so it runs before startup. The
         // regular pass works in short batches in the background: inline it
@@ -273,7 +297,11 @@ const makeSetup = ({
 
 export const makeSqlitePersistenceLive = (
   dbPath: string,
-  options: { readonly divergenceConsent?: string | undefined } = {},
+  options: {
+    readonly divergenceConsent?: string | undefined;
+    /** Omitted: this platform's default. `null`: always the VACUUM snapshot. */
+    readonly snapshotCopier?: MigrationSnapshotCopier | null | undefined;
+  } = {},
 ) =>
   Effect.acquireRelease(acquireDatabaseLifecycleLock(dbPath), (lock) =>
     releaseDatabaseLifecycleLock(lock).pipe(Effect.orDie),
@@ -301,6 +329,7 @@ export const makeSqlitePersistenceLive = (
             dbPath,
             pendingRecovery,
             divergenceConsent: options.divergenceConsent,
+            snapshotCopier: options.snapshotCopier,
           }),
           makeRuntimeSqliteLayer({ filename: dbPath }),
         );

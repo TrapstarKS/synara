@@ -75,7 +75,7 @@ it.effect("is a no-op when the fork lineage replays from 185 over live auth rows
     });
     const before = yield* readAuth;
 
-    // Hub messaging landing at 185/186 later truncates the tracker there and replays 185..192.
+    // Hub messaging landing at 185/186 later truncates the tracker there and replays 185 onward.
     yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id >= 185`;
     yield* runMigrations();
 
