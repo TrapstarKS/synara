@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [1.0.74] — 2026-12-15
+
+- **Account switching on paired computers** uses the accounts on the computer running the chat. Switching between Codex accounts or between Claude accounts waits for that computer to confirm the new session before sending, resuming or resending an edit. A failed switch leaves the message in the composer. Update both computers to use this fix.
+
 ## [1.0.73] — 2026-12-15
 
 - **Orchestra** refreshes the Codex and Claude tool list when Worker is switched on or off between turns. A failed inline report or a caller that ends before delivery leaves the result available to the continuation.
