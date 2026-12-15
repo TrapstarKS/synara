@@ -4783,6 +4783,70 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
         }
       });
 
+    // Only a normal chat dispatch can consume a ready summary. Keep the old
+    // generation current through verification and retirement, then persist the
+    // actual resumed cursor before handing the user's input to the new process.
+    const usePreparedClaudeCompaction = (
+      adapter: ProviderAdapterShape<ProviderAdapterError>,
+      input: ProviderSendTurnInput,
+      expected: string,
+    ) =>
+      Effect.gen(function* () {
+        const claim = adapter.prepareClaudeCompactionSwap;
+        const { threadId } = input;
+        if (!claim) return expected;
+        let start: Effect.Success<ReturnType<typeof claim>>;
+        const prepare = Effect.gen(function* () {
+          if (
+            expected !== lifecycle.currentGeneration(threadId) ||
+            shutdownStartedAt !== undefined ||
+            providerInterruptionFences.has(threadId)
+          )
+            return;
+          const binding = Option.getOrUndefined(yield* directory.getBinding(threadId));
+          if (
+            !binding ||
+            binding.lifecycleGeneration !== expected ||
+            binding.provider !== "claudeAgent" ||
+            providerInstanceIdFromBinding(binding) !== input.modelSelection?.instanceId ||
+            runtimeActiveTurnId(binding.runtimePayload) ||
+            runtimePayloadRecord(binding.runtimePayload)[PRIOR_TRANSCRIPT_BOOTSTRAP_PENDING] ===
+              true
+          )
+            return;
+          start = yield* claim(input, expected);
+        });
+        return yield* lifecycle
+          .run(
+            threadId,
+            (lease) =>
+              Effect.gen(function* () {
+                if (!start) return expected;
+                const session = yield* start(lease.generation);
+                yield* withBindingWriteLock(
+                  threadId,
+                  directory.upsert({
+                    threadId,
+                    provider: session.provider,
+                    ...(session.providerInstanceId
+                      ? { providerInstanceId: session.providerInstanceId }
+                      : {}),
+                    lifecycleGeneration: lease.generation,
+                    resumeCursor: session.resumeCursor,
+                  }),
+                ).pipe(Effect.onError(() => adapter.stopSession(threadId).pipe(Effect.ignore)));
+                lease.commit();
+                return lease.generation;
+              }),
+            prepare,
+          )
+          .pipe(
+            Effect.onInterrupt(() =>
+              start ? adapter.stopSession(threadId).pipe(Effect.ignore) : Effect.void,
+            ),
+          );
+      });
+
     const sendTurn: ProviderServiceShape["sendTurn"] = (rawInput, options) =>
       Effect.gen(function* () {
         const parsed = yield* decodeInputOrValidationError({
@@ -4834,6 +4898,21 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                 ? { modelSelection: routedModelSelection }
                 : {}),
             };
+            const lifecycleGeneration =
+              options?.usePreparedClaudeCompaction &&
+              routed.lifecycleGeneration &&
+              routed.adapter.provider === "claudeAgent" &&
+              routed.adapter.prepareClaudeCompactionSwap &&
+              (yield* serverSettings.getSettings.pipe(
+                Effect.map((settings) => settings.backgroundCompactionEnabled),
+                Effect.orElseSucceed(() => false),
+              ))
+                ? yield* usePreparedClaudeCompaction(
+                    routed.adapter,
+                    routedInput,
+                    routed.lifecycleGeneration,
+                  )
+                : routed.lifecycleGeneration;
             const turn = yield* options
               ? routed.adapter.sendTurn(routedInput, options)
               : routed.adapter.sendTurn(routedInput);
@@ -4843,9 +4922,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
               providerInstanceId: routed.providerInstanceId,
               turnId: String(turn.turnId),
               generation,
-              ...(routed.lifecycleGeneration !== undefined
-                ? { lifecycleGeneration: routed.lifecycleGeneration }
-                : {}),
+              ...(lifecycleGeneration !== undefined ? { lifecycleGeneration } : {}),
               ...(turn.resumeCursor !== undefined ? { resumeCursor: turn.resumeCursor } : {}),
               ...(routedModelSelection !== undefined &&
               !isNativeClaudeCompaction(routed.adapter.provider, input.input)

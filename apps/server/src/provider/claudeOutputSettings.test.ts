@@ -21,15 +21,14 @@ async function fixture() {
 }
 
 describe("claudeOutputSettings", () => {
-  it("precomputes independently of the output preview limit", async () => {
+  it("respects the environment preview limit", async () => {
     const input = await fixture();
     expect(
       await claudeOutputSettings({
         ...input,
         env: { ...input.env, BASH_MAX_OUTPUT_LENGTH: "9000" },
-        backgroundCompactionEnabled: true,
       }),
-    ).toEqual({ precomputeCompactionEnabled: true });
+    ).toEqual({});
   });
 
   it.each([{ precomputeCompactionEnabled: false }, { autoCompactEnabled: false }])(
@@ -41,7 +40,7 @@ describe("claudeOutputSettings", () => {
         path.join(input.cwd, ".claude", "settings.local.json"),
         JSON.stringify(settings),
       );
-      expect(await claudeOutputSettings({ ...input, backgroundCompactionEnabled: true })).toEqual({
+      expect(await claudeOutputSettings(input)).toEqual({
         bashOutputMaxChars: CLAUDE_INLINE_OUTPUT_CHARS,
       });
     },

@@ -10,11 +10,9 @@ export const CLAUDE_INLINE_OUTPUT_CHARS = 12_000;
 export async function claudeOutputSettings(input: {
   readonly cwd?: string;
   readonly env: NodeJS.ProcessEnv;
-  readonly backgroundCompactionEnabled?: boolean;
-}): Promise<Pick<Settings, "bashOutputMaxChars" | "precomputeCompactionEnabled">> {
+}): Promise<Pick<Settings, "bashOutputMaxChars">> {
   let preview = input.env.BASH_MAX_OUTPUT_LENGTH === undefined;
-  let precompute = input.backgroundCompactionEnabled === true;
-  if (!preview && !precompute) return {};
+  if (!preview) return {};
   const cwd = path.resolve(input.cwd ?? process.cwd());
   const configDir = path.resolve(
     cwd,
@@ -37,11 +35,6 @@ export async function claudeOutputSettings(input: {
       const settings: unknown = JSON.parse(await readFile(file, "utf8"));
       if (!settings || typeof settings !== "object" || Array.isArray(settings)) return {};
       if (Object.hasOwn(settings, "bashOutputMaxChars")) preview = false;
-      if (
-        Object.hasOwn(settings, "precomputeCompactionEnabled") ||
-        (settings as Record<string, unknown>).autoCompactEnabled === false
-      )
-        precompute = false;
       const environment = (settings as Record<string, unknown>).env;
       if (
         environment &&
@@ -49,15 +42,12 @@ export async function claudeOutputSettings(input: {
         Object.hasOwn(environment, "BASH_MAX_OUTPUT_LENGTH")
       )
         preview = false;
-      if (!preview && !precompute) return {};
+      if (!preview) return {};
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       // Never override an explicit preference hidden by an unreadable file.
       if (code !== "ENOENT" && code !== "ENOTDIR") return {};
     }
   }
-  return {
-    ...(preview ? { bashOutputMaxChars: CLAUDE_INLINE_OUTPUT_CHARS } : {}),
-    ...(precompute ? { precomputeCompactionEnabled: true } : {}),
-  };
+  return { bashOutputMaxChars: CLAUDE_INLINE_OUTPUT_CHARS };
 }

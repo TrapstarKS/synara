@@ -5642,6 +5642,13 @@ const make = Effect.gen(function* () {
               ? { claudeCompactionCancellation: input.claudeCompactionCancellation }
               : {}),
             ...(interactiveChat && selectedProvider === "claudeAgent" ? { interactiveChat } : {}),
+            ...(interactiveChat &&
+            input.dispatchMode !== "steer" &&
+            !input.acceptedCacheReview &&
+            !input.claudeCompactionCancellation &&
+            !input.messageText.trimStart().startsWith("/")
+              ? { usePreparedClaudeCompaction: true as const }
+              : {}),
           }
         : undefined;
     const sendQueuedProviderTurn = (messageText: string | undefined) =>

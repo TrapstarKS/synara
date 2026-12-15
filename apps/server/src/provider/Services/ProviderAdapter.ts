@@ -90,6 +90,8 @@ export interface ProviderInteractiveChat {
 export interface ProviderTurnDispatchOptions {
   /** Re-evaluate the chat launch policy if the runtime exits before dispatch. */
   readonly interactiveChat?: ProviderInteractiveChat;
+  /** Only an ordinary chat send that passed the cache review gate. */
+  readonly usePreparedClaudeCompaction?: true;
   readonly claudeCompactionCancellation?: Deferred.Deferred<void>;
   readonly expectedTurnId?: TurnId;
   readonly onSteerDeliveryFailure?: (detail: string) => Effect.Effect<void>;
@@ -345,6 +347,15 @@ export interface ProviderAdapterShape<TError> {
    * when the carrying terminal event is rejected.
    */
   readonly agentGatewayCredentialRetired?: (threadId: ThreadId) => Effect.Effect<boolean, TError>;
+
+  /** Claim a verified idle copy before rotating the generation. Never sends the user's prompt. */
+  readonly prepareClaudeCompactionSwap?: (
+    input: ProviderSendTurnInput,
+    expectedGeneration: string,
+  ) => Effect.Effect<
+    ((generation: string) => Effect.Effect<ProviderSession, TError>) | undefined,
+    TError
+  >;
 
   /** Validate and retire before generation rotation; the returned start retains per-attempt preflight. */
   readonly prepareSessionReplacement?: (input: ProviderSessionStartInput) => Effect.Effect<
