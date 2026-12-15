@@ -6,6 +6,7 @@ import type {
   DecisionsSaveResolverInput,
   HostedBotsReadInput,
   HostedBotsReadResult,
+  ProviderInstanceId,
   ProviderKind,
   ServerConfig,
   ServerConsumeCodexResetCreditInput,
@@ -53,6 +54,8 @@ export const serverQueryKeys = {
     ["server", "providerUsage", provider ?? null, homePath ?? null] as const,
   providerUsageRoot: () => ["server", "providerUsage"] as const,
   allProviderUsage: () => ["server", "allProviderUsage"] as const,
+  railUsage: (provider: ProviderKind, instanceId: ProviderInstanceId, details = false) =>
+    ["server", "allProviderUsage", "rail", provider, instanceId, details] as const,
   codexAccounts: () => ["server", "codexAccounts"] as const,
   scopedProviderUsage: (scope: ProviderUsageScope) =>
     ["server", "allProviderUsage", scope] as const,
@@ -652,6 +655,42 @@ export async function fetchAllProviderUsage(input: ServerListProviderUsageInput 
   return api.server.listProviderUsage(input);
 }
 
+// Each ring can finish without waiting for other accounts or scanning the local archive.
+// Older hosts can ignore instanceIds, so always check both identities on the response.
+export function serverRailUsageQueryOptions(input: {
+  provider: ProviderKind;
+  instanceId: ProviderInstanceId;
+  index: number;
+  enabled: boolean;
+  details?: boolean;
+  forceRefresh?: boolean;
+}) {
+  const { provider, instanceId, details, forceRefresh } = input;
+  return queryOptions({
+    queryKey: serverQueryKeys.railUsage(provider, instanceId, details),
+    enabled: input.enabled,
+    staleTime: forceRefresh ? 0 : 60_000,
+    // Spread recurring reads across seconds instead of refreshing every account in lockstep.
+    refetchInterval: details ? false : 60_000 + (input.index % 20) * 500,
+    refetchOnWindowFocus: !details,
+    retry: false,
+    queryFn: async () => {
+      const snapshots = await fetchAllProviderUsage({
+        provider,
+        instanceIds: [instanceId],
+        ...(!details ? { skipLocalUsage: true } : {}),
+        ...(forceRefresh ? { forceRefresh: true } : {}),
+      });
+      return (
+        snapshots.find(
+          (entry) =>
+            entry.provider === provider && (entry.instanceId ?? entry.provider) === instanceId,
+        ) ?? null
+      );
+    },
+  });
+}
+
 /** Explicit usage refresh (bypasses the server TTL) that replaces the batch cache. */
 export function serverRefreshAllProviderUsageMutationOptions(input: { queryClient: QueryClient }) {
   return mutationOptions({
@@ -673,11 +712,22 @@ function filterProviderUsageScope(
   );
 }
 
-// Keep both rail queries current after an explicit Settings refresh of the full batch.
+// An explicit Settings refresh replaces account membership, including any mounted rings.
 export function setProviderUsageQueryData(
   queryClient: QueryClient,
   data: readonly ServerProviderUsageSnapshot[],
 ) {
+  // Discard pending reads that could otherwise put an older result back after the refresh.
+  void queryClient.cancelQueries({ queryKey: serverQueryKeys.allProviderUsage() });
+  for (const query of queryClient.getQueryCache().findAll({
+    queryKey: [...serverQueryKeys.allProviderUsage(), "rail"],
+  })) {
+    const [, , , provider, instanceId] = query.queryKey;
+    const snapshot = data.find(
+      (entry) => entry.provider === provider && (entry.instanceId ?? entry.provider) === instanceId,
+    );
+    queryClient.setQueryData(query.queryKey, snapshot ?? null);
+  }
   queryClient.setQueryData(serverQueryKeys.allProviderUsage(), data);
   queryClient.setQueryData(
     serverQueryKeys.scopedProviderUsage("antigravity"),
@@ -820,7 +870,7 @@ export function serverAllProviderUsageQueryOptions(
     enabled,
     staleTime: 60_000,
     refetchInterval: 60_000,
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: true,
     retry: false,
     queryFn: async () => {
       if (!scope) return fetchAllProviderUsage();

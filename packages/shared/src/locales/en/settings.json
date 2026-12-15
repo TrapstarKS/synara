@@ -1242,7 +1242,7 @@
   "archivedRelativeTime": "Archived {{time}}",
   "sidebarUsageAccountLimit_one": "Sidebar · up to {{count}} selection",
   "sidebarUsageAccountLimit_other": "Sidebar · up to {{count}} selections",
-  "claudeUsageAllAccounts": "Claude · All accounts",
+  "providerUsageAllAccounts": "{{provider}} · All accounts",
   "archivedRelativeTimeWithChildren_one": "Archived {{time}} with {{count}} child thread",
   "archivedRelativeTimeWithChildren_other": "Archived {{time}} with {{count}} child threads",
   "searchArchivedThreads": "Search archived threads",

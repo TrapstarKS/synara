@@ -18,6 +18,7 @@ import {
   MAX_RAIL_USAGE_SELECTIONS,
   getRailUsageAccounts,
   getRailUsageChoices,
+  savedRailUsageChoices,
   resolveRailUsageAccounts,
   toggleRailUsageAccount,
 } from "~/components/AppRailUsage.logic";
@@ -43,7 +44,6 @@ import {
   serverAllProviderUsageQueryOptions,
   serverRefreshAllProviderUsageMutationOptions,
   serverSettingsQueryOptions,
-  setProviderUsageQueryData,
 } from "~/lib/serverReactQuery";
 import { cn } from "~/lib/utils";
 import { t, useTranslation } from "~/i18n";
@@ -217,13 +217,13 @@ export function ProviderUsageSettingsPanel() {
     settings.disabledProviders,
     t,
   );
-  // Disabled accounts keep their saved choice; only deleted accounts are discarded.
-  const savedRailUsageInstanceIds = (settings.railUsageInstanceIds ?? settings.railUsageProviders)
-    .filter((instanceId) => providerInstances.has(instanceId))
-    .map((instanceId) =>
-      providerInstances.get(instanceId)?.driver === "claudeAgent" ? "claudeAgent" : instanceId,
-    );
+  const savedRailUsageInstanceIds = savedRailUsageChoices(
+    settings.railUsageInstanceIds ?? settings.railUsageProviders,
+    providerInstances,
+  );
   const railUsageChoices = getRailUsageChoices(railUsageAccounts);
+  const multipleCodexAccounts =
+    railUsageAccounts.filter(({ instance }) => instance.driver === "codex").length > 1;
   const selectedRailUsageChoices = getRailUsageChoices(
     resolveRailUsageAccounts(savedRailUsageInstanceIds, railUsageAccounts),
   );
@@ -259,7 +259,12 @@ export function ProviderUsageSettingsPanel() {
         title={t("settings:sidebarUsageAccountLimit", { count: MAX_RAIL_USAGE_SELECTIONS })}
       >
         {railUsageChoices.map(({ id, account: { instance, label: accountLabel } }) => {
-          const label = id === "claudeAgent" ? t("settings:claudeUsageAllAccounts") : accountLabel;
+          const label =
+            id === "claudeAgent" || (id === "codex" && multipleCodexAccounts)
+              ? t("settings:providerUsageAllAccounts", {
+                  provider: providerUsageDisplayName(instance.driver),
+                })
+              : accountLabel;
           const checked = selectedRailUsageChoices.some((choice) => choice.id === id);
           return (
             <SettingsListRow

@@ -9,13 +9,12 @@ import { rateLimitWindowDisplayLabel } from "~/lib/rateLimits";
 import { DEFAULT_SERVER_SETTINGS_VIEW, type ServerProviderUsageSnapshot } from "@synara/contracts";
 import { deriveProviderInstances } from "@synara/shared/providerInstances";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 
 import { useAppSettings, type RailUsageWindow } from "~/appSettings";
 import {
-  serverAllProviderUsageQueryOptions,
+  serverRailUsageQueryOptions,
   serverQueryKeys,
-  serverRefreshAllProviderUsageMutationOptions,
   serverSettingsQueryOptions,
 } from "~/lib/serverReactQuery";
 import { recordUsageReserve, usageReserveKeyForRow } from "~/lib/usageReserveMemory";
@@ -25,6 +24,8 @@ import { appRailButtonClassName } from "./AppRail";
 import {
   railUsageRingTone,
   getRailUsageAccounts,
+  hasGroupedRailUsage,
+  savedRailUsageChoices,
   nextRailUsageResetMs,
   resolveRailUsageAccounts,
   selectRailUsageRows,
@@ -66,29 +67,65 @@ const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 
 function AppRailUsageRing({
   account,
-  snapshot,
   window,
-  refreshing,
-  onRefresh,
+  index,
+  deferUsage,
 }: {
   account: RailUsageAccount;
-  snapshot: ServerProviderUsageSnapshot | undefined;
   window: RailUsageWindow;
-  refreshing: boolean;
-  onRefresh: () => void;
+  index: number;
+  deferUsage: boolean;
 }) {
   const { t } = useTranslation();
-
   const { instance, label } = account;
-  const provider = instance.driver;
+  const { driver: provider, instanceId } = instance;
+  const queryClient = useQueryClient();
+  const [cardOpen, setCardOpen] = useState(false);
+  const input = { provider, instanceId, index, enabled: !deferUsage };
+  const scope = provider === "antigravity" ? "antigravity" : "other";
+  const cached = queryClient.getQueryState<readonly ServerProviderUsageSnapshot[]>(
+    serverQueryKeys.scopedProviderUsage(scope),
+  );
+  const usage = useQuery({
+    ...serverRailUsageQueryOptions(input),
+    initialData: () =>
+      cached?.data?.find(
+        (entry) =>
+          entry.provider === provider && (entry.instanceId ?? entry.provider) === instanceId,
+      ),
+    initialDataUpdatedAt: cached?.dataUpdatedAt ?? 0,
+  });
+  const refresh = useMutation({
+    mutationFn: () =>
+      queryClient.fetchQuery(serverRailUsageQueryOptions({ ...input, forceRefresh: true })),
+  });
+  const refreshing = refresh.isPending;
+  const snapshot = usage.data ?? undefined;
+  // Archive totals are only available for default accounts and only needed in the hover card.
+  const details = useQuery(
+    serverRailUsageQueryOptions({
+      ...input,
+      details: true,
+      enabled:
+        !deferUsage &&
+        cardOpen &&
+        instance.isDefault &&
+        hasGroupedRailUsage(provider) &&
+        snapshot !== undefined &&
+        (snapshot.status ?? "ok") === "ok",
+    }),
+  );
   const model = useProviderUsageMenuModel(provider, {
     instanceId: instance.instanceId,
-    providerSnapshot: snapshot ?? null,
+    providerSnapshot:
+      snapshot &&
+      details.data?.updatedAt === snapshot.updatedAt &&
+      details.data.usageLines.length > snapshot.usageLines.length
+        ? { ...snapshot, usageLines: details.data.usageLines }
+        : (snapshot ?? null),
   });
-  const queryClient = useQueryClient();
   const ringRows = selectRailUsageRows(model.rows, model.primaryRow, window);
   const resetsKey = ringRows.map((row) => row.resetsAt ?? "").join("|");
-  const scope = provider === "antigravity" ? "antigravity" : "other";
 
   // When a ring window resets, ask for a fresh snapshot instead of showing expired numbers until
   // the next poll. Only future resets schedule, so a snapshot that still carries the expired
@@ -102,10 +139,13 @@ function AppRailUsageRing({
     const delay = resetMs - Date.now() + RESET_REFETCH_DELAY_MS;
     if (delay > MAX_TIMER_DELAY_MS) return;
     const timer = setTimeout(() => {
-      void queryClient.invalidateQueries({ queryKey: serverQueryKeys.scopedProviderUsage(scope) });
+      void queryClient.invalidateQueries(
+        { queryKey: serverQueryKeys.railUsage(provider, instanceId) },
+        { cancelRefetch: false },
+      );
     }, delay);
     return () => clearTimeout(timer);
-  }, [queryClient, resetsKey, scope]);
+  }, [queryClient, resetsKey, provider, instanceId]);
 
   // The ring stays mounted, so it keeps each window's peak reserve current even while
   // no usage card is open; the cards then read it back when the window is in deficit.
@@ -123,11 +163,11 @@ function AppRailUsageRing({
     }
   }, [reserveSamples]);
 
-  // Every selected Claude account stays visible while its usage is missing or unavailable.
+  // Every selected Codex and Claude account stays visible while its usage is missing or unavailable.
   // Empty tracks carry the existing status details without inventing remaining quota.
   const unavailable = snapshot?.status === "error";
   if (
-    provider !== "claudeAgent" &&
+    !hasGroupedRailUsage(provider) &&
     !unavailable &&
     model.rows.length === 0 &&
     model.usageLines.length === 0
@@ -152,7 +192,7 @@ function AppRailUsageRing({
   const outerRadius = (ring.size - ring.stroke) / 2;
 
   return (
-    <PreviewCard>
+    <PreviewCard onOpenChange={setCardOpen}>
       <PreviewCardTrigger
         {...SIDEBAR_HOVER_CARD_TRIGGER_PROPS}
         render={
@@ -164,7 +204,7 @@ function AppRailUsageRing({
               appRailButtonClassName(false),
               "relative flex shrink-0 items-center justify-center",
             )}
-            onClick={refreshing ? undefined : onRefresh}
+            onClick={refreshing ? undefined : () => refresh.mutate()}
           />
         }
       >
@@ -271,55 +311,25 @@ function AppRailUsageRing({
 /** Sits above Help: a ring per selected account, with the windows chosen in Settings → Usage. */
 export function AppRailUsage({ deferUsage = false }: { deferUsage?: boolean } = {}) {
   const { t } = useTranslation();
-  const queryClient = useQueryClient();
-  const refreshMutation = useMutation(
-    serverRefreshAllProviderUsageMutationOptions({ queryClient }),
-  );
   const { settings } = useAppSettings();
   const settingsQuery = useQuery(serverSettingsQueryOptions());
   const instances = deriveProviderInstances(settingsQuery.data ?? DEFAULT_SERVER_SETTINGS_VIEW);
   const accounts = resolveRailUsageAccounts(
-    (settings.railUsageInstanceIds ?? settings.railUsageProviders).map((id) =>
-      instances.find((instance) => instance.instanceId === id)?.driver === "claudeAgent"
-        ? "claudeAgent"
-        : id,
+    savedRailUsageChoices(
+      settings.railUsageInstanceIds ?? settings.railUsageProviders,
+      new Map(instances.map((instance) => [instance.instanceId, instance])),
     ),
     getRailUsageAccounts(instances, settings.disabledProviders, t),
   );
-  const otherUsage = useQuery(
-    serverAllProviderUsageQueryOptions({
-      enabled: !deferUsage && accounts.some(({ instance }) => instance.driver !== "antigravity"),
-      scope: "other",
-    }),
-  );
-  const antigravityUsage = useQuery(
-    serverAllProviderUsageQueryOptions({
-      enabled: !deferUsage && accounts.some(({ instance }) => instance.driver === "antigravity"),
-      scope: "antigravity",
-    }),
-  );
-
-  if (accounts.length === 0) {
-    return null;
-  }
-
   return (
     <>
-      {accounts.map((account) => (
+      {accounts.map((account, index) => (
         <AppRailUsageRing
           key={account.instance.instanceId}
           account={account}
-          snapshot={(account.instance.driver === "antigravity"
-            ? antigravityUsage.data
-            : otherUsage.data
-          )?.find(
-            (entry) =>
-              entry.provider === account.instance.driver &&
-              (entry.instanceId ?? entry.provider) === account.instance.instanceId,
-          )}
           window={settings.railUsageWindow}
-          refreshing={refreshMutation.isPending}
-          onRefresh={() => refreshMutation.mutate()}
+          index={index}
+          deferUsage={deferUsage}
         />
       ))}
     </>

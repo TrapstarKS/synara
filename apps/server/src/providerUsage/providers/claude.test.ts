@@ -480,7 +480,7 @@ describe("claudeUsageFetcher", () => {
   it("keeps serving the last good usage when Anthropic rate-limits the usage endpoint", async () => {
     const { homeDir } = makeClaudeHome({
       accessToken: "rate-limit-access-token",
-      expiresAt: NOW_MS + 60 * 60 * 1000,
+      expiresAt: NOW_MS + 2 * 60 * 60 * 1000,
       scopes: ["user:profile"],
       subscriptionType: "pro",
     });
@@ -513,6 +513,15 @@ describe("claudeUsageFetcher", () => {
     expect(cached.status).toBe("ok");
     expect(cached.limits.find((limit) => limit.window === "5h")?.usedPercent).toBe(33);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Another throttle starts a new cooldown without renewing the quota itself.
+    const hour = NOW_MS + 60 * 60 * 1000;
+    expect((await claudeUsageFetcher.fetch({ ...ctx, nowMs: hour - 1 })).stale).toBe(true);
+    expect(await claudeUsageFetcher.fetch({ ...ctx, nowMs: hour })).toMatchObject({
+      status: "error",
+      limits: [],
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it("does not serve cached cooldown usage after Claude credentials switch", async () => {
@@ -582,6 +591,7 @@ describe("claudeUsageFetcher", () => {
 
     expect(snapshot.status).toBe("error");
     expect(snapshot.detail).toContain("rate-limiting");
+    expect(snapshot.detail).not.toContain("showing your last values");
     expect(snapshot.limits).toHaveLength(0);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 

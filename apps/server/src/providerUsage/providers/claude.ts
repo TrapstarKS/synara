@@ -52,7 +52,7 @@ import {
   titleCase,
   unsupportedSnapshot,
 } from "../parse";
-import { createRateLimitResilience } from "../rateLimitResilience";
+import { createRateLimitResilience, SNAPSHOT_LAST_GOOD_MAX_AGE_MS } from "../rateLimitResilience";
 import type { ProviderUsageContext, ProviderUsageFetcher } from "../types";
 
 const execFileAsync = promisify(execProcessFile);
@@ -605,16 +605,16 @@ export function parseClaudeUsage(input: { json: unknown; nowMs: number; planName
 // and keeps serving it — with a staleness note — while backing off. Keyed by a credential fingerprint
 // so a removed or switched Claude login can't be served another account's cached numbers.
 const claudeRateLimit = createRateLimitResilience({
+  maxLastGoodAgeMs: SNAPSHOT_LAST_GOOD_MAX_AGE_MS,
   provider: "claudeAgent",
   source: SOURCE,
-  detail: (retryMins) =>
-    `Anthropic is rate-limiting usage checks — showing your last values, retrying in ~${retryMins}m. Manual refreshes only extend the limit.`,
+  detail: (retryMins) => `Anthropic is rate-limiting usage checks. Retrying in ~${retryMins}m.`,
 });
 
 // Cloudflare edge blocks usually clear within seconds, so back off briefly instead of the 429 default.
 const CLAUDE_EDGE_BLOCK_COOLDOWN_MS = 60 * 1000;
 const claudeEdgeBlockDetail = (retryMins: number) =>
-  `Anthropic's network edge temporarily blocked the usage check (HTTP 403) — showing your last values, retrying in ~${retryMins}m. Your Claude login is fine.`;
+  `Anthropic's network edge temporarily blocked the usage check (HTTP 403). Retrying in ~${retryMins}m.`;
 
 /** Test-only: clear the cross-call last-good/cooldown memory so cases start from a cold state. */
 export function __resetClaudeUsageRateLimitState(): void {

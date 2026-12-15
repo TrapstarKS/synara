@@ -11,6 +11,7 @@ import type {
 } from "@synara/contracts";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "./pullRequestReactQuery.testUtils";
 
 import {
   HOSTED_BOTS_STALE_TIME_MS,
@@ -28,7 +29,9 @@ import {
   serverConfigQueryOptions,
   serverProviderUsageSnapshotQueryOptions,
   serverQueryKeys,
+  serverRailUsageQueryOptions,
   serverRecapQueryOptions,
+  setProviderUsageQueryData,
   serverSettingsQueryOptions,
   sidebarLocalServersQueryOptions,
   studioThreadOutputsQueryOptions,
@@ -67,6 +70,7 @@ vi.mock("~/wsNativeApi", () => streamSnapshotMocks);
 beforeEach(() => {
   nativeApiMocks.ensureNativeApiCalls.count = 0;
   nativeApiMocks.readHostedBots.mockReset();
+  nativeApiMocks.listProviderUsage.mockReset();
   // No transport by default, as in the suites below that never open one.
   streamSnapshotMocks.readLatestServerConfigSnapshot.mockReset().mockReturnValue(null);
   streamSnapshotMocks.waitForInitialServerConfigSnapshot.mockReset().mockReturnValue(null);
@@ -778,6 +782,62 @@ describe("scoped provider usage", () => {
     } finally {
       replyToAntigravity([antigravity]);
       await selectedAntigravity;
+    }
+  });
+});
+
+describe("rail usage queries", () => {
+  const input = { provider: "codex", instanceId: "codex_work", index: 1, enabled: true } as const;
+  const work: ServerProviderUsageSnapshot = {
+    provider: input.provider,
+    instanceId: input.instanceId,
+    updatedAt: "2026-12-08T14:00:00Z",
+    limits: [{ window: "Weekly", usedPercent: 20 }],
+    usageLines: [],
+    source: "fixture",
+  };
+
+  it("deduplicates reads, staggers polls and ignores other accounts from older hosts", async () => {
+    const client = new QueryClient();
+    const options = serverRailUsageQueryOptions(input);
+    const sibling = serverRailUsageQueryOptions({ ...input, instanceId: "codex", index: 0 });
+    nativeApiMocks.listProviderUsage.mockResolvedValue([work]);
+    try {
+      expect(options.refetchInterval).not.toEqual(sibling.refetchInterval);
+      expect(options.refetchOnWindowFocus).toBe(true);
+      expect(serverRailUsageQueryOptions({ ...input, details: true }).refetchInterval).toBe(false);
+      await expect(
+        Promise.all([client.fetchQuery(options), client.fetchQuery(options)]),
+      ).resolves.toEqual([work, work]);
+      await expect(client.fetchQuery(options)).resolves.toEqual(work);
+      expect(nativeApiMocks.listProviderUsage).toHaveBeenCalledOnce();
+      await expect(client.fetchQuery(sibling)).resolves.toBeNull();
+      expect(nativeApiMocks.listProviderUsage).toHaveBeenLastCalledWith({
+        provider: "codex",
+        instanceIds: ["codex"],
+        skipLocalUsage: true,
+      });
+    } finally {
+      client.clear();
+    }
+  });
+
+  it("prevents late reads from reviving an omitted account after a Settings refresh", async () => {
+    const client = new QueryClient();
+    const options = serverRailUsageQueryOptions(input);
+    const pending = deferred<readonly ServerProviderUsageSnapshot[]>();
+    nativeApiMocks.listProviderUsage.mockReturnValue(pending.promise);
+    const reading = client.prefetchQuery(options);
+    try {
+      setProviderUsageQueryData(client, []);
+      pending.resolve([work]);
+      await reading;
+      expect(client.getQueryData(options.queryKey)).toBeNull();
+      setProviderUsageQueryData(client, [work]);
+      expect(client.getQueryData(options.queryKey)).toEqual(work);
+    } finally {
+      pending.resolve([]);
+      client.clear();
     }
   });
 });

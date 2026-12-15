@@ -12,7 +12,7 @@ import type {
   ServerListProviderUsageResult,
   ServerProviderUsageSnapshot,
 } from "@synara/contracts";
-import { Effect } from "effect";
+import { Effect, Semaphore } from "effect";
 import nodePath from "node:path";
 
 import { resolveExecutable } from "@synara/shared/executable";
@@ -37,6 +37,8 @@ import { buildProviderChildEnvironment, type ProviderChildKind } from "../provid
 import { ServerSettingsService } from "../serverSettings";
 import { loadLocalProviderUsageLines } from "../providerUsageSnapshot";
 import { errorSnapshot } from "./parse";
+import { providerUsageReadSignal } from "./http";
+import { SNAPSHOT_LAST_GOOD_MAX_AGE_MS } from "./rateLimitResilience";
 import { PROVIDER_USAGE_FETCHERS } from "./registry";
 import type { ProviderUsageContext } from "./types";
 import { credentialFingerprint } from "./credentials";
@@ -99,8 +101,10 @@ function buildProviderContext(
 // picked up quickly. Instance scopes are pruned when their account is removed or disabled.
 const SNAPSHOT_CACHE_TTL_MS = 5 * 60 * 1000;
 const SNAPSHOT_CACHE_DEGRADED_TTL_MS = 60 * 1000;
-// How long a clean read may stand in for failed refreshes before the failure is shown.
-const SNAPSHOT_LAST_GOOD_MAX_AGE_MS = 60 * 60 * 1000;
+const ACCOUNT_QUOTA_TTL_MS = 60_000;
+// A Codex usage read launches its own app-server. Share slots across settings,
+// ring queries and windows, after cache lookup and single-flight coalescing.
+const codexUsageSlots = Semaphore.makeUnsafe(4);
 
 interface CachedSnapshot {
   snapshot: ServerProviderUsageSnapshot;
@@ -117,12 +121,30 @@ const snapshotCache = new Map<string, CachedSnapshot>();
 const inFlightFetches = new Map<string, InFlightSnapshot>();
 const snapshotCacheGenerations = new Map<string, symbol>();
 
-const snapshotCacheTtlMs = (snapshot: ServerProviderUsageSnapshot): number =>
-  snapshot.stale === true
-    ? 0
-    : (snapshot.status ?? "ok") === "error" || (snapshot.status ?? "ok") === "needs-auth"
-      ? SNAPSHOT_CACHE_DEGRADED_TTL_MS
-      : SNAPSHOT_CACHE_TTL_MS;
+function isAccountQuota(snapshot: ServerProviderUsageSnapshot): boolean {
+  return (
+    snapshot.instanceId !== undefined &&
+    (snapshot.provider === "codex" || snapshot.provider === "claudeAgent")
+  );
+}
+
+function isFresh(entry: CachedSnapshot, nowMs: number): boolean {
+  const { snapshot, fetchedAtMs } = entry;
+  if (snapshot.stale || nowMs < fetchedAtMs) return false;
+  const age = nowMs - fetchedAtMs;
+  if (snapshot.status === "error" || snapshot.status === "needs-auth")
+    return age < SNAPSHOT_CACHE_DEGRADED_TTL_MS;
+  if (!isAccountQuota(snapshot)) return age < SNAPSHOT_CACHE_TTL_MS;
+  // A known reset can cut the TTL short. Do not continually retry a timestamp
+  // which the provider already reported in the past.
+  return (
+    age < ACCOUNT_QUOTA_TTL_MS &&
+    !snapshot.limits.some(({ resetsAt }) => {
+      const reset = resetsAt ? Date.parse(resetsAt) : NaN;
+      return reset > fetchedAtMs && reset <= nowMs;
+    })
+  );
+}
 
 async function resolveCredentialKey(
   provider: ProviderKind,
@@ -179,7 +201,19 @@ export function invalidateProviderUsageSnapshots(providers: ReadonlyArray<Provid
   );
 }
 
+// The archive has its own cache. Keep it outside the shared live request so a
+// ring can finish while Settings is still scanning a large transcript history.
 async function getProviderUsageSnapshot(
+  provider: ProviderKind,
+  ctx: ProviderUsageContext,
+  forceRefresh: boolean,
+  skipLocalUsage = false,
+): Promise<ServerProviderUsageSnapshot | null> {
+  const snapshot = await getLiveSnapshot(provider, ctx, forceRefresh);
+  return snapshot && !skipLocalUsage ? enrichWithLocalUsage(snapshot, ctx) : snapshot;
+}
+
+async function getLiveSnapshot(
   provider: ProviderKind,
   ctx: ProviderUsageContext,
   forceRefresh: boolean,
@@ -197,30 +231,34 @@ async function getProviderUsageSnapshot(
 
   if (retainSnapshot && !forceRefresh && credentialKey !== null) {
     const cached = snapshotCache.get(scope);
-    if (
-      cached &&
-      cached.credentialKey === credentialKey &&
-      ctx.nowMs - cached.fetchedAtMs < snapshotCacheTtlMs(cached.snapshot)
-    ) {
+    if (cached && cached.credentialKey === credentialKey && isFresh(cached, ctx.nowMs)) {
       return cached.snapshot;
     }
   }
 
   const fetchPromise = (async () => {
-    const snapshot = await fetchProviderUsage(provider, providerContext);
-    const enriched = snapshot
-      ? await enrichWithLocalUsage(
-          {
-            ...snapshot,
-            ...(ctx.instanceId ? { instanceId: ctx.instanceId } : {}),
-            ...(snapshot.resetCredits && ctx.disableResetCredits
-              ? { resetCredits: { ...snapshot.resetCredits, canUse: false } }
-              : {}),
-          },
-          providerContext,
-        )
-      : null;
-    if (!enriched || !retainSnapshot || credentialKey === null) return enriched;
+    const signal = providerUsageReadSignal();
+    const snapshot =
+      provider === "codex"
+        ? await Effect.runPromise(
+            codexUsageSlots.withPermit(
+              Effect.promise(async () => {
+                if (signal.aborted || snapshotCacheGenerations.get(scope) !== cacheGeneration)
+                  return null;
+                return fetchProviderUsage(provider, providerContext);
+              }),
+            ),
+          )
+        : await fetchProviderUsage(provider, providerContext);
+    if (!snapshot) return null;
+    const live = {
+      ...snapshot,
+      ...(ctx.instanceId ? { instanceId: ctx.instanceId } : {}),
+      ...(snapshot.resetCredits && ctx.disableResetCredits
+        ? { resetCredits: { ...snapshot.resetCredits, canUse: false } }
+        : {}),
+    };
+    if (!retainSnapshot || credentialKey === null) return live;
     const refreshedCredentialKey = await resolveCredentialKey(provider, providerContext);
     if (
       refreshedCredentialKey === credentialKey &&
@@ -233,25 +271,27 @@ async function getProviderUsageSnapshot(
       // request retries) until it is too old to trust.
       const hasRecentHealthySnapshot =
         current?.credentialKey === credentialKey &&
-        snapshotCacheTtlMs(current.snapshot) === SNAPSHOT_CACHE_TTL_MS &&
+        !current.snapshot.stale &&
+        (current.snapshot.status ?? "ok") === "ok" &&
+        ctx.nowMs >= current.fetchedAtMs &&
         ctx.nowMs - current.fetchedAtMs < SNAPSHOT_LAST_GOOD_MAX_AGE_MS;
-      const fetchedFailedSnapshot = (enriched.status ?? "ok") === "error";
+      const fetchedFailedSnapshot = live.status === "error";
       if (fetchedFailedSnapshot && hasRecentHealthySnapshot && current) {
-        return ctx.nowMs - current.fetchedAtMs < SNAPSHOT_CACHE_TTL_MS
+        return isFresh(current, ctx.nowMs)
           ? current.snapshot
           : {
               ...current.snapshot,
               stale: true,
-              detail: `${enriched.detail ?? "Usage check failed."} Showing your last values.`,
+              detail: `${live.detail ?? "Usage check failed."} Showing your last values.`,
             };
       }
       snapshotCache.set(scope, {
-        snapshot: enriched,
+        snapshot: live,
         fetchedAtMs: ctx.nowMs,
         credentialKey,
       });
     }
-    return enriched;
+    return live;
   })();
   if (credentialKey !== null) {
     inFlightFetches.set(scope, { credentialKey, promise: fetchPromise });
@@ -464,9 +504,12 @@ export const listProviderUsage = Effect.fn(function* (input: ServerListProviderU
       (scope) => scope.includes(":") && !activeScopes.has(scope),
     ),
   );
+  const requestedIds = input.instanceIds && new Set(input.instanceIds);
   const selected = instances.filter(
-    ({ driver }) =>
-      (!input.provider || driver === input.provider) && driver !== input.excludeProvider,
+    ({ driver, instanceId }) =>
+      (!requestedIds || requestedIds.has(instanceId)) &&
+      (!input.provider || driver === input.provider) &&
+      driver !== input.excludeProvider,
   );
 
   return yield* Effect.tryPromise({
@@ -483,6 +526,7 @@ export const listProviderUsage = Effect.fn(function* (input: ServerListProviderU
             instance.driver,
             instanceUsageContext(instance, ctx, serverConfig.stateDir, serverConfig.baseDir),
             input.forceRefresh === true,
+            input.skipLocalUsage === true,
           ),
         ),
       );

@@ -10,6 +10,9 @@ import type { ProviderKind, ServerProviderUsageSnapshot } from "@synara/contract
 
 import { errorSnapshot } from "./parse";
 
+/** Retrying the provider must never extend the lifetime of an earlier clean read. */
+export const SNAPSHOT_LAST_GOOD_MAX_AGE_MS = 60 * 60 * 1000;
+
 /** Fallback backoff when a 429 carries no usable Retry-After header. */
 export const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 5 * 60 * 1000;
 /** Upper bound on a cooldown so a huge/hostile Retry-After can't freeze usage on stale data for hours. */
@@ -23,7 +26,7 @@ export const MAX_RATE_LIMIT_COOLDOWN_MS = 15 * 60 * 1000;
 const MAX_TRACKED_KEYS = 32;
 
 interface ResilienceEntry {
-  lastGoodSnapshot: ServerProviderUsageSnapshot | null;
+  lastGoodSnapshot: { snapshot: ServerProviderUsageSnapshot; fetchedAtMs: number } | null;
   cooldownUntilMs: number;
   /** Note for a cooldown that is not a rate limit (e.g. a CDN block), so it isn't mislabeled. */
   detailOverride: ((retryMins: number) => string) | null;
@@ -53,6 +56,7 @@ export function createRateLimitResilience(options: {
   source: string;
   /** Builds the throttle note shown on the served snapshot, given the rounded minutes until retry. */
   detail: (retryMins: number) => string;
+  maxLastGoodAgeMs?: number;
   defaultCooldownMs?: number;
   maxCooldownMs?: number;
 }): RateLimitResilience {
@@ -103,8 +107,20 @@ export function createRateLimitResilience(options: {
     nowMs: number,
   ): ServerProviderUsageSnapshot => {
     const lastGood = entry.lastGoodSnapshot;
-    return lastGood
-      ? { ...lastGood, status: "ok", detail: detailFor(entry, nowMs), stale: true }
+    if (
+      lastGood &&
+      options.maxLastGoodAgeMs !== undefined &&
+      (nowMs < lastGood.fetchedAtMs || nowMs - lastGood.fetchedAtMs >= options.maxLastGoodAgeMs)
+    ) {
+      entry.lastGoodSnapshot = null;
+    }
+    return entry.lastGoodSnapshot
+      ? {
+          ...entry.lastGoodSnapshot.snapshot,
+          status: "ok",
+          detail: detailFor(entry, nowMs),
+          stale: true,
+        }
       : errorSnapshot(options.provider, nowMs, options.source, detailFor(entry, nowMs));
   };
 
@@ -118,7 +134,7 @@ export function createRateLimitResilience(options: {
     },
     rememberLastGood(key, snapshot, nowMs) {
       const entry = entryFor(key, nowMs);
-      entry.lastGoodSnapshot = snapshot;
+      entry.lastGoodSnapshot = { snapshot, fetchedAtMs: nowMs };
       entry.cooldownUntilMs = 0;
       entry.detailOverride = null;
     },

@@ -457,6 +457,10 @@ export type ServerGetProviderUsageSnapshotResult = typeof ServerGetProviderUsage
 // provider-scoped usage chips. Unfiltered requests return one entry per enabled supported instance
 // (including needs-auth/error) so the UI can render a row each.
 export const ServerListProviderUsageInput = Schema.Struct({
+  /** Intersect with enabled accounts and provider filters. An empty list selects none. */
+  instanceIds: Schema.optional(Schema.Array(ProviderInstanceId)),
+  /** Read live limits without waiting for local archive token totals. */
+  skipLocalUsage: Schema.optional(Schema.Boolean),
   forceRefresh: Schema.optional(Schema.Boolean),
   provider: Schema.optional(ProviderKind),
   excludeProvider: Schema.optional(ProviderKind),

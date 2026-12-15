@@ -31,6 +31,7 @@ vi.mock("~/nativeApi", async (importOriginal) => ({
 }));
 
 import { serverQueryKeys, setProviderUsageQueryData } from "~/lib/serverReactQuery";
+import { deferred } from "~/lib/pullRequestReactQuery.testUtils";
 import { USAGE_RESERVE_MEMORY_STORAGE_KEY } from "~/lib/usageReserveMemory";
 
 import { AppRailUsage } from "./AppRailUsage";
@@ -139,14 +140,16 @@ describe("AppRailUsage", () => {
       releaseQuota = resolve;
     });
     listProviderUsage.mockImplementation(async (input) => {
-      if (input.excludeProvider === "antigravity") return [codex];
+      if (input.provider === "codex") return [codex];
       const quota = await slow;
       return input.provider === "antigravity" ? [quota] : [codex, quota];
     });
 
     try {
       await renderAccounts(undefined);
-      await expect.element(page.getByRole("button", { name: /^Codex usage:/ })).toBeVisible();
+      await expect
+        .element(page.getByRole("button", { name: /^Codex usage: Weekly 80% remaining/ }))
+        .toBeVisible();
       await expect
         .element(page.getByRole("button", { name: /^Antigravity usage:/ }))
         .not.toBeInTheDocument();
@@ -155,6 +158,93 @@ describe("AppRailUsage", () => {
     } finally {
       releaseQuota(antigravity);
     }
+  });
+
+  it("keeps all selected Codex accounts visible and refreshes one without waiting for a slow sibling", async () => {
+    settings.railUsageInstanceIds = ["codex_work", "claudeAgent"];
+    const instances: ServerSettingsView = {
+      ...claudeSettings,
+      providerInstances: {
+        ...claudeSettings.providerInstances,
+        codex_work: { driver: "codex", displayName: "Office", accentColor: "#111111" },
+        codex_slow: { driver: "codex", displayName: "Slow" },
+      },
+    };
+    const codex = { ...claudeSnapshots[0]!, provider: "codex", instanceId: "codex" } as const;
+    const slow = deferred<readonly ServerProviderUsageSnapshot[]>();
+    listProviderUsage.mockImplementation(async (input) => {
+      if (input.provider !== "codex") return claudeSnapshots;
+      if (input.instanceIds?.[0] === "codex_slow") return slow.promise;
+      return [
+        codex,
+        {
+          ...codex,
+          instanceId: "codex_work",
+          limits: [{ window: "Weekly", usedPercent: input.forceRefresh ? 40 : 70 }],
+        },
+      ];
+    });
+    try {
+      await renderAccounts(undefined, instances);
+      const office = page.getByRole("button", {
+        name: /^Codex · Office usage: Weekly 30% remaining/,
+      });
+      await expect.element(office).toBeVisible();
+      await expect
+        .element(
+          page.getByRole("button", {
+            name: /^Codex · Default account usage: Weekly 20% remaining/,
+          }),
+        )
+        .toBeVisible();
+      const pending = page.getByRole("button", { name: /^Codex · Slow usage:/ });
+      await expect.element(pending).toBeVisible();
+      expect(pending.element().querySelectorAll("circle[stroke-dasharray]")).toHaveLength(0);
+      expect(page.getByRole("button", { name: /^Claude ·/ }).elements()).toHaveLength(2);
+      expect(
+        listProviderUsage.mock.calls
+          .filter(([request]) => request.skipLocalUsage)
+          .map(([request]) => request.instanceIds?.[0])
+          .toSorted(),
+      ).toEqual(["claudeAgent", "claude_work", "codex", "codex_slow", "codex_work"]);
+      await office.click();
+      await expect
+        .element(page.getByRole("button", { name: /^Codex · Office usage: Weekly 60% remaining/ }))
+        .toBeVisible();
+      expect(listProviderUsage).toHaveBeenLastCalledWith({
+        provider: "codex",
+        instanceIds: ["codex_work"],
+        forceRefresh: true,
+        skipLocalUsage: true,
+      });
+      slow.resolve([codex]);
+      await expect.element(pending).toBeVisible();
+      expect(pending.element().querySelectorAll("circle[stroke-dasharray]")).toHaveLength(0);
+    } finally {
+      slow.resolve([]);
+    }
+  });
+
+  it("uses a single Settings switch for all Codex accounts", async () => {
+    settings.railUsageInstanceIds = ["codex", "codex_work"];
+    const { rerender } = await renderAccounts(
+      [],
+      {
+        ...DEFAULT_SERVER_SETTINGS_VIEW,
+        providerInstances: { codex_work: { driver: "codex", displayName: "Office" } },
+      },
+      true,
+    );
+    const toggle = page.getByRole("switch", {
+      name: "Show Codex · All accounts usage at the bottom of the sidebar",
+    });
+    await expect.element(toggle).toBeChecked();
+    expect(page.getByRole("switch", { name: /^Show Codex/ }).elements()).toHaveLength(1);
+    expect(page.getByRole("button", { name: /^Codex ·/ }).elements()).toHaveLength(2);
+    await toggle.click();
+    await rerender();
+    expect(settings.railUsageInstanceIds).toEqual([]);
+    expect(page.getByRole("button", { name: /^Codex ·/ }).elements()).toHaveLength(0);
   });
 
   it("hides globally disabled selected accounts without erasing their saved selection", async () => {
@@ -345,7 +435,12 @@ describe("AppRailUsage", () => {
     await expect.element(page.getByText("43% left", { exact: true })).toBeVisible();
     await expect.element(page.getByText("78% left", { exact: true })).toBeVisible();
     await button.click();
-    expect(listProviderUsage).toHaveBeenCalledWith({ forceRefresh: true });
+    expect(listProviderUsage).toHaveBeenCalledWith({
+      provider: "codex",
+      instanceIds: ["codex"],
+      forceRefresh: true,
+      skipLocalUsage: true,
+    });
   });
 
   it.each([

@@ -13,6 +13,7 @@ import {
   nextRailUsageResetMs,
   railUsageRingTone,
   selectRailUsageRows,
+  savedRailUsageChoices,
   resolveRailUsageAccounts,
   toggleRailUsageAccount,
 } from "./AppRailUsage.logic";
@@ -59,6 +60,52 @@ describe("rail usage accounts", () => {
       "claudeAgent",
       "claude_work",
     ]);
+  });
+
+  it("groups legacy and explicit Codex accounts before applying the two-choice cap", () => {
+    const instances = deriveProviderInstances({
+      ...DEFAULT_SERVER_SETTINGS_VIEW,
+      providers: {
+        ...DEFAULT_SERVER_SETTINGS_VIEW.providers,
+        codex: {
+          ...DEFAULT_SERVER_SETTINGS_VIEW.providers.codex,
+          accounts: [{ id: "office", label: "Office", homePath: "", shadowHomePath: "" }],
+        },
+      },
+      providerInstances: {
+        codex_second: { driver: "codex", displayName: "Second" },
+        codex_disabled: { driver: "codex", enabled: false },
+        claude_work: { driver: "claudeAgent", displayName: "Work" },
+      },
+    });
+    const available = getRailUsageAccounts(instances);
+    const saved = savedRailUsageChoices(
+      ["codex_office", "codex_second", "claude_work", "removed"],
+      new Map(instances.map((instance) => [instance.instanceId, instance])),
+    );
+    expect(saved).toEqual(["codex", "claudeAgent"]);
+    expect(resolveRailUsageAccounts(saved, available).map((account) => account.label)).toEqual([
+      "Codex · Default account",
+      "Codex · Office",
+      "Codex · Second",
+      "Claude · Default account",
+      "Claude · Work",
+    ]);
+    expect(
+      toggleRailUsageAccount(
+        ["codex", "codex_second", "claudeAgent"],
+        "codex_office",
+        false,
+        available,
+      ),
+    ).toEqual(["claudeAgent"]);
+    expect(toggleRailUsageAccount([], "codex_second", true, available)).toEqual(["codex"]);
+    expect(
+      resolveRailUsageAccounts(
+        ["codex"],
+        available.filter(({ instance }) => !instance.isDefault),
+      ),
+    ).toHaveLength(2);
   });
 
   it("drops duplicate, removed, and disabled accounts before applying the cap", () => {

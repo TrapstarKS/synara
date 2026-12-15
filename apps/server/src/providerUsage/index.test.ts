@@ -108,6 +108,50 @@ describe("collectProviderUsageSnapshots caching", () => {
     expect(later[0]?.updatedAt).toBe(new Date(NOW_MS + 6 * 60_000).toISOString());
   });
 
+  it("refreshes account quota at the next reset or after a minute, whichever comes first", async () => {
+    const resetsAt = new Date(NOW_MS + 15_000).toISOString();
+    fetchMock.mockImplementation(async (ctx) => ({
+      ...okSnapshot(ctx.nowMs),
+      limits: [{ window: "5h", usedPercent: 10, resetsAt }],
+    }));
+    const poll = (elapsed: number) =>
+      collectProviderUsageSnapshots({
+        ...makeCtx(NOW_MS + elapsed),
+        instanceId: "codex",
+      });
+    await poll(0);
+    await poll(14_999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await poll(15_000);
+    await poll(74_999);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await poll(75_000);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("bounds concurrent Codex probes across independent account queries", async () => {
+    const gate = Promise.withResolvers<void>();
+    fetchMock.mockImplementation(async (ctx) => {
+      await gate.promise;
+      return okSnapshot(ctx.nowMs);
+    });
+    const pending = Promise.all(
+      Array.from({ length: 8 }, (_, i) =>
+        collectProviderUsageSnapshots({
+          ...makeCtx(NOW_MS),
+          instanceId: "codex_" + i,
+        }),
+      ),
+    );
+    try {
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
+    } finally {
+      gate.resolve();
+      await pending;
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(8);
+  });
+
   it("coalesces concurrent requests into a single fetch", async () => {
     let release: (snapshot: ServerProviderUsageSnapshot) => void = () => {};
     fetchMock.mockImplementation(
@@ -345,6 +389,66 @@ function usageTestLayer() {
 }
 
 describe("listProviderUsage account routing", () => {
+  it("shares live quota while a full request waits for local archive totals", async () => {
+    const archive = Promise.withResolvers<{ label: string; value: string }[]>();
+    localUsageLinesMock.mockReturnValue(archive.promise);
+    fetchMock.mockResolvedValue(okSnapshot(NOW_MS));
+    const full = Effect.runPromise(
+      listProviderUsage({ provider: "codex" }).pipe(
+        Effect.provide(usageTestLayer()),
+        Effect.scoped,
+      ),
+    );
+    try {
+      await vi.waitFor(() => expect(localUsageLinesMock).toHaveBeenCalledOnce());
+      const ring = await Effect.runPromise(
+        listProviderUsage({ instanceIds: ["codex"], skipLocalUsage: true }).pipe(
+          Effect.provide(usageTestLayer()),
+          Effect.scoped,
+        ),
+      );
+      expect(ring).toMatchObject([{ instanceId: "codex", usageLines: [] }]);
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(localUsageLinesMock).toHaveBeenCalledOnce();
+    } finally {
+      archive.resolve([{ label: "Tokens", value: "56" }]);
+    }
+    expect(await full).toMatchObject([{ usageLines: [{ label: "Tokens", value: "56" }] }]);
+  });
+
+  it("refreshes just the selected active account while retaining cached sibling quotas", async () => {
+    fetchMock.mockImplementation(async (ctx) => okSnapshot(ctx.nowMs, ctx.instanceId));
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const settings = yield* ServerSettingsService;
+        yield* settings.updateSettings({
+          providerInstances: {
+            codex_work: { driver: "codex", config: { homePath: "/accounts/work" } },
+            codex_disabled: { driver: "codex", enabled: false },
+          },
+        });
+        yield* listProviderUsage({ skipLocalUsage: true });
+        const none = yield* listProviderUsage({ instanceIds: [], forceRefresh: true });
+        fetchMock.mockResolvedValueOnce(okSnapshot(NOW_MS, "new"));
+        const targeted = yield* listProviderUsage({
+          instanceIds: ["codex_work", "codex_work", "codex_disabled", "missing"],
+          forceRefresh: true,
+          skipLocalUsage: true,
+        });
+        const all = yield* listProviderUsage({});
+        return { none, targeted, all };
+      }).pipe(Effect.provide(usageTestLayer()), Effect.scoped),
+    );
+    expect(result.none).toEqual([]);
+    expect(result.targeted).toMatchObject([{ instanceId: "codex_work", source: "new" }]);
+    expect(result.all).toMatchObject([
+      { instanceId: "codex", source: "codex" },
+      { instanceId: "codex_work", source: "new" },
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(localUsageLinesMock).toHaveBeenCalledOnce();
+  });
+
   it("skips usage fetches for an excluded provider", async () => {
     fetchMock.mockResolvedValue(okSnapshot(NOW_MS));
     const result = await Effect.runPromise(
