@@ -218,6 +218,11 @@ recaps are independent of public profiles, pairing records and source-host
 lifetimes. Stable refuses saved-recap RPCs and does not upload recaps.
 A pending save fails if the account or workspace changes before upload.
 
+Automatic sync verifies the signed-in user and workspace with `/me` before
+the first upload in each pass and whenever the access token changes. Each
+upload still checks the local account and source host. The API checks live
+membership and host ownership for every snapshot.
+
 The account API requires additive migrations `0016_private_inbox_recaps.sql`
 and `0017_inbox_automatic_sync.sql`. Neither production migration nor deployment
 is part of this local integration. See the [private recap API contract](../apps/api/README.md#private-saved-inbox-recaps)

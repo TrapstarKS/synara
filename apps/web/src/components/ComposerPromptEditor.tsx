@@ -46,6 +46,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
   type ClipboardEventHandler,
   type Ref,
 } from "react";
@@ -55,6 +56,7 @@ import {
   collapseExpandedComposerCursor,
   expandCollapsedComposerCursor,
   isCollapsedCursorAdjacentToInlineToken,
+  resolveComposerCursor,
   type ComposerCommandKey,
 } from "~/composer-logic";
 import {
@@ -1050,20 +1052,23 @@ function ComposerPromptEditorInner({
   const [editor] = useLexicalComposerContext();
   const isEditable = useLexicalEditable();
   const onChangeRef = useRef(onChange);
-  const initialCursor = clampCollapsedComposerCursor(value, cursor);
   const terminalContextsSignature = terminalContextSignature(terminalContexts);
   const terminalContextsSignatureRef = useRef(terminalContextsSignature);
   const mentionsSignature = mentionReferencesSignature(mentionReferences);
   const mentionsSignatureRef = useRef(mentionsSignature);
   const imagesSignature = imageReferencesSignature(imageReferences);
   const imagesSignatureRef = useRef(imagesSignature);
-  const snapshotRef = useRef({
-    value,
-    cursor: initialCursor,
-    expandedCursor: expandCollapsedComposerCursor(value, initialCursor),
-    selectionCollapsed: true,
-    terminalContextIds: terminalContexts.map((context) => context.id),
+  const [initialSnapshot] = useState(() => {
+    const initialCursor = clampCollapsedComposerCursor(value, cursor);
+    return {
+      value,
+      cursor: initialCursor,
+      expandedCursor: expandCollapsedComposerCursor(value, initialCursor),
+      selectionCollapsed: true,
+      terminalContextIds: terminalContexts.map((context) => context.id),
+    };
   });
+  const snapshotRef = useRef(initialSnapshot);
   const isApplyingControlledUpdateRef = useRef(false);
 
   useEffect(() => {
@@ -1102,8 +1107,12 @@ function ComposerPromptEditorInner({
   }, [disabled, editor, isEditable]);
 
   useLayoutEffect(() => {
-    const normalizedCursor = clampCollapsedComposerCursor(value, cursor);
     const previousSnapshot = snapshotRef.current;
+    // Local edits already carry a bounded cursor from the Lexical change event.
+    const normalizedCursor =
+      previousSnapshot.value === value && previousSnapshot.cursor === cursor
+        ? cursor
+        : clampCollapsedComposerCursor(value, cursor);
     const contextsChanged = terminalContextsSignatureRef.current !== terminalContextsSignature;
     const mentionsChanged = mentionsSignatureRef.current !== mentionsSignature;
     const imagesChanged = imagesSignatureRef.current !== imagesSignature;
@@ -1246,18 +1255,13 @@ function ComposerPromptEditorInner({
       const selection = $getSelection();
       const selectionCollapsed = !$isRangeSelection(selection) || selection.isCollapsed();
       const nextValue = $getRoot().getTextContent();
-      const fallbackCursor = clampCollapsedComposerCursor(nextValue, snapshotRef.current.cursor);
       const nextCursor = clampCollapsedComposerCursor(
         nextValue,
-        $readSelectionOffsetFromEditorState(fallbackCursor),
-      );
-      const fallbackExpandedCursor = clampExpandedCursor(
-        nextValue,
-        snapshotRef.current.expandedCursor,
+        $readSelectionOffsetFromEditorState(snapshotRef.current.cursor),
       );
       const nextExpandedCursor = clampExpandedCursor(
         nextValue,
-        $readExpandedSelectionOffsetFromEditorState(fallbackExpandedCursor),
+        $readExpandedSelectionOffsetFromEditorState(snapshotRef.current.expandedCursor),
       );
       const terminalContextIds = collectTerminalContextIds($getRoot());
       snapshot = {
@@ -1300,18 +1304,17 @@ function ComposerPromptEditorInner({
       const selection = $getSelection();
       const selectionCollapsed = !$isRangeSelection(selection) || selection.isCollapsed();
       const nextValue = $getRoot().getTextContent();
-      const fallbackCursor = clampCollapsedComposerCursor(nextValue, snapshotRef.current.cursor);
-      const nextCursor = clampCollapsedComposerCursor(
+      const {
+        cursor: nextCursor,
+        left,
+        right,
+      } = resolveComposerCursor(
         nextValue,
-        $readSelectionOffsetFromEditorState(fallbackCursor),
-      );
-      const fallbackExpandedCursor = clampExpandedCursor(
-        nextValue,
-        snapshotRef.current.expandedCursor,
+        $readSelectionOffsetFromEditorState(snapshotRef.current.cursor),
       );
       const nextExpandedCursor = clampExpandedCursor(
         nextValue,
-        $readExpandedSelectionOffsetFromEditorState(fallbackExpandedCursor),
+        $readExpandedSelectionOffsetFromEditorState(snapshotRef.current.expandedCursor),
       );
       const terminalContextIds = collectTerminalContextIds($getRoot());
       const previousSnapshot = snapshotRef.current;
@@ -1334,14 +1337,11 @@ function ComposerPromptEditorInner({
         selectionCollapsed,
         terminalContextIds,
       };
-      const cursorAdjacentToMention =
-        isCollapsedCursorAdjacentToInlineToken(nextValue, nextCursor, "left") ||
-        isCollapsedCursorAdjacentToInlineToken(nextValue, nextCursor, "right");
       onChangeRef.current(
         nextValue,
         nextCursor,
         nextExpandedCursor,
-        cursorAdjacentToMention,
+        left || right,
         terminalContextIds,
       );
     });

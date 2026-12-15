@@ -1,7 +1,7 @@
 import { rm } from "node:fs/promises";
 import { providerProcessPriorityEnabled } from "./providerProcessPriority";
 import type { ChildProcess, ChildProcessWithoutNullStreams } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import path from "node:path";
 
@@ -118,6 +118,7 @@ import type {
 } from "./provider/Services/ProviderAdapter.ts";
 import { stageCodexImportRollout } from "./provider/codexImportRollout.ts";
 import { withoutProviderCredentialEnvironment } from "./providerChildEnvironment.ts";
+import { classifyTerminalTurnApplicability } from "./provider/terminalTurnApplicability.ts";
 import { resolveCodexServiceTier } from "./codexServiceTier.ts";
 import { assertCodexWorkingDirectoryExists } from "./codexWorkingDirectory.ts";
 import { startEventLoopDeadline } from "./eventLoopDeadline.ts";
@@ -301,6 +302,11 @@ interface CodexSessionContext {
   collabReceiverTurns: Map<string, TurnId>;
   collabReceiverParents: Map<string, string>;
   reviewTurnIds: Set<TurnId>;
+  // Null marks a native start, "error" a fatal error awaiting a final outcome.
+  // A completion or abort stores only its frame digest.
+  recentParentTurns?: Map<TurnId, string | null>;
+  // A turn/start response can precede the provider's native turn/started.
+  pendingNativeStart?: { turnId: TurnId; observed: ReturnType<typeof Promise.withResolvers<void>> };
   taskCompleteFallback?:
     | {
         readonly turnId: TurnId;
@@ -1273,7 +1279,9 @@ const CODEX_DISCOVERY_CACHE_MAX_ENTRIES = 128;
 // their routing is kept until the child closes; cap it for sessions whose
 // children never report a close.
 const CODEX_COLLAB_RECEIVER_MAX_ENTRIES = 200;
+const CODEX_RECENT_PARENT_TURNS = 32;
 const GATEWAY_TURN_CANCELLATION_TIMEOUT_MS = 2_000;
+const CODEX_INTERRUPT_START_WAIT_MS = 5_000;
 
 function getRecentCacheEntry<K, V>(cache: Map<K, V>, key: K): V | undefined {
   const value = cache.get(key);
@@ -2232,14 +2240,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         !request.settledTurnIds.has(turnId) &&
         (request.latestStartedTurnId === undefined || request.latestStartedTurnId === turnId)
       ) {
-        this.updateSession(context, {
-          status: "running",
-          activeTurnId: turnId,
-          ...(model !== undefined ? { model } : {}),
-          ...(context.session.resumeCursor !== undefined
-            ? { resumeCursor: context.session.resumeCursor }
-            : {}),
-        });
+        this.acknowledgeTurn(context, turnId, model);
       }
       return turnId;
     } finally {
@@ -2281,7 +2282,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       throw new Error("review/start response did not include a turn id.");
     }
     const turnId = TurnId.makeUnsafe(turnIdRaw);
-    context.reviewTurnIds.add(turnId);
     log.info("[codex-review] review/start acknowledged", {
       threadId: context.session.threadId,
       providerThreadId,
@@ -2289,9 +2289,27 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       target: input.target.type,
     });
 
+    if (context.recentParentTurns?.get(turnId) == null) context.reviewTurnIds.add(turnId);
+    return this.acknowledgeTurn(context, turnId);
+  }
+
+  private acknowledgeTurn(
+    context: CodexSessionContext,
+    turnId: TurnId,
+    model?: string,
+  ): ProviderTurnStartResult {
+    // One stdout read can deliver the response and completion before await resumes.
+    const settled = context.recentParentTurns?.get(turnId) != null;
+    if (!settled && context.pendingNativeStart?.turnId !== turnId) {
+      context.pendingNativeStart?.observed.resolve();
+      delete context.pendingNativeStart;
+      if (!context.recentParentTurns?.has(turnId)) {
+        context.pendingNativeStart = { turnId, observed: Promise.withResolvers<void>() };
+      }
+    }
     this.updateSession(context, {
-      status: "running",
-      activeTurnId: turnId,
+      ...(!settled ? { status: "running" as const, activeTurnId: turnId } : {}),
+      ...(model !== undefined ? { model } : {}),
       ...(context.session.resumeCursor !== undefined
         ? { resumeCursor: context.session.resumeCursor }
         : {}),
@@ -2387,6 +2405,8 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     }
     context.gatewayCredentialRenewable = false;
     const effectiveTurnId = turnId ?? context.session.activeTurnId;
+    const pendingStart =
+      providerThreadIdOverride === undefined ? context.pendingNativeStart : undefined;
 
     // Stop must also unpark codex from any question/approval it is blocked on;
     // turn/interrupt alone does not settle server-initiated requests.
@@ -2471,6 +2491,54 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         error: error instanceof Error ? error.message : String(error),
       });
       if (this.isTurnAlreadyIdleError(error)) {
+        if (pendingStart?.turnId === effectiveTurnId) {
+          // Codex may report idle between the RPC acknowledgement and the
+          // native start. Only retry the original turn after observing it.
+          // A missing start is not evidence that cancellation succeeded.
+          let cancelDeadline: (() => void) | undefined;
+          try {
+            await Promise.race([
+              pendingStart.observed.promise,
+              new Promise<never>((_, reject) => {
+                cancelDeadline = startEventLoopDeadline(CODEX_INTERRUPT_START_WAIT_MS, () =>
+                  reject(error),
+                );
+              }),
+            ]);
+          } finally {
+            cancelDeadline?.();
+          }
+          await gatewayCancellation;
+          if (gatewayRevocationError !== undefined) throw gatewayRevocationError;
+          const nativeState = context.recentParentTurns?.get(effectiveTurnId);
+          if (nativeState != null && nativeState !== "error") return;
+          if (
+            context.stopping ||
+            (nativeState !== null && nativeState !== "error") ||
+            context.session.activeTurnId !== effectiveTurnId
+          ) {
+            throw error;
+          }
+          try {
+            await this.sendRequest(context, "turn/interrupt", {
+              threadId: providerThreadId,
+              turnId: effectiveTurnId,
+            });
+          } catch (retryError) {
+            if (!this.isTurnAlreadyIdleError(retryError)) throw retryError;
+            const retryNativeState = context.recentParentTurns?.get(effectiveTurnId);
+            if (retryNativeState != null && retryNativeState !== "error") return;
+            this.handleServerNotification(context, {
+              method: "turn/aborted",
+              params: {
+                threadId: providerThreadId,
+                turn: { id: effectiveTurnId },
+                reason: "provider-already-idle",
+              },
+            });
+          }
+          return;
+        }
         log.info("[codex-review] settling stale local turn after provider reported idle", {
           threadId,
           providerThreadId,
@@ -3517,6 +3585,8 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
   }
 
   private rejectPendingRequests(context: CodexSessionContext, error: Error): void {
+    context.pendingNativeStart?.observed.resolve();
+    delete context.pendingNativeStart;
     if (context.rpcRequests) {
       context.rpcRequests.rejectAll(error);
       return;
@@ -4622,6 +4692,9 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         await this.stopDiscoverySession(existingKey);
       }
     }
+    if (this.stoppingAll || startupEpoch !== this.startupEpoch) {
+      throw new Error("Codex manager stopped during discovery startup.");
+    }
     const startup = this.discoverySessionStartups.get(discoveryKey);
     if (startup) {
       return startup;
@@ -4638,9 +4711,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       return existing;
     }
 
-    if (this.stoppingAll || startupEpoch !== this.startupEpoch) {
-      throw new Error("Codex manager stopped during discovery startup.");
-    }
     const nextStartup = this.createDiscoverySession(
       discoveryKey,
       normalizedCwd,
@@ -5074,7 +5144,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     }
 
     if (this.isServerNotification(parsed)) {
-      this.handleServerNotification(context, parsed);
+      this.handleServerNotification(context, parsed, rawLine);
       return;
     }
 
@@ -5287,6 +5357,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
   private handleServerNotification(
     context: CodexSessionContext,
     notification: JsonRpcNotification,
+    rawLine?: string,
   ): void {
     const configSummary =
       notification.method === "configWarning"
@@ -5389,22 +5460,62 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       (notification.method === "turn/completed" ||
         notification.method === "turn/aborted" ||
         isTerminalError);
-    const terminalGatewayTurnId = isTerminalParentTurn
-      ? (rawRoute.turnId ?? context.session.activeTurnId)
-      : undefined;
-    const isStaleParentTerminal =
-      isTerminalParentTurn &&
-      rawRoute.turnId !== undefined &&
-      context.session.activeTurnId !== undefined &&
-      rawRoute.turnId !== context.session.activeTurnId;
+    // Warm resume keeps this transport and replaces its lease. A replay must
+    // neither reopen a finished turn nor retire the replacement credential.
+    let alreadySettled = false;
+    if (
+      !isChildConversation &&
+      rawRoute.turnId &&
+      (notification.method === "turn/started" || isTerminalParentTurn)
+    ) {
+      const recent = (context.recentParentTurns ??= new Map<TurnId, string | null>());
+      if (context.pendingNativeStart?.turnId === rawRoute.turnId) {
+        context.pendingNativeStart.observed.resolve();
+        delete context.pendingNativeStart;
+      }
+      const previous = recent.get(rawRoute.turnId);
+      alreadySettled = previous != null && previous !== "error";
+      if (notification.method === "turn/started") {
+        if (previous !== undefined) return;
+        setRecentCacheEntry(recent, rawRoute.turnId, null, CODEX_RECENT_PARENT_TURNS);
+      } else if (notification.method === "error") {
+        // Keep the failed state across a late start acknowledgement, but still
+        // apply the final completion or abort that can follow a fatal error.
+        if (!alreadySettled) {
+          setRecentCacheEntry(recent, rawRoute.turnId, "error", CODEX_RECENT_PARENT_TURNS);
+        }
+      } else {
+        const digest = createHash("sha256")
+          .update(rawLine ?? JSON.stringify(notification))
+          .digest("hex");
+        if (previous === digest) return;
+        setRecentCacheEntry(recent, rawRoute.turnId, digest, CODEX_RECENT_PARENT_TURNS);
+      }
+    }
+    const appliesToActiveTurn =
+      !isTerminalParentTurn ||
+      (!alreadySettled &&
+        classifyTerminalTurnApplicability({
+          activeTurnId: context.session.activeTurnId,
+          eventTurnId: rawRoute.turnId,
+        }).applicable);
+    const terminalGatewayTurnId =
+      isTerminalParentTurn && appliesToActiveTurn
+        ? (rawRoute.turnId ?? context.session.activeTurnId)
+        : undefined;
+    const isStaleParentTerminal = isTerminalParentTurn && !appliesToActiveTurn;
     if (!isChildConversation && notification.method === "turn/started" && rawRoute.turnId) {
       for (const request of this.pendingTurnResponses.get(context) ?? []) {
         request.latestStartedTurnId = rawRoute.turnId;
       }
     }
-    if (terminalGatewayTurnId) this.rememberTerminalTurn(context, terminalGatewayTurnId);
+    // An out-of-order terminal still settles its own pending response, even
+    // when a newer turn already owns this session's gateway credential.
+    if (isTerminalParentTurn) {
+      const settledTurnId = rawRoute.turnId ?? context.session.activeTurnId;
+      if (settledTurnId) this.rememberTerminalTurn(context, settledTurnId);
+    }
     const gatewayTurnAuthorityRetired =
-      !isStaleParentTerminal &&
       terminalGatewayTurnId !== undefined &&
       context.gatewaySessionLease !== undefined &&
       context.gatewaySessionLease.nativeMcpCalls === undefined;

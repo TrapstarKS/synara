@@ -24,6 +24,8 @@ describe("process-local Codex configuration", () => {
     [undefined, "", false],
     ["0.168.0", "", false],
     ["0.169.0", "", true],
+    ["0.177.4", 'profile = "work"\n[profiles.work.features]\nasync_compaction = false', false],
+    ["0.177.4", "[profiles.other.features]\nasync_compaction = false", true],
     ["0.177.4", "[features]\nasync_compaction = false", false],
     ["0.177.4", "[features.async_compaction]\nenabled = true", false],
   ] as const)(

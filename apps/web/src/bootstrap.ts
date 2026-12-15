@@ -1,3 +1,8 @@
+// FILE: bootstrap.ts
+// Purpose: Completes synchronous renderer storage migration before any app store can hydrate.
+
+import "./storageOriginMigration";
+
 import { readExecutionContext } from "./lib/hosts/executionContext";
 import { readWorkspaceFrame, workspaceRoute } from "./lib/hosts/workspaceFrame";
 import {
@@ -7,11 +12,6 @@ import {
 } from "./lib/hosts/workspaceSessions";
 import { clearLegacyActiveHost, readLegacyActiveHost } from "./lib/hosts/activeHost";
 import { readVerifiedControllerForRecovery } from "./lib/hosts/controllerRecovery";
-// FILE: bootstrap.ts
-// Purpose: Completes synchronous renderer storage migration before any app store can hydrate.
-
-import "./storageOriginMigration";
-
 import { migrateLocalComposerImageBlobs } from "./lib/composerImageBlobStore";
 import {
   bootstrapExecutionContext,
@@ -67,28 +67,16 @@ if (!bootstrapSignedOutScreen()) {
         executionContextReady = true;
       });
       preloadBootAssets();
-      // Evaluate pure, stateless stylesheets and UI libraries in small yielded
-      // slices while waiting for the backend handshake so `whenBackendReady` /
-      // WebSocket connect and `import("./main")` never stall behind one big task.
-      const yieldToMain = () =>
-        new Promise<void>((resolve) => {
-          window.setTimeout(resolve, 0);
-        });
+      // Let styles load alongside the stateless UI modules. Yield between modules so
+      // the backend handshake and the main import can take priority.
+      void import("./bootWarmupCss").catch(() => undefined);
       void (async () => {
-        for (const warm of [
-          () => import("./bootWarmupCss"),
-          () => import("./bootWarmupCore"),
-          () => import("./bootWarmupRouter"),
-        ]) {
-          if (executionContextReady) return;
-          try {
-            await warm();
-          } catch {
-            return;
-          }
-          await yieldToMain();
-        }
-      })();
+        if (executionContextReady) return;
+        await import("./bootWarmupCore");
+        if (executionContextReady) return;
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+        if (!executionContextReady) await import("./bootWarmupRouter");
+      })().catch(() => undefined);
       return executionContextPromise
         .then(() => {
           if (!readWorkspaceFrame()) {

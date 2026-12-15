@@ -90,6 +90,7 @@ export const PEER_WS_METHOD_ACCESS = {
   pullRequestsDiff: "deny",
   pullRequestsAction: "deny",
   pullRequestsComment: "deny",
+  pullRequestsEditTitle: "deny",
   pullRequestsSetPinned: "deny",
   pullRequestsGetAutoFix: "deny",
   pullRequestsSetAutoFix: "deny",

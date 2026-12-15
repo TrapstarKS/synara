@@ -837,6 +837,51 @@ it.effect("retries an unaccepted report using the original delivery id", () => {
   }).pipe(Effect.provide(makeLayer(world)));
 });
 
+it.effect("claims all report groups before waiting for a requester's turn slot", () => {
+  const world = makeWorld();
+  return Effect.gen(function* () {
+    yield* seed;
+    userTurn(world);
+    const mates = yield* MateService;
+    const repository = yield* MateRepository;
+    yield* mates.update({ id: QA.projectId, autonomy: "auto" });
+    yield* mates.updateSettings({ recapMode: "task" });
+    const caller = yield* mainCaller(mates);
+    const first = yield* mates.delegate({
+      caller,
+      targetMateId: FRONTEND.projectId,
+      brief: "Implement",
+      requestId: "implement",
+    });
+    const second = yield* mates.delegate({
+      caller,
+      targetMateId: QA.projectId,
+      brief: "Verify",
+      requestId: "verify",
+    });
+    putTurn(world, FRONTEND.threadId, "turn-frontend", delegationMessage(first.id), "Implemented.");
+    putTurn(world, QA.threadId, "turn-qa", delegationMessage(second.id), "Verified.");
+    world.pendingStarts.set(MAIN.threadId, "earlier-start");
+
+    const sweep = yield* Effect.forkChild(mates.evaluateDelegations({}));
+    yield* TestClock.adjust("200 millis");
+    assert.lengthOf(reportsTo(world, MAIN.threadId), 0);
+    const claimed = yield* Effect.forEach([first, second], ({ id }) =>
+      repository.getDelegation(id),
+    );
+    for (const record of claimed) assert.isString(record?.reportMessageId);
+    assert.notEqual(claimed[0]?.reportMessageId, claimed[1]?.reportMessageId);
+
+    world.pendingStarts.delete(MAIN.threadId);
+    yield* TestClock.adjust("200 millis");
+    yield* Fiber.join(sweep);
+    assert.sameMembers(
+      reportsTo(world, MAIN.threadId).map((report) => report.message.messageId),
+      claimed.map((record) => record?.reportMessageId),
+    );
+  }).pipe(Effect.provide(makeLayer(world)));
+});
+
 it.effect("starts a second hand-off to one mate only after the first turn start is taken", () => {
   const world = makeWorld();
   return Effect.gen(function* () {
@@ -1092,6 +1137,36 @@ it.effect(
         });
         assert.strictEqual(control, null);
       }
+    }).pipe(Effect.provide(makeLayer(world)));
+  },
+);
+
+it.effect(
+  "refuses silent cross-chat control from an approval-required mate into a full-access thread",
+  () => {
+    const world = makeWorld();
+    return Effect.gen(function* () {
+      yield* seed;
+      userTurn(world);
+      const target = ThreadId.makeUnsafe("thread-full-access");
+      world.shells.set(MAIN.threadId, {
+        ...world.shells.get(MAIN.threadId)!,
+        runtimeMode: "approval-required",
+        session: { activeTurnId: TurnId.makeUnsafe("turn-user") },
+      });
+      world.shells.set(target, {
+        ...world.shells.get(MAIN.threadId)!,
+        id: target,
+        runtimeMode: "full-access",
+      });
+      const mates = yield* MateService;
+      yield* mates.updateSettings({ controlWithoutAsking: true });
+      const refused = yield* mates.fullControlFor({
+        callerThreadId: MAIN.threadId,
+        callerTurnId: "turn-user",
+        targetThreadId: target,
+      });
+      assert.strictEqual(refused, null);
     }).pipe(Effect.provide(makeLayer(world)));
   },
 );
@@ -1865,6 +1940,38 @@ it.effect("a proposal naming an engine that cannot run here is refused", () => {
       }),
     );
     assert.strictEqual(error.code, "invalid");
+  }).pipe(Effect.provide(makeLayer(world)));
+});
+
+it.effect("Stop all prevents a report waiting for a turn slot from waking its requester", () => {
+  const world = makeWorld();
+  return Effect.gen(function* () {
+    yield* seed;
+    userTurn(world);
+    const mates = yield* MateService;
+    const repository = yield* MateRepository;
+    const delegation = yield* mates.delegate({
+      caller: yield* mainCaller(mates),
+      targetMateId: FRONTEND.projectId,
+      brief: "Add multiply()",
+      requestId: "multiply",
+    });
+    putTurn(world, FRONTEND.threadId, "turn-frontend", delegationMessage(delegation.id), "Done.");
+    world.pendingStarts.set(MAIN.threadId, "earlier-start");
+
+    const sweep = yield* Effect.forkChild(mates.evaluateDelegations({}));
+    yield* TestClock.adjust("200 millis");
+    const claimed = yield* repository.getDelegation(delegation.id);
+    assert.isString(claimed?.reportMessageId);
+    assert.isNull(claimed?.reportedAt);
+    assert.lengthOf(reportsTo(world, MAIN.threadId), 0);
+    yield* within(2_000, mates.stopAll({}));
+    assert.isString((yield* repository.getDelegation(delegation.id))?.reportedAt);
+
+    world.pendingStarts.delete(MAIN.threadId);
+    yield* TestClock.adjust("200 millis");
+    yield* Fiber.join(sweep);
+    assert.lengthOf(reportsTo(world, MAIN.threadId), 0);
   }).pipe(Effect.provide(makeLayer(world)));
 });
 

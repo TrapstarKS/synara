@@ -209,6 +209,8 @@ function collectInlineTokenMatches(
     includeSlashCommandChips: boolean;
   },
 ): InlineTokenMatch[] {
+  // Include image references even in prompts without a mention, command or URL.
+  if (!/[@$/.]/u.test(text) && !text.includes("[image")) return [];
   const matches: InlineTokenMatch[] = [];
   const mentionRegex = createComposerMentionTokenRegex({
     includeTrailingTokenAtEnd: options.includeTrailingTokenAtEnd,

@@ -1,3 +1,4 @@
+import { freshMappedRuntimeEvents } from "../providerRuntimeTextBatch.ts";
 import { snapshotProviderTurns } from "../snapshotProviderTurns.ts";
 /**
  * GrokAdapterLive - Grok Build CLI (`grok agent ... stdio`) via ACP.
@@ -2672,8 +2673,6 @@ export function makeGrokAdapter(
       ),
     );
 
-    const streamEvents = Stream.fromPubSub(runtimeEventPubSub);
-
     return {
       provider: PROVIDER,
       capabilities: {
@@ -2694,7 +2693,7 @@ export function makeGrokAdapter(
       listModels,
       hasSession,
       stopAll,
-      streamEvents,
+      ...freshMappedRuntimeEvents(Stream.fromPubSub(runtimeEventPubSub), "acp.jsonrpc"),
     } satisfies GrokAdapterShape;
   });
 }

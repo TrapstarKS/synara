@@ -301,6 +301,14 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+export function activeCodexProfile(
+  root: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  return typeof root.profile === "string"
+    ? asRecord(asRecord(root.profiles)?.[root.profile])
+    : undefined;
+}
+
 function parseManagedCodexConfig(config: string): {
   readonly root: Record<string, unknown>;
   readonly activeProfile?: Record<string, unknown>;
@@ -320,7 +328,7 @@ function parseManagedCodexConfig(config: string): {
   if (typeof root.profile !== "string" || root.profile.trim().length === 0) {
     throw new Error("Codex config profile must name a valid profile table.");
   }
-  const activeProfile = asRecord(asRecord(root.profiles)?.[root.profile]);
+  const activeProfile = activeCodexProfile(root);
   if (!activeProfile) {
     throw new Error(`Codex config profile '${root.profile}' does not name a valid profile table.`);
   }

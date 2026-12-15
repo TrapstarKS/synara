@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import * as fs from "node:fs/promises";
 import path from "node:path";
 import { parse } from "smol-toml";
+import { activeCodexProfile } from "./codexProcessEnv.ts";
 import { compareCodexCliVersions } from "./provider/codexCliVersion.ts";
 import { buildCodexMcpConfigOverrides } from "./agentGateway/mcpInjection.ts";
 
@@ -24,7 +25,8 @@ export async function buildCodexRuntimeConfig(input: {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
       throw error;
     });
-  const { plugins, features } = parse(source);
+  const config = parse(source);
+  const { plugins } = config;
   const names = new Set<string>(SYNARA_COMPETING_BROWSER_PLUGIN_NAMES);
   if (plugins && typeof plugins === "object" && !Array.isArray(plugins)) {
     for (const name of Object.keys(plugins)) {
@@ -41,7 +43,10 @@ export async function buildCodexRuntimeConfig(input: {
     input.compactionCliVersion &&
     // Only pass experimental flags to versions verified to recognize them.
     compareCodexCliVersions(input.compactionCliVersion, "0.169.0") >= 0 &&
-    !(features && typeof features === "object" && Object.hasOwn(features, "async_compaction"))
+    ![config.features, activeCodexProfile(config)?.features].some(
+      (features) =>
+        features && typeof features === "object" && Object.hasOwn(features, "async_compaction"),
+    )
   ) {
     configOverrides.push("features.async_compaction=true");
   }

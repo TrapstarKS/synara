@@ -3187,6 +3187,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         return override(input);
       }
       const { query } = await loadClaudeAgentSdk();
+      input.options.abortController?.signal.throwIfAborted();
       return query({ prompt: input.prompt, options: input.options }) as ClaudeQueryRuntime;
     };
     const forkNativeSession = async (
@@ -3297,8 +3298,10 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
       );
 
     const bindClaudeProcessOwner =
-      (owner: ClaudeProcessOwner, lowerPriority: boolean) =>
+      (owner: ClaudeProcessOwner, lowerPriority: boolean, signal: AbortSignal) =>
       (spawnOptions: ClaudeSpawnOptions): ClaudeSpawnedProcess => {
+        // A cancelled SDK import can still reach the spawn callback after cleanup.
+        signal.throwIfAborted();
         const process = options?.spawnClaudeCodeProcess
           ? options.spawnClaudeCodeProcess(spawnOptions)
           : spawnOwnedClaudeCodeProcess(spawnOptions, lowerPriority);
@@ -8314,7 +8317,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
     let warmLaunch: ClaudeWarmLaunch | undefined;
     const discardLaunch = (threadId: ThreadId, launch: ClaudeLaunch) =>
       launch.discard.pipe(
-        Effect.catch((error) =>
+        Effect.tapError((error) =>
           // The owner stays in failedStartupProcessOwners; the next start or stopAll proves its exit.
           Effect.logWarning("claude.session.warm_launch_teardown_unproven", {
             threadId,
@@ -8375,13 +8378,9 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         warmLaunch = undefined;
         return (slot.reaper ? Fiber.interrupt(slot.reaper) : Effect.void).pipe(Effect.as(slot));
       });
-    const discardWarmLaunch = (threadId?: ThreadId) =>
+    const drainWarmLaunch = (threadId?: ThreadId) =>
       takeWarmLaunch(threadId).pipe(
-        Effect.flatMap((slot) =>
-          slot
-            ? discardLaunch(slot.threadId, slot.launch).pipe(Effect.as(true))
-            : Effect.succeed(false),
-        ),
+        Effect.flatMap((slot) => (slot ? discardLaunch(slot.threadId, slot.launch) : Effect.void)),
         Effect.uninterruptible,
       );
     const retireWarmLaunch = () =>
@@ -8396,7 +8395,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             Effect.suspend(() => {
               if (warmLaunch !== slot) return Effect.void;
               warmLaunch = undefined;
-              return discardLaunch(slot.threadId, slot.launch);
+              return discardLaunch(slot.threadId, slot.launch).pipe(Effect.ignore);
             }),
           ),
           Effect.forkDetach,
@@ -8473,9 +8472,9 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         }),
       );
 
-    const releasePrewarmedSession: NonNullable<ClaudeAdapterShape["releasePrewarmedSession"]> = (
-      threadId,
-    ) => discardWarmLaunch(threadId).pipe(Effect.asVoid);
+    // A draft release or failed start must preserve the caller's result. Failed
+    // teardown is logged and still owned for retry. Shutdown reports that failure.
+    const discardWarmLaunch = (threadId: ThreadId) => drainWarmLaunch(threadId).pipe(Effect.ignore);
 
     const startSessionUnlocked = (
       input: Parameters<ClaudeAdapterShape["startSession"]>[0],
@@ -9445,6 +9444,8 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           yield* stopSessionInternal(existing, { emitExitEvent: false });
         }
         const processOwner: ClaudeProcessOwner = {};
+        const lowerPriority = yield* providerProcessPriorityEnabled;
+        const controller = new AbortController();
 
         // A new thread in a project with an opening conversation resumes a session
         // pre-filled with it. A failed write starts the thread without it.
@@ -9542,6 +9543,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             ],
             UserPromptSubmit: [{ hooks: [repeatedFailureHook] }, { hooks: [trapFastCheckHook] }],
           },
+          abortController: controller,
           canUseTool,
           onElicitation,
           env: withClaudeArtifactOptIn(
@@ -9550,7 +9552,8 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           ),
           spawnClaudeCodeProcess: bindClaudeProcessOwner(
             processOwner,
-            yield* providerProcessPriorityEnabled,
+            lowerPriority,
+            controller.signal,
           ),
           ...(input.cwd || input.additionalDirectories?.length
             ? {
@@ -9568,11 +9571,11 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         };
 
         const queryRuntime = yield* Effect.tryPromise({
-          try: () =>
-            createQuery({
-              prompt,
-              options: queryOptions,
-            }),
+          try: async () => {
+            const runtime = await createQuery({ prompt, options: queryOptions });
+            if (controller.signal.aborted) runtime.close();
+            return runtime;
+          },
           catch: (cause) =>
             new ProviderAdapterProcessError({
               provider: PROVIDER,
@@ -9581,26 +9584,20 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               cause,
             }),
         }).pipe(
-          Effect.tapError(() =>
-            Effect.all([
-              teardownFailedStartupProcess(threadId, processOwner).pipe(
+          Effect.onError(() =>
+            Effect.gen(function* () {
+              controller.abort();
+              gatewaySessionLease?.release();
+              yield* Queue.shutdown(promptQueue);
+              yield* teardownFailedStartupProcess(threadId, processOwner).pipe(
                 Effect.catch((error) =>
-                  Effect.sync(() => {
-                    if (processOwner.process) {
-                      failedStartupProcessOwners.set(threadId, processOwner);
-                    }
-                  }).pipe(
-                    Effect.andThen(
-                      Effect.logWarning("claude.session.failed_start_teardown_unproven", {
-                        threadId,
-                        detail: error.message,
-                      }),
-                    ),
-                  ),
+                  Effect.logWarning("claude.session.failed_start_teardown_unproven", {
+                    threadId,
+                    detail: error.message,
+                  }),
                 ),
-              ),
-              gatewaySessionLease ? Effect.sync(gatewaySessionLease.release) : Effect.void,
-            ]).pipe(Effect.asVoid),
+              );
+            }),
           ),
         );
         const messageStream = cancellableClaudeMessageStream(queryRuntime, {
@@ -11319,15 +11316,26 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
     const pendingCommandDiscoveries = new Map<string, Promise<ProviderListCommandsResult>>();
     let commandDiscoveryTail: Promise<unknown> = Promise.resolve();
 
+    // A cancelled RPC stops waiting for the SDK, but its discovery process
+    // still belongs to the adapter until the finally block proves exit.
+    const activeDiscoveries = new Map<AbortController, Promise<void>>();
+    const stopDiscoveries = () =>
+      Effect.promise(async () => {
+        const pending = [...activeDiscoveries];
+        for (const [controller] of pending) controller.abort();
+        await Promise.all(pending.map(([, done]) => done));
+      }).pipe(Effect.andThen(teardownFailedDiscoveryProcesses()));
+
     async function discoverViaTemporaryProcess<T>(
       cwd: string,
       env: NodeJS.ProcessEnv,
       binaryPath: string,
       discover: (queryRuntime: ClaudeQueryRuntime) => Promise<T>,
+      previous?: Promise<unknown>,
     ): Promise<T> {
-      // Never spawn another discovery process until every previously unproven
-      // process tree has been reaped successfully.
-      await Effect.runPromise(teardownFailedDiscoveryProcesses());
+      const controller = new AbortController();
+      const done = Promise.withResolvers<void>();
+      activeDiscoveries.set(controller, done.promise);
 
       // Spawn a lightweight Claude Code process for native discovery. SDK
       // capability methods await an initialization promise that only resolves
@@ -11336,20 +11344,30 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
       let tempQuery: ClaudeQueryRuntime | undefined;
 
       try {
+        // Register before waiting so shutdown also cancels queued command lookups.
+        if (previous) {
+          await previous.catch(() => undefined);
+          controller.signal.throwIfAborted();
+        }
+        // Reap unproven process trees before launching a new discovery.
+        await Effect.runPromise(teardownFailedDiscoveryProcesses());
+        controller.signal.throwIfAborted();
         // Query construction itself may invoke the spawn callback before
         // throwing, so it belongs inside the same ownership boundary.
         tempQuery = await createQuery({
           prompt: neverResolvingUserMessageStream(),
           options: {
             cwd,
+            abortController: controller,
             pathToClaudeCodeExecutable: claudeExecutable(binaryPath),
             settingSources: [...CLAUDE_SETTING_SOURCES],
             permissionMode: "plan" as PermissionMode,
             persistSession: false,
             env,
-            spawnClaudeCodeProcess: bindClaudeProcessOwner(processOwner, false),
+            spawnClaudeCodeProcess: bindClaudeProcessOwner(processOwner, false, controller.signal),
           },
         });
+        controller.signal.throwIfAborted();
         const queryRuntime = tempQuery;
 
         // Drive the iterator so the subprocess completes its init handshake.
@@ -11361,12 +11379,24 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           }
         })().catch(() => undefined);
 
-        return await discover(queryRuntime);
+        // The SDK can leave initialization pending after an abort. Enter the
+        // supervised cleanup path without waiting for its internal timeout.
+        const cancelled = new Promise<never>((_, reject) => {
+          controller.signal.addEventListener("abort", () => reject(controller.signal.reason), {
+            once: true,
+          });
+        });
+        return await Promise.race([discover(queryRuntime), cancelled]);
       } finally {
         try {
           tempQuery?.close();
         } finally {
-          await Effect.runPromise(teardownDiscoveryProcess(processOwner));
+          try {
+            await Effect.runPromise(teardownDiscoveryProcess(processOwner));
+          } finally {
+            activeDiscoveries.delete(controller);
+            done.resolve();
+          }
         }
       }
     }
@@ -11377,28 +11407,32 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
       binaryPath: string,
       artifactsEnabled: boolean,
     ): Promise<ProviderListCommandsResult> =>
-      discoverViaTemporaryProcess(cwd, env, binaryPath, (queryRuntime) =>
-        queryRuntime
-          .supportedCommands()
-          .then((commands) =>
-            mapSupportedCommands(
-              commands,
-              resolveClaudeArtifactsState({ artifactsEnabled, commands }),
-            ),
-          ),
+      discoverViaTemporaryProcess(
+        cwd,
+        env,
+        binaryPath,
+        async (queryRuntime) => {
+          const commands = await queryRuntime.supportedCommands();
+          return mapSupportedCommands(
+            commands,
+            resolveClaudeArtifactsState({ artifactsEnabled, commands }),
+          );
+        },
+        commandDiscoveryTail,
       );
 
-    const discoverModelsViaTemporaryProcess = (
+    const discoverModelsViaTemporaryProcess = async (
       cwd: string,
       env: NodeJS.ProcessEnv,
       binaryPath: string,
       discoveryKey: string,
-    ): Promise<ProviderListModelsResult> =>
-      discoverViaTemporaryProcess(cwd, env, binaryPath, async (queryRuntime) => {
-        const models = await queryRuntime.supportedModels();
-        discoveredModelsByKey.set(discoveryKey, models);
-        return { models: models.map(mapClaudeModelInfo), source: "sdk", cached: false };
-      });
+    ): Promise<ProviderListModelsResult> => {
+      const models = await discoverViaTemporaryProcess(cwd, env, binaryPath, (queryRuntime) =>
+        queryRuntime.supportedModels(),
+      );
+      discoveredModelsByKey.set(discoveryKey, models);
+      return { models: models.map(mapClaudeModelInfo), source: "sdk", cached: false };
+    };
 
     const listCommands: NonNullable<ClaudeAdapterShape["listCommands"]> = (
       input: ProviderListCommandsInput,
@@ -11471,17 +11505,12 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         if (!discoveryPromise) {
           // Distinct lookups queue behind each other: still one temporary Claude
           // process at a time, as when every caller shared a single promise.
-          const previous = commandDiscoveryTail;
-          const started = previous
-            .catch(() => undefined)
-            .then(() =>
-              discoverCommandsViaTemporaryProcess(
-                input.cwd,
-                withClaudeArtifactOptIn(claudeSdkEnv, enableArtifacts),
-                binaryPath,
-                enableArtifacts,
-              ),
-            );
+          const started = discoverCommandsViaTemporaryProcess(
+            input.cwd,
+            withClaudeArtifactOptIn(claudeSdkEnv, enableArtifacts),
+            binaryPath,
+            enableArtifacts,
+          );
           discoveryPromise = started;
           commandDiscoveryTail = started;
           pendingCommandDiscoveries.set(pendingKey, started);
@@ -11518,37 +11547,25 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         cached: false,
       } satisfies ProviderListSkillsResult);
 
-    const stopAll: ClaudeAdapterShape["stopAll"] = () =>
+    const drainSessions = (emitExitEvent: boolean) =>
       settleConcurrentTeardowns(
         [
           settleConcurrentTeardowns([...sessions.values()], (context) =>
-            stopSessionInternal(context, { emitExitEvent: true }),
+            stopSessionInternal(context, { emitExitEvent }),
           ),
           settleConcurrentTeardowns([...failedStartupProcessOwners], ([threadId, owner]) =>
             teardownFailedStartupProcess(threadId, owner),
           ),
-          teardownFailedDiscoveryProcesses(),
-          discardWarmLaunch(),
+          stopDiscoveries(),
+          drainWarmLaunch(),
           settleConcurrentTeardowns([...retiringWarmProcesses], proveRetiringWarmProcess),
         ],
         (teardown) => teardown,
       );
 
+    const stopAll: ClaudeAdapterShape["stopAll"] = () => drainSessions(true);
     yield* Effect.addFinalizer(() =>
-      settleConcurrentTeardowns(
-        [
-          settleConcurrentTeardowns([...sessions.values()], (context) =>
-            stopSessionInternal(context, { emitExitEvent: false }),
-          ),
-          settleConcurrentTeardowns([...failedStartupProcessOwners], ([threadId, owner]) =>
-            teardownFailedStartupProcess(threadId, owner),
-          ),
-          teardownFailedDiscoveryProcesses(),
-          discardWarmLaunch(),
-          settleConcurrentTeardowns([...retiringWarmProcesses], proveRetiringWarmProcess),
-        ],
-        (teardown) => teardown,
-      ).pipe(Effect.ignore, Effect.andThen(Queue.shutdown(runtimeEventQueue))),
+      drainSessions(false).pipe(Effect.ignore, Effect.andThen(Queue.shutdown(runtimeEventQueue))),
     );
 
     const composerCapabilities: ProviderComposerCapabilities = {
@@ -11726,7 +11743,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
       },
       startSession,
       prewarmSession,
-      releasePrewarmedSession,
+      releasePrewarmedSession: discardWarmLaunch,
       didResumeSession,
       prepareSessionReplacement,
       getClaudeCacheObservation,

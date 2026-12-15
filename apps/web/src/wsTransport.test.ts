@@ -60,7 +60,6 @@ import {
   MAX_THREAD_SNAPSHOT_BOOTSTRAP_RETRY_ATTEMPTS,
   resolveStreamAdmissionRetry,
   shouldReconnectAfterStreamFailure,
-  getStreamOverflowRetryDelayMs,
   threadStreamInputsEqual,
   projectFileChangeStreamKey,
   WsTransport,
@@ -1834,8 +1833,6 @@ describe("WsTransport", () => {
       expect(restart).toHaveBeenCalledTimes(3);
       expect(delivered).toHaveBeenCalledTimes(3);
       expect(internals.reconnect).not.toHaveBeenCalled();
-      expect(getStreamOverflowRetryDelayMs(Cause.fail(failure), 100)).toBe(10_000);
-      expect(getStreamOverflowRetryDelayMs(Cause.fail(new Error("socket failed")), 0)).toBeNull();
       await internals.stopStream(key);
       await vi.advanceTimersByTimeAsync(30_000);
       expect(restart).toHaveBeenCalledTimes(3);
@@ -3696,18 +3693,107 @@ describe("WsTransport", () => {
     }
   });
 
-  it.each([true, false])(
-    "restores a prefetched thread across reconnect only if claimed (%s)",
-    async (claimed) => {
-      const { transport, internals, startStream } = makePrefetchTransport();
-      const threadId = "thread-prefetch-reconnect";
-      transport.prefetchStartupStreams(threadId);
-      await waitUntil(() => expect(startStream).toHaveBeenCalledTimes(2));
-      if (claimed) await transport.request(ORCHESTRATION_WS_METHODS.subscribeThread, { threadId });
-      internals.resetStartupPrefetch();
-      expect(internals.threadSubscriptions.has(threadId)).toBe(claimed);
+  it.each(["shell", "thread", "local draft"] as const)(
+    "delivers a ready %s when its startup partner is no longer needed",
+    async (ready) => {
+      vi.useFakeTimers();
+      try {
+        const { transport, startStream, streamListeners, delivered } = makePrefetchTransport();
+        const threadId = "leave-during-prefetch";
+        transport.prefetchStartupStreams(threadId);
+        await vi.waitFor(() => expect(startStream).toHaveBeenCalledTimes(2));
+        await transport.request(ORCHESTRATION_WS_METHODS.subscribeShell, {});
+        await transport.request(ORCHESTRATION_WS_METHODS.subscribeThread, { threadId });
+        await vi.advanceTimersByTimeAsync(1);
+        if (ready === "thread") {
+          streamListeners.get(`orchestration.thread:${threadId}`)!({
+            kind: "snapshot",
+            snapshot: { snapshotSequence: 1 },
+          });
+          expect(delivered).toEqual([]);
+          await transport.request(ORCHESTRATION_WS_METHODS.unsubscribeShell, {});
+        } else {
+          streamListeners.get("orchestration.shell")!({
+            kind: "snapshot",
+            snapshot: { snapshotSequence: 1, threads: ready === "shell" ? [{ id: threadId }] : [] },
+          });
+          if (ready === "shell") {
+            expect(delivered).toEqual([]);
+            await transport.request(ORCHESTRATION_WS_METHODS.unsubscribeThread, { threadId });
+          }
+        }
+        await vi.advanceTimersByTimeAsync(1);
+        expect(delivered).toEqual([ready === "thread" ? "thread" : "shell"]);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(delivered).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
     },
   );
+
+  it.each(["shell", "thread"] as const)(
+    "releases an overflowing unclaimed %s until a subscriber asks for a snapshot",
+    async (stream) => {
+      const { transport, internals, startStream, streamListeners, delivered } =
+        makePrefetchTransport();
+      const threadId = "overflow";
+      const shell = stream === "shell";
+      transport.prefetchStartupStreams(shell ? null : threadId);
+      await waitUntil(() => expect(startStream).toHaveBeenCalledTimes(shell ? 1 : 2));
+      const key = shell ? "orchestration.shell" : `orchestration.thread:${threadId}`;
+      const receive = streamListeners.get(key)!;
+      receive({ kind: "snapshot", snapshot: { snapshotSequence: 1 } });
+      for (let sequence = 2; sequence <= 501; sequence++) {
+        receive({ kind: "event", event: { sequence } });
+      }
+      expect(delivered).toEqual([]);
+      expect(internals.streamCleanups.has(key)).toBe(false);
+      if (shell) {
+        expect(internals.shellSubscribed).toBe(false);
+        await transport.request(ORCHESTRATION_WS_METHODS.subscribeShell, {});
+      } else {
+        expect(internals.threadSubscriptions.has(threadId)).toBe(false);
+        await transport.request(ORCHESTRATION_WS_METHODS.subscribeThread, { threadId });
+      }
+      expect(startStream).toHaveBeenCalledTimes(shell ? 2 : 3);
+      streamListeners.get(key)!({ kind: "snapshot", snapshot: { snapshotSequence: 502 } });
+      expect(delivered).toEqual([stream]);
+    },
+  );
+
+  it.each([
+    { shell: false, thread: false },
+    { shell: false, thread: true },
+    { shell: true, thread: false },
+    { shell: true, thread: true },
+  ])(
+    "restores only claimed startup subscriptions after reset (shell $shell, thread $thread)",
+    async ({ shell, thread }) => {
+      const { transport, internals, startStream } = makePrefetchTransport();
+      const threadId = "reset";
+      transport.prefetchStartupStreams(threadId);
+      await waitUntil(() => expect(startStream).toHaveBeenCalledTimes(2));
+      if (shell) await transport.request(ORCHESTRATION_WS_METHODS.subscribeShell, {});
+      if (thread) {
+        await transport.request(ORCHESTRATION_WS_METHODS.subscribeThread, { threadId });
+      }
+      internals.resetStartupPrefetch();
+      expect(internals.shellSubscribed).toBe(shell);
+      expect(internals.threadSubscriptions.has(threadId)).toBe(thread);
+    },
+  );
+
+  it("preserves a replacement thread subscription when resetting a speculative read", async () => {
+    const { transport, internals, startStream } = makePrefetchTransport();
+    const threadId = "replaced";
+    transport.prefetchStartupStreams(threadId);
+    await waitUntil(() => expect(startStream).toHaveBeenCalledTimes(2));
+    const replacement = { threadId, afterSequence: 19 };
+    internals.threadSubscriptions.set(threadId, replacement);
+    internals.resetStartupPrefetch();
+    expect(internals.threadSubscriptions.get(threadId)).toBe(replacement);
+  });
 
   it("stops a prefetched thread stream that the app never subscribes to", async () => {
     const { transport, internals, startStream } = makePrefetchTransport();
@@ -3757,7 +3843,8 @@ describe("WsTransport", () => {
       const internals = transport as unknown as WsTransportInternals;
       const threadId = "thread-reconnect";
       const input = { threadId };
-      const client = { connected: true };
+      const subscribeShell = vi.fn(() => ({}));
+      const client = { connected: true, [ORCHESTRATION_WS_METHODS.subscribeShell]: subscribeShell };
       const createSession = vi
         .fn()
         .mockImplementationOnce(() => ({
@@ -3773,7 +3860,6 @@ describe("WsTransport", () => {
           featureSession: { id: 3, failed: false },
         }));
       const startChannelStream = vi.fn();
-      const startShellStream = vi.fn(async () => undefined);
       const startThreadStream = vi.fn(async () => undefined);
       const startProjectFileChangeStream = vi.fn();
       const watchedFile = {
@@ -3799,7 +3885,8 @@ describe("WsTransport", () => {
         takeCurrentRuntime: () => null,
         closeRuntime: vi.fn(async () => undefined),
         startChannelStream,
-        startShellStream,
+        streamCleanups: new Map(),
+        startStream: vi.fn(),
         refreshThreadSubscriptionInput: () => input,
         startThreadStream,
         recovery: makeRecoveryState(),
@@ -3813,7 +3900,7 @@ describe("WsTransport", () => {
       await expect(recovery).resolves.toBe(client);
       expect(createSession).toHaveBeenCalledTimes(3);
       expect(startChannelStream).toHaveBeenCalledOnce();
-      expect(startShellStream).toHaveBeenCalledOnce();
+      expect(subscribeShell).toHaveBeenCalledExactlyOnceWith({ includeThreadSeen: true });
       expect(startThreadStream).toHaveBeenCalledOnce();
       expect(startThreadStream).toHaveBeenCalledWith(client, threadId, input);
       expect(startProjectFileChangeStream).toHaveBeenCalledExactlyOnceWith(

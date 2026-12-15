@@ -266,6 +266,45 @@ describe("PeerSubscriptionManager", () => {
     expect(state.threadShellById?.[THREAD]?.title).toBe("Local");
   });
 
+  it("keeps peer replay fences separate from local state and ignores partial previews", () => {
+    manager.syncOnlinePeers([PEER_A]);
+    const transport = latest(PEER_A);
+    const snapshot = makeShellSnapshot(makeReadModelThread({ id: THREAD, title: "On A" }));
+    transport.push(ORCHESTRATION_WS_CHANNELS.shellEvent, { kind: "snapshot", snapshot });
+    transport.push(ORCHESTRATION_WS_CHANNELS.shellEvent, {
+      kind: "replay",
+      events: [
+        {
+          kind: "thread-upserted",
+          sequence: 4,
+          thread: { ...snapshot.threads[0]!, title: "Replayed" },
+        },
+      ],
+      highWaterSequence: 6,
+    } satisfies OrchestrationShellStreamItem);
+    transport.push(ORCHESTRATION_WS_CHANNELS.shellEvent, {
+      kind: "thread-upserted",
+      sequence: 5,
+      thread: snapshot.threads[0]!,
+    } satisfies OrchestrationShellStreamItem);
+    expect(
+      selectEnvironmentState(useStore.getState(), PEER_A).threadShellById?.[THREAD]?.title,
+    ).toBe("Replayed");
+    expect(useStore.getState().threadShellById?.[THREAD]?.title).toBe("Local");
+    const close = manager.openThread(PEER_A, THREAD);
+    transport.push(ORCHESTRATION_WS_CHANNELS.threadEvent, {
+      ...threadSnapshot(7),
+      kind: "preview",
+    });
+    transport.push(ORCHESTRATION_WS_CHANNELS.threadEvent, {
+      kind: "event",
+      event: messageSent(6, "held"),
+    });
+    transport.push(ORCHESTRATION_WS_CHANNELS.threadEvent, threadSnapshot(5));
+    expect(peerThreadMessages(PEER_A)).toEqual(["held"]);
+    close();
+  });
+
   it("subscribes the open thread, applies its stream, and resumes from the cursor", () => {
     manager.syncOnlinePeers([PEER_A]);
     const close = manager.openThread(PEER_A, THREAD);

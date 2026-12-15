@@ -20,6 +20,13 @@ export const threadModelSelectionChangedDetail = (threadId: string): string =>
 export const threadSessionChangedDetail = (threadId: string): string =>
   `Thread '${threadId}' session changed before the conditional update.`;
 
+// Obsolete provider output is an expected race with rollback. It must not
+// produce a rejection receipt or poison the provider journal on replay.
+export class OrchestrationTurnRemovedError extends Schema.TaggedErrorClass<OrchestrationTurnRemovedError>()(
+  "OrchestrationTurnRemovedError",
+  { threadId: Schema.String, turnId: Schema.String },
+) {}
+
 export class OrchestrationCommandInvariantError extends Schema.TaggedErrorClass<OrchestrationCommandInvariantError>()(
   "OrchestrationCommandInvariantError",
   {
@@ -130,6 +137,7 @@ export class ProviderDeliveryRecoveryError extends Schema.TaggedErrorClass<Provi
 
 export type OrchestrationDispatchError =
   | ProjectionRepositoryError
+  | OrchestrationTurnRemovedError
   | OrchestrationCommandAdmissionError
   | OrchestrationCommandInvariantError
   | OrchestrationCommandInternalError

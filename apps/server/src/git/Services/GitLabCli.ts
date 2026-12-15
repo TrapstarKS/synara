@@ -98,7 +98,7 @@ export interface GitLabCliShape {
 
   readonly runMergeRequestAction: (
     input: GitLabMergeRequestInput & {
-      readonly action: PullRequestAction;
+      readonly action: Exclude<PullRequestAction, "approve">;
       readonly mergeMethod?: PullRequestMergeMethod;
     },
   ) => Effect.Effect<{ readonly mergeOutcome: "merged" | null }, GitLabCliError>;

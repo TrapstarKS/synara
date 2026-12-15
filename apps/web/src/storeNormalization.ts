@@ -660,14 +660,26 @@ export function normalizeChatMessage(
     ...(mentions.length > 0 ? { mentions: [...mentions] } : {}),
   };
 }
+
+function indexChatMessages(messages: readonly ChatMessage[]) {
+  const index = new Map<MessageId, ChatMessage>();
+  for (const message of messages) index.set(message.id, message);
+  return index;
+}
+
 function normalizeChatMessages(
   incoming: ReadModelThread["messages"],
   previous: ChatMessage[] | undefined,
 ): ChatMessage[] {
-  const previousById = new Map(previous?.map((message) => [message.id, message] as const));
-  const nextMessages = retainMessagesWithPendingAsyncInputs(incoming, MAX_THREAD_MESSAGES).map(
-    (message) => normalizeChatMessage(message, previousById.get(message.id)),
-  );
+  const previousById = previous?.length ? indexChatMessages(previous) : undefined;
+  const retained =
+    incoming.length > MAX_THREAD_MESSAGES
+      ? retainMessagesWithPendingAsyncInputs(incoming, MAX_THREAD_MESSAGES)
+      : incoming;
+  const nextMessages: ChatMessage[] = [];
+  for (const message of retained) {
+    nextMessages.push(normalizeChatMessage(message, previousById?.get(message.id)));
+  }
   return arraysShallowEqual(previous, nextMessages) ? previous : nextMessages;
 }
 
@@ -796,9 +808,7 @@ function mergeReadModelMessagesWithLiveHotPath(
   }
   const authoritativeTurnId = options?.authoritativeTurnId ?? null;
 
-  const previousMessageById = new Map(
-    previousThread.messages.map((message) => [message.id, message] as const),
-  );
+  const previousMessageById = indexChatMessages(previousThread.messages);
   const mergedById = new Map<MessageId, ReadModelThread["messages"][number]>();
   let changed = false;
 
@@ -832,22 +842,27 @@ function mergeReadModelMessagesWithLiveHotPath(
           snapshotLength: incomingMessage.text.length,
         });
       }
-      mergedById.set(incomingMessage.id, {
-        ...incomingMessage,
-        ...(incomingMessage.sequence !== undefined || previousMessage.sequence !== undefined
-          ? { sequence: incomingMessage.sequence ?? previousMessage.sequence }
-          : {}),
-        ...(!incomingMessage.mentions || incomingMessage.mentions.length === 0
-          ? previousMessage.mentions && previousMessage.mentions.length > 0
-            ? { mentions: previousMessage.mentions }
-            : {}
-          : {}),
-        ...(!incomingMessage.skills || incomingMessage.skills.length === 0
-          ? previousMessage.skills && previousMessage.skills.length > 0
-            ? { skills: previousMessage.skills }
-            : {}
-          : {}),
-      });
+      const mentions =
+        !incomingMessage.mentions?.length && previousMessage.mentions?.length
+          ? previousMessage.mentions
+          : undefined;
+      const skills =
+        !incomingMessage.skills?.length && previousMessage.skills?.length
+          ? previousMessage.skills
+          : undefined;
+      const sequence =
+        incomingMessage.sequence === undefined ? previousMessage.sequence : undefined;
+      mergedById.set(
+        incomingMessage.id,
+        sequence !== undefined || mentions || skills
+          ? {
+              ...incomingMessage,
+              ...(sequence !== undefined ? { sequence } : {}),
+              ...(mentions ? { mentions } : {}),
+              ...(skills ? { skills } : {}),
+            }
+          : incomingMessage,
+      );
       continue;
     }
 

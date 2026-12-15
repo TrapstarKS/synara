@@ -237,6 +237,7 @@
   "contextMenu_allowAutoArchive": "Allow auto-archive",
   "toast_couldNotChangeAutoArchive": "Could not change auto-archive",
   "sendFeedback": "Send feedback",
+  "reportABug": "Report a bug",
   "sort_sortProjects": "Sort projects",
   "sourceFolder": "Source folder",
   "status_terminalOpen": "Terminal open",

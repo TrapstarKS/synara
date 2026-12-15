@@ -784,7 +784,7 @@ export const reconcileOrphanedTurns = Effect.fnUntraced(function* (
   // runtime that died with it (a clean shutdown stops every runtime first).
   const runtimeRows = yield* ProviderSessionRuntimeRepository;
   const deadRuntimeThreadIds = new Set(
-    (yield* runtimeRows.list().pipe(
+    (yield* runtimeRows.list({ excludeStopped: true }).pipe(
       Effect.catchCause((cause) =>
         Effect.logWarning("failed to read restart-orphaned provider runtimes", { cause }).pipe(
           Effect.tap(() => noteFailure),

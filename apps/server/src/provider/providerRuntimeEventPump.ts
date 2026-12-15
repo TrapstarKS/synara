@@ -14,6 +14,7 @@ import * as Semaphore from "effect/Semaphore";
 import { reportReliabilityIssue } from "../reliability";
 import { scrubSecretsInJson, type SecretValueRegistryShape } from "../secrets/secretValueRegistry";
 
+import { normalizeOptionalRuntimeDetail } from "./providerRuntimeEventDetail.ts";
 import type {
   ProviderRuntimeEventPumpHealth,
   ProviderRuntimeEventPumpStatus,
@@ -391,11 +392,12 @@ export function runProviderRuntimeEventPump<R>(
     });
 
   const processEventReliably = (
-    event: ProviderRuntimeEvent,
+    rawEvent: ProviderRuntimeEvent,
     attempt = 1,
   ): Effect.Effect<void, never, R> =>
-    Effect.suspend(() =>
-      options.processEvent(event).pipe(
+    Effect.suspend(() => {
+      const event = normalizeOptionalRuntimeDetail(rawEvent);
+      return options.processEvent(event).pipe(
         Effect.tap(() =>
           Effect.suspend(() => {
             lastEventAt = event.createdAt;
@@ -461,8 +463,8 @@ export function runProviderRuntimeEventPump<R>(
             Effect.andThen(processEventReliably(event, attempt + 1)),
           );
         }),
-      ),
-    );
+      );
+    });
 
   const deltaCoalesceWindowMs = Math.max(0, options.deltaCoalesceWindowMs ?? 0);
   const sleepForDeltaCoalescing = (events: ReadonlyArray<ProviderRuntimeEvent>) => {
@@ -516,6 +518,8 @@ export function runProviderRuntimeEventPump<R>(
       Effect.gen(function* () {
         const lock = yield* Semaphore.make(1);
         let pending: Extract<ProviderRuntimeEvent, { readonly type: "content.delta" }> | undefined;
+        let previous: typeof pending;
+        let leading = false;
         let pendingBytes = 0;
         let pendingCount = 0;
         let timerGeneration = 0;
@@ -528,6 +532,8 @@ export function runProviderRuntimeEventPump<R>(
           return processEventReliably(current).pipe(
             Effect.tap(() =>
               Effect.sync(() => {
+                // Retain only the last envelope for continuity, never the reply text.
+                previous = { ...current, payload: { ...current.payload, delta: "" } };
                 pending = undefined;
                 pendingBytes = 0;
                 pendingCount = 0;
@@ -543,7 +549,7 @@ export function runProviderRuntimeEventPump<R>(
             ),
           ),
         );
-        const accept = (event: ProviderRuntimeEvent) =>
+        const accept = (event: ProviderRuntimeEvent, endOfChunk: boolean) =>
           Effect.uninterruptible(
             lock.withPermits(1)(
               Effect.gen(function* () {
@@ -570,25 +576,32 @@ export function runProviderRuntimeEventPump<R>(
                     !isBatchableAssistantText(event) ||
                     bytes >= PROVIDER_RUNTIME_TEXT_BATCH_MAX_BYTES
                   ) {
+                    previous = undefined;
                     yield* processEventReliably(event);
                     return;
                   }
                   pending = event;
                   pendingBytes = bytes;
                   pendingCount = 1;
-                  const generation = ++timerGeneration;
-                  yield* Effect.sleep(PROVIDER_RUNTIME_TEXT_BATCH_WINDOW_MS).pipe(
-                    Effect.andThen(
-                      lock.withPermits(1)(
-                        Effect.suspend(() =>
-                          timerGeneration === generation ? flush : Effect.void,
+                  // The adapter queue already hands us a chunk of ready events.
+                  // Combine those, but never wait for more to show the first text.
+                  leading = !previous || !compatibleAssistantText(previous, event);
+                  if (!leading) {
+                    const generation = ++timerGeneration;
+                    yield* Effect.sleep(PROVIDER_RUNTIME_TEXT_BATCH_WINDOW_MS).pipe(
+                      Effect.andThen(
+                        lock.withPermits(1)(
+                          Effect.suspend(() =>
+                            timerGeneration === generation ? flush : Effect.void,
+                          ),
                         ),
                       ),
-                    ),
-                    Effect.forkScoped,
-                  );
+                      Effect.forkScoped,
+                    );
+                  }
                 }
                 if (
+                  (leading && endOfChunk) ||
                   pendingBytes >= PROVIDER_RUNTIME_TEXT_BATCH_MAX_BYTES ||
                   pendingCount >= PROVIDER_RUNTIME_TEXT_BATCH_MAX_EVENTS
                 )
@@ -598,7 +611,11 @@ export function runProviderRuntimeEventPump<R>(
           );
         // End, defect, and graceful scope interruption settle every admitted delta
         // before subscription restart or producer shutdown. Controls flush inline.
-        yield* Stream.runForEach(options.stream, accept).pipe(
+        yield* Stream.runForEachArray(options.stream, (chunk) =>
+          Effect.forEach(chunk, (event, index) => accept(event, index === chunk.length - 1), {
+            discard: true,
+          }),
+        ).pipe(
           Effect.ensuring(lock.withPermits(1)(flush)),
           Effect.ensuring(Effect.sync(() => options.onTextBatchFlusher?.(undefined))),
         );

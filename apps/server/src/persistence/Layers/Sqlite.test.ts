@@ -9,6 +9,7 @@ import { Effect, Layer } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { runSqliteRollbackProbe } from "./sqliteRollbackProbe.ts";
 import { makeSqlitePersistenceLive, SqlitePersistenceMemory } from "./Sqlite.ts";
 import { resolveSqliteMemoryBudget } from "../sqliteMemoryBudget.ts";
 import { runProcess } from "../../processRunner.ts";
@@ -64,6 +65,32 @@ it("restores a fresh in-memory database with a working full-text index", async (
 });
 
 describe("SQLite persistence", () => {
+  it.each(["node", "bun"])(
+    "keeps writes inside their transaction after SQLite errors on %s",
+    async (runtime) => {
+      const dbPath = await makeDbPath();
+      if (runtime === "node") {
+        await runSqliteRollbackProbe(dbPath);
+      } else {
+        const probe = new URL("./sqliteRollbackProbe.ts", import.meta.url);
+        const source = `import { runSqliteRollbackProbe } from ${JSON.stringify(probe.href)};
+        await runSqliteRollbackProbe(process.argv[1]);`;
+        await runProcess("bun", ["--eval", source, dbPath], { timeoutMs: 10_000 });
+      }
+      const reopened = new DatabaseSync(dbPath);
+      try {
+        expect(reopened.prepare("SELECT id FROM probe ORDER BY id").all()).toEqual([
+          { id: 1 },
+          { id: 5 },
+          { id: 7 },
+        ]);
+        expect(reopened.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+      } finally {
+        reopened.close();
+      }
+    },
+  );
+
   it("enables incremental reclamation before Bun's client can create a WAL database", async () => {
     const dbPath = await makeDbPath();
     const source = `

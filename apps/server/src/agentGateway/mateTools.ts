@@ -4,7 +4,7 @@
 //          projects. Advertised only to mate chats (every handler re-checks the caller), except the
 //          mate proposal, which every agent may make while Mates are on: the user approves its card.
 // Layer: Agent gateway tools
-// See: docs/plans/mates.md
+// See: docs/mates.md
 
 import {
   MATE_BRIEF_MAX_LENGTH,

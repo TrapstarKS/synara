@@ -7,6 +7,7 @@ import { SettingsRow, SettingsSection } from "./SettingsPanelPrimitives";
 import { Switch } from "~/components/ui/switch";
 import { Button } from "~/components/ui/button";
 import { IS_REMOTE_DESKTOP } from "~/branding";
+import { setFeedbackLogConsent } from "~/lib/feedbackLog";
 
 // Keep the persisted choice visible while reads or writes fail.
 export function ProductAnalyticsSettingsPanel() {
@@ -15,8 +16,14 @@ export function ProductAnalyticsSettingsPanel() {
   const consent = productAnalyticsConsentQueryOptions(bridge);
   const state = useQuery(consent);
   const change = useMutation({
-    mutationFn: (enabled: boolean) => bridge!.setEnabled(enabled),
-    onSuccess: (value) => client.setQueryData(consent.queryKey, value),
+    mutationFn: (enabled: boolean) => {
+      if (IS_REMOTE_DESKTOP && !enabled) setFeedbackLogConsent(false);
+      return bridge!.setEnabled(enabled);
+    },
+    onSuccess: (value) => {
+      if (IS_REMOTE_DESKTOP) setFeedbackLogConsent(value.enabled);
+      client.setQueryData(consent.queryKey, value);
+    },
   });
   if (!bridge) return null;
   const title = IS_REMOTE_DESKTOP ? "Share usage and diagnostics" : "Share product analytics";

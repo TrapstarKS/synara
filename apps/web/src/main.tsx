@@ -17,10 +17,14 @@ import { installGlassOverlayCutout } from "./lib/glassOverlayCutout";
 import { installMobileViewportRecovery } from "./lib/mobileViewportRecovery";
 import { trackProductNavigation } from "./lib/productAnalytics";
 import { installRendererErrorDiagnostics } from "./lib/rendererErrorDiagnostics";
+import { installFeedbackLog } from "./lib/feedbackLog";
 import { initializeI18n } from "./i18n";
 
 const disposeI18n = initializeI18n();
 if (import.meta.hot) import.meta.hot.dispose(disposeI18n);
+
+const disposeFeedbackLog = installFeedbackLog();
+if (import.meta.hot) import.meta.hot.dispose(() => disposeFeedbackLog?.());
 
 const disposeRendererDiagnostics = installRendererErrorDiagnostics();
 if (import.meta.hot) import.meta.hot.dispose(() => disposeRendererDiagnostics?.());

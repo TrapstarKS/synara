@@ -407,6 +407,14 @@ export class PeerSubscriptionManager {
       );
       return;
     }
+    if (item.kind === "replay") {
+      // Keep the same per-peer snapshot fence and pre-snapshot buffer as live events.
+      for (const event of item.events) this.handleShellItem(environmentId, event);
+      if (peer.shellFence !== undefined) {
+        peer.shellFence = Math.max(peer.shellFence, item.highWaterSequence);
+      }
+      return;
+    }
     if (item.kind === "snapshot") {
       const sequence = item.snapshot.snapshotSequence;
       const detailAhead = this.threadsWithDetailPast(environmentId, sequence);
@@ -576,6 +584,8 @@ export class PeerSubscriptionManager {
   ): void {
     const peer = this.peers.get(environmentId);
     if (!peer) return;
+    // A tail preview cannot stand in for the full detail behind a resume cursor.
+    if (item.kind === "preview") return;
     if (item.kind === "snapshot") {
       const threadId = item.snapshot.thread.id;
       const subscription = this.activeThread(environmentId, threadId);

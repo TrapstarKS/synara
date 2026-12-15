@@ -151,6 +151,21 @@ describe("makePullRequestOperations", () => {
     expect(ghCalled).not.toHaveBeenCalled();
   });
 
+  it("refuses GitHub-only actions on GitLab without running either CLI", async () => {
+    const operations = makeTestOperations(createGitHubCliWithFakeGh().service);
+    const target = {
+      projectId: project.id,
+      repository: "gitlab.example.org/team/widgets",
+      number: 7,
+    };
+    await expect(
+      Effect.runPromise(operations.action({ ...target, action: "approve" })),
+    ).rejects.toThrow("Approving GitLab merge requests is not supported");
+    await expect(
+      Effect.runPromise(operations.editTitle({ ...target, title: "Updated title" })),
+    ).rejects.toThrow("Renaming GitLab merge requests is not supported");
+  });
+
   it("rejects GitLab keys that are not one of the project's remotes", async () => {
     const operations = makeTestOperations(createGitHubCliWithFakeGh().service);
     await expect(

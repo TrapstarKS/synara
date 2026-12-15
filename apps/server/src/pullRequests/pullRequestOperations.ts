@@ -15,7 +15,7 @@ import type { PullRequestServiceShape } from "./Services/PullRequestService";
 
 type PullRequestOperations = Pick<
   PullRequestServiceShape,
-  "detail" | "diff" | "action" | "comment" | "setPinned" | "updateBranch"
+  "detail" | "diff" | "action" | "comment" | "editTitle" | "setPinned" | "updateBranch"
 >;
 
 export interface PullRequestGitLabDependencies {
@@ -232,6 +232,9 @@ export function makePullRequestOperations(dependencies: {
       const project = yield* dependencies.findProject(input.projectId);
       const gitlab = yield* resolveGitLabTarget(project, input.repository);
       if (gitlab) {
+        if (input.action === "approve") {
+          return yield* Effect.fail(new Error("Approving GitLab merge requests is not supported."));
+        }
         // GitLab has no rebase merge method; squash is checked by GitLab itself.
         if (input.action === "merge" && input.mergeMethod === "rebase") {
           return yield* Effect.fail(new Error("GitLab does not support the rebase merge method."));
@@ -353,6 +356,36 @@ export function makePullRequestOperations(dependencies: {
       };
     });
 
+  const editTitle: PullRequestServiceShape["editTitle"] = (input) =>
+    Effect.gen(function* () {
+      const project = yield* dependencies.findProject(input.projectId);
+      if (parseGitLabRepositoryKey(input.repository)) {
+        return yield* Effect.fail(new Error("Renaming GitLab merge requests is not supported."));
+      }
+      const repository = yield* dependencies.validateProjectRepository(project, input.repository);
+      yield* dependencies.github
+        .editPullRequestTitle({
+          cwd: project.workspaceRoot,
+          repository,
+          number: input.number,
+          title: input.title,
+        })
+        .pipe(
+          Effect.ensuring(
+            dependencies.finalizeMutationCaches(repository, input.number, {
+              wholeRepository: false,
+            }),
+          ),
+        );
+      return {
+        projectId: project.id,
+        repository,
+        number: input.number,
+        workspaceRoot: project.workspaceRoot,
+        mergeOutcome: null,
+      };
+    });
+
   const setPinned: PullRequestServiceShape["setPinned"] = (input) =>
     Effect.gen(function* () {
       const project = yield* dependencies.findProject(input.projectId);
@@ -393,5 +426,5 @@ export function makePullRequestOperations(dependencies: {
         );
     });
 
-  return { detail, diff, action, comment, setPinned, updateBranch };
+  return { detail, diff, action, comment, editTitle, setPinned, updateBranch };
 }

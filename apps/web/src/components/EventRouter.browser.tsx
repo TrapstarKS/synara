@@ -460,6 +460,11 @@ const worker = setupWorker(
         method === WS_METHODS.subscribeTodoEvents ||
         method === WS_METHODS.subscribeMatesEvents ||
         method === WS_METHODS.subscribeInboxRecapsEvents ||
+        method === WS_METHODS.subscribePeers ||
+        method === WS_METHODS.subscribeSecretRequestEvents ||
+        method === WS_METHODS.subscribeCanvasEvents ||
+        method === WS_METHODS.subscribeProjectAgentEvents ||
+        method === WS_METHODS.projectsSubscribeFileChange ||
         // Left open like the rest: these are infinite subscriptions, and the
         // default below answers with an Exit, which a stream RPC reads as the
         // socket dying and answers with a full reconnect. That loops forever
@@ -575,6 +580,12 @@ async function mountApp(options?: {
     history.replace(history.location.href, { synaraInitialEntry: true });
   }
   const router = getRouter(history);
+  // Match the chat harness. Cold compilation of lazy routes is independent of
+  // the shell and thread subscription timing exercised after mounting.
+  await Promise.all([
+    router.loadRouteChunk(router.routesById["/_chat"]),
+    router.loadRouteChunk(router.routesById["/_chat/$threadId"]),
+  ]);
   const screen = await render(<RouterProvider router={router} />, { container: host });
 
   try {

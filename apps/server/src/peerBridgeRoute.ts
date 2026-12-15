@@ -407,6 +407,7 @@ export const makePeerBridgeRouteLayer = (
         }
         // Same admission as the local `/ws`; only the owner may cross to another computer.
         const authenticated = yield* authenticateRpcWebSocketUpgrade({
+          sessionCookieName: (yield* SessionCredentialService).cookieName,
           config,
           legacyToken: url.searchParams.get("token"),
           request: makeEffectAuthRequest(request),
