@@ -2,6 +2,7 @@ import "../index.css";
 
 import {
   DEFAULT_SERVER_SETTINGS_VIEW,
+  ORCHESTRATION_WS_METHODS,
   WS_METHODS,
   type DesktopUpdateState,
   type EnvironmentId,
@@ -26,9 +27,29 @@ vi.mock("~/nativeApi", async (importOriginal) => {
       if (!read) return actual.readNativeApi();
       return {
         server: { getDesktopUpdateStatus: read },
-        orchestration: {
-          prepareQuitResume: desktopUpdateStatus.prepareQuitResume,
-          dispatchCommand: async () => undefined,
+      };
+    },
+  };
+});
+
+// Restart always prepares the controller's local chats, including when the
+// renderer is displaying a remote workspace.
+vi.mock("~/lib/hosts/connectionClients", async (original) => {
+  const actual = await original<typeof import("~/lib/hosts/connectionClients")>();
+  return {
+    ...actual,
+    getConnectionClients: () => {
+      if (!desktopUpdateStatus.prepareQuitResume) return actual.getConnectionClients();
+      return {
+        controller: {
+          request: async (method: string, input: unknown) => {
+            if (method === ORCHESTRATION_WS_METHODS.getShellSnapshot) {
+              return { threads: Object.values(useStore.getState().sidebarThreadSummaryById) };
+            }
+            if (method === ORCHESTRATION_WS_METHODS.prepareQuitResume) {
+              return desktopUpdateStatus.prepareQuitResume?.(input);
+            }
+          },
         },
       };
     },
