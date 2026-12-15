@@ -45,6 +45,9 @@ vi.mock("~/hooks/useProviderModelCatalog", () => ({
 vi.mock("~/hooks/useProviderStatusRefresh", () => ({
   useRefreshProviderStatusesNow: () => harness.refresh,
 }));
+vi.mock("../ChatGptConnectorSetup", () => ({
+  ChatGptConnectorSetup: () => null,
+}));
 const guidedSignIn = vi.hoisted(() => vi.fn());
 vi.mock("../accounts/ProviderGuidedSignIn", () => ({
   ProviderGuidedSignIn: (props: { account: { instanceId: string } }) => {
@@ -112,6 +115,36 @@ it.each([
     await expect.element(agentOptions("Claude")).toHaveAttribute("aria-expanded", expanded);
   },
 );
+
+it("opts into automatic CLI updates and disables installation when checks are off", async () => {
+  const updateSettings = vi.fn();
+  const result = await render(
+    <ProvidersSettingsPanel {...props} updateSettings={updateSettings} />,
+  );
+  const label = "Automatically update Codex and Claude Code";
+  const control = page.getByRole("switch", { name: label, exact: true });
+  await expect.element(control).not.toBeChecked();
+  await control.click();
+  expect(updateSettings).toHaveBeenCalledExactlyOnceWith({ autoUpdateProviderClis: true });
+  await result.rerender(
+    <ProvidersSettingsPanel
+      {...props}
+      settings={{
+        ...props.settings,
+        autoUpdateProviderClis: true,
+        enableProviderUpdateChecks: false,
+      }}
+      updateSettings={updateSettings}
+    />,
+  );
+  await expect.element(control).toBeChecked();
+  await expect.element(control).toHaveAttribute("data-disabled");
+  expect(control.element().closest('[data-slot="settings-row"]')?.textContent).toContain(
+    "Turn on automatic CLI update checks",
+  );
+  await page.getByRole("button", { name: `Reset ${label} to default` }).click();
+  expect(updateSettings).toHaveBeenLastCalledWith({ autoUpdateProviderClis: false });
+});
 
 it("saves provider CPU priority opt-out and exposes reset to the default", async () => {
   const updateSettings = vi.fn();

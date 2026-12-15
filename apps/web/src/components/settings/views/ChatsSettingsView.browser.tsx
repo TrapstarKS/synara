@@ -32,6 +32,23 @@ async function mount(overrides: Partial<AppSettings> = {}) {
   return { screen, updateSettings };
 }
 
+describe("background compaction", () => {
+  it("starts off and saves the opt-in", async () => {
+    const { updateSettings } = await mount();
+    const control = page.getByRole("switch", { name: "Background compaction", exact: true });
+    await expect.element(control).not.toBeChecked();
+    await control.click();
+    expect(updateSettings).toHaveBeenCalledExactlyOnceWith({ backgroundCompactionEnabled: true });
+  });
+
+  it("resets an enabled preference to off", async () => {
+    const { updateSettings } = await mount({ backgroundCompactionEnabled: true });
+    await expect.element(page.getByRole("switch", { name: "Background compaction" })).toBeChecked();
+    await page.getByRole("button", { name: "Reset Background compaction to default" }).click();
+    expect(updateSettings).toHaveBeenCalledExactlyOnceWith({ backgroundCompactionEnabled: false });
+  });
+});
+
 describe("agent wait deadline setting", () => {
   it("defaults to 30 minutes and saves the chosen value on the server", async () => {
     const { updateSettings } = await mount();
