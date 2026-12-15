@@ -8,7 +8,7 @@ import {
 } from "@synara/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { page, userEvent } from "vitest/browser";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 
 const settings = vi.hoisted(() => ({
@@ -22,7 +22,9 @@ const updateSettings = vi.hoisted(() => vi.fn());
 
 vi.mock("~/appSettings", () => ({ useAppSettings: () => ({ settings, updateSettings }) }));
 
-const listProviderUsage = vi.hoisted(() => vi.fn(async () => []));
+const listProviderUsage = vi.hoisted(() =>
+  vi.fn<(input: ServerListProviderUsageInput) => Promise<readonly ServerProviderUsageSnapshot[]>>(),
+);
 vi.mock("~/nativeApi", async (importOriginal) => ({
   ...(await importOriginal<typeof import("~/nativeApi")>()),
   ensureNativeApi: () => ({ server: { listProviderUsage } }),
@@ -112,6 +114,7 @@ const claudeSnapshots: readonly ServerProviderUsageSnapshot[] = [
 
 describe("AppRailUsage", () => {
   beforeEach(() => {
+    listProviderUsage.mockReset().mockResolvedValue([]);
     settings.railUsageWindow = "both";
     settings.disabledProviders = [];
     settings.railUsageProviders = ["codex"];
@@ -119,8 +122,6 @@ describe("AppRailUsage", () => {
     updateSettings.mockReset().mockImplementation((patch) => Object.assign(settings, patch));
     localStorage.removeItem(USAGE_RESERVE_MEMORY_STORAGE_KEY);
   });
-
-  afterEach(() => vi.unstubAllGlobals());
 
   it("shows Codex quotas while selected Antigravity quotas are still loading", async () => {
     settings.railUsageInstanceIds = ["codex", "antigravity"];
@@ -137,12 +138,11 @@ describe("AppRailUsage", () => {
     const slow = new Promise<ServerProviderUsageSnapshot>((resolve) => {
       releaseQuota = resolve;
     });
-    const listProviderUsage = vi.fn(async (input: ServerListProviderUsageInput) => {
+    listProviderUsage.mockImplementation(async (input) => {
       if (input.excludeProvider === "antigravity") return [codex];
       const quota = await slow;
       return input.provider === "antigravity" ? [quota] : [codex, quota];
     });
-    vi.stubGlobal("nativeApi", { server: { listProviderUsage } });
 
     try {
       await renderAccounts(undefined);
