@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.0.72] — 2026-12-15
+
+- **Background compaction** in Settings → Chats lets Codex and Claude Code prepare summaries while working. It is off by default and may use extra tokens.
+- **Automatic CLI updates** in Settings → Providers can install supported Codex and Claude Code updates while Synara is idle. Accounts sharing a CLI update together. The Update button now targets the selected account.
+- **Codex speed** stays in sync between the picker and `/fast`. Switching to Fast or Standard clears older Ultrafast selections. The account's model catalog determines availability.
+
 ## [1.0.71] — 2026-12-13
 
 - **Synara tools keep working after "Resume from summary"**: after a Claude compaction or summary continuation, agents could no longer create threads, send messages or use other Synara write tools ("caller_turn_inactive"). The continuation is now the thread's active turn.
