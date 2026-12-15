@@ -6672,7 +6672,7 @@ describe("ChatView transcript geometry (full app)", () => {
         }
         await vi.waitFor(
           () =>
-            expect(mounted.commands.some((command) => command.type === "thread.turn.start")).toBe(
+            expect(mounted.commands.some((command) => command.type === "thread.turn.resume")).toBe(
               true,
             ),
           { timeout: 8_000, interval: 16 },
@@ -6684,15 +6684,15 @@ describe("ChatView transcript geometry (full app)", () => {
             command.modelSelection?.provider === "claudeAgent",
         );
         expect(mounted.commands[handoffIndex]).toMatchObject({ providerHandoff: true });
-        const turnStartIndex = mounted.commands.findIndex(
-          (command) => command.type === "thread.turn.start",
+        const resumeIndex = mounted.commands.findIndex(
+          (command) => command.type === "thread.turn.resume",
         );
-        expect(turnStartIndex).toBeGreaterThan(handoffIndex);
-        expect(mounted.commands[turnStartIndex]).toMatchObject({
-          threadId: THREAD_ID,
-          modelSelection: { provider: "claudeAgent" },
-          message: { text: expect.stringContaining("avoid repeating") },
-        });
+        expect(resumeIndex).toBeGreaterThan(handoffIndex);
+        expect(mounted.commands[resumeIndex]).toMatchObject({ threadId: THREAD_ID });
+        // The server continues the interrupted turn. The client must not add a new user message.
+        expect(mounted.commands.some((command) => command.type === "thread.turn.start")).toBe(
+          false,
+        );
       } finally {
         await mounted.cleanup();
       }
