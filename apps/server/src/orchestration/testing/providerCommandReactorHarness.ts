@@ -903,9 +903,11 @@ export function useProviderCommandReactorHarness(options?: {
         }),
       ),
     );
-    const reactorLayer = makeProviderCommandReactorLive(input).pipe(
-      Layer.provide(providerDiscoveryLayer),
-    );
+    const reactorLayer = makeProviderCommandReactorLive({
+      ...input,
+      // Keep simulated Claude turns independent of host credentials and live usage probes.
+      loadClaudeAutoUsage: input?.loadClaudeAutoUsage ?? (() => Effect.succeed(null)),
+    }).pipe(Layer.provide(providerDiscoveryLayer));
     const layer = Layer.mergeAll(reactorLayer, ProviderRuntimeIngestionLive).pipe(
       Layer.provideMerge(projectAgentLayer),
       Layer.provideMerge(projectAgentRepositoryLayer),
