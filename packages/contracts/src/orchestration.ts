@@ -1720,7 +1720,7 @@ const ThreadMetaUpdateClientFields = {
   /** Apply the title only while no newer durable title event exists. */
   expectedTitleSequence: Schema.optional(NonNegativeInt),
   modelSelection: Schema.optional(ModelSelection),
-  /** A handoff may restore its source only while this target still owns the selection. */
+  /** Apply a handoff or its rollback only while the expected selection still owns the thread. */
   expectedModelSelection: Schema.optional(ModelSelection),
   envMode: Schema.optional(ThreadEnvironmentMode),
   branch: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
@@ -1891,6 +1891,8 @@ export const ThreadTurnStartCommand = Schema.Struct({
     mentions: Schema.optional(Schema.Array(ProviderMentionReference)),
   }).check(TurnMessageContentCheck),
   modelSelection: Schema.optional(ModelSelection),
+  /** Refuse the send if the thread changed selection after the composer prepared it. */
+  expectedModelSelection: Schema.optional(ModelSelection),
   providerOptions: Schema.optional(ProviderStartOptions),
   enableComputerControl: Schema.optional(Schema.Boolean),
   computerControlMode: Schema.optional(ComputerControlMode),
@@ -1939,6 +1941,7 @@ const ThreadTurnResumeCommand = Schema.Struct({
   type: Schema.Literal("thread.turn.resume"),
   commandId: CommandId,
   threadId: ThreadId,
+  expectedModelSelection: ThreadTurnStartCommand.fields.expectedModelSelection,
   computerControlGeneration: Schema.optional(NonNegativeInt),
   // Server-only (quit resume), stripped from clients by ClientThreadTurnResumeCommand:
   // the same atomic re-check `thread.turn.start` applies, and the recorded prompt.
@@ -1951,6 +1954,7 @@ const ClientThreadTurnResumeCommand = Schema.Struct({
   type: Schema.Literal("thread.turn.resume"),
   commandId: CommandId,
   threadId: ThreadId,
+  expectedModelSelection: ThreadTurnStartCommand.fields.expectedModelSelection,
   /**
    * The resuming person's current computer-control generation: their consent
    * to restore the computer access a resent message asked for. Without it (a
@@ -1974,6 +1978,7 @@ const ClientThreadTurnStartCommand = Schema.Struct({
     mentions: Schema.optional(Schema.Array(ProviderMentionReference)),
   }).check(TurnMessageContentCheck),
   modelSelection: Schema.optional(ModelSelection),
+  expectedModelSelection: ThreadTurnStartCommand.fields.expectedModelSelection,
   providerOptions: Schema.optional(ProviderStartOptions),
   enableComputerControl: Schema.optional(Schema.Boolean),
   computerControlMode: Schema.optional(ComputerControlMode),
@@ -2125,6 +2130,7 @@ const ThreadMessageEditAndResendCommand = Schema.Struct({
   type: Schema.Literal("thread.message.edit-and-resend"),
   commandId: CommandId,
   threadId: ThreadId,
+  expectedModelSelection: ThreadTurnStartCommand.fields.expectedModelSelection,
   messageId: MessageId,
   text: TrimmedNonEmptyString.check(Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_INPUT_CHARS)),
   modelSelection: Schema.optional(ModelSelection),

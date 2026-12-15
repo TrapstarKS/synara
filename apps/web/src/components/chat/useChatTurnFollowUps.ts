@@ -1,4 +1,4 @@
-import { MessageId, ThreadId, type ProviderKind } from "@synara/contracts";
+import { MessageId, ThreadId, type ModelSelection, type ProviderKind } from "@synara/contracts";
 import {
   failedTailTurnHintFor,
   resolveTailUserMessageEditTarget,
@@ -28,6 +28,8 @@ import {
   stagePeerComposerAttachments,
 } from "~/lib/peers/peerAttachmentUpload";
 import type { ComposerFileAttachment, ComposerImageAttachment } from "~/composerDraftDomain";
+import { modelSelectionStorageKey } from "~/composerDraftModels";
+import { handoffPeerAccount } from "~/hooks/useThreadHandoff";
 import { ProviderHandoffBackgroundTasksError } from "~/lib/threadHandoff";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { formatOutgoingComposerPrompt } from "../../lib/composerSend";
@@ -56,6 +58,7 @@ import {
   queuedChatTurnDispatchFields,
   planImplementationDispatchSettings,
   resolveQueuedTurnDispatchSettings,
+  threadHasProviderLockingActivity,
   threadSettingsDispatchFields,
   turnNeedsProviderHandoff,
   turnStartDispatchFields,
@@ -137,6 +140,15 @@ interface ChatTurnFollowUpsInput {
   syncServerShellSnapshot: ReturnType<typeof useStore.getState>["syncServerShellSnapshot"];
   planSidebarOpenOnNextThreadRef: RefObject<boolean>;
   navigate: ReturnType<typeof useNavigate>;
+}
+
+// Guard the account that was visible on Send even if another window switches
+// while files upload. For a pending handoff the host must have saved the target.
+function expectedPeerSelection(stored: ModelSelection, picked: ModelSelection): ModelSelection {
+  return stored.provider === picked.provider &&
+    modelSelectionStorageKey(stored) === modelSelectionStorageKey(picked)
+    ? stored
+    : picked;
 }
 
 /** Uploads a peer follow-up's attachments; a failure becomes the message to show. */
@@ -467,7 +479,7 @@ export function useChatTurnFollowUps({
       });
       return await (async () => {
         if (environmentApi.kind === "peer") {
-          // The thread keeps its own model and modes on that computer, as a peer send does.
+          // Keep the host’s modes and never pass local provider options.
           const command = buildRemoteEditAndResendCommand({
             threadId: activeThread.id,
             messageId,
@@ -478,7 +490,19 @@ export function useChatTurnFollowUps({
             createdAt: messageCreatedAt,
           });
           if (!command) return false;
-          await dispatchCommand(command);
+          const { modelSelection } = turnDispatchSettings;
+          const switchAccount = turnNeedsProviderHandoff({ thread: activeThread, modelSelection });
+          if (switchAccount) {
+            if (canSendWithProviderHandoff?.(modelSelection) === false) return false;
+            await handoffPeerAccount(environmentApi, activeThread, modelSelection);
+          }
+          await dispatchCommand({
+            ...command,
+            expectedModelSelection: expectedPeerSelection(
+              activeThread.modelSelection,
+              modelSelection,
+            ),
+          });
           return true;
         }
         await persistThreadSettingsForNextTurn({
@@ -518,6 +542,7 @@ export function useChatTurnFollowUps({
       environmentApi,
       sendInFlightRef,
       setIsRevertingCheckpoint,
+      canSendWithProviderHandoff,
       activeThread,
       isConnecting,
       isRevertingCheckpoint,
@@ -561,9 +586,7 @@ export function useChatTurnFollowUps({
     )
       return false;
     const modelSelection = turnDispatchSettings.modelSelection;
-    // A peer chat keeps the thread's own model and modes there: no handoff, nothing to save.
-    const needsProviderHandoff =
-      !remote && turnNeedsProviderHandoff({ thread: current, modelSelection });
+    const needsProviderHandoff = turnNeedsProviderHandoff({ thread: current, modelSelection });
     if (needsProviderHandoff && canSendWithProviderHandoff?.(modelSelection) === false) {
       return false;
     }
@@ -571,9 +594,11 @@ export function useChatTurnFollowUps({
     setThreadError(current.id, null);
     const resumeTurn = async () => {
       if (remote) {
+        if (needsProviderHandoff) await handoffPeerAccount(environmentApi, current, modelSelection);
         // No computer-control generation: that computer runs the resend without computer access.
         await dispatchCommand({
           type: "thread.turn.resume",
+          expectedModelSelection: expectedPeerSelection(current.modelSelection, modelSelection),
           commandId: newCommandId(),
           threadId: current.id,
           createdAt: new Date().toISOString(),
@@ -864,6 +889,8 @@ export function useChatTurnFollowUps({
       readonly dispatchMode: "queue" | "steer";
       readonly failureMessage: string;
       readonly uncertainMessage: string;
+      /** Only a direct send owns a picker choice. Older queue entries follow the host. */
+      readonly modelSelection?: ModelSelection;
       /** Uploaded to that computer through its relay just before the message goes out. */
       readonly images?: ReadonlyArray<ComposerImageAttachment>;
       readonly files?: ReadonlyArray<ComposerFileAttachment>;
@@ -946,7 +973,48 @@ export function useChatTurnFollowUps({
         await staged?.cleanup();
         return false;
       }
-      const dispatch = () => dispatchOwnedComposerTurn(turnApi, command, undefined, environmentId);
+      const target = input.modelSelection;
+      const needsHandoff =
+        target && turnNeedsProviderHandoff({ thread: activeThread, modelSelection: target });
+      let turn = command;
+      if (target && !threadHasProviderLockingActivity(activeThread)) {
+        // An empty chat has no native session or transcript to move.
+        turn = {
+          ...command,
+          modelSelection: target,
+          expectedModelSelection: activeThread.modelSelection,
+        };
+      } else if (needsHandoff) {
+        sendInFlightRef.current = true;
+        try {
+          await handoffPeerAccount(environmentApi, activeThread, target);
+        } catch (error) {
+          // The handoff RPC can lose its acknowledgement, but the message
+          // hasn't left this computer. Never settle it as a pending turn.
+          await staged?.cleanup();
+          sendInFlightRef.current = false;
+          setThreadError(
+            threadIdForSend,
+            error instanceof Error ? error.message : input.failureMessage,
+          );
+          return false;
+        }
+        const state = selectChatEnvironmentState(useStore.getState(), environmentId);
+        turn = {
+          ...command,
+          expectedModelSelection: target,
+          createdAt: createdAtAfterProviderHandoff({
+            activities: getThreadFromState(state, threadIdForSend)?.activities,
+            createdAt: command.createdAt,
+          }),
+        };
+      } else if (target) {
+        turn = {
+          ...command,
+          expectedModelSelection: expectedPeerSelection(activeThread.modelSelection, target),
+        };
+      }
+      const dispatch = () => dispatchOwnedComposerTurn(turnApi, turn, undefined, environmentId);
       const stagedForDispatch = staged;
       const runPeerDispatch = stagedForDispatch
         ? () => stagedForDispatch.runWithDispatch(dispatch)

@@ -3043,9 +3043,8 @@ export function resolveChatThreadControls(
 
 /**
  * The `thread.turn.start` a peer chat's composer sends. Text and the attachments already
- * uploaded to that computer (`server.uploadAttachment`): no skills, mentions or model choice. The
- * peer keeps the thread's own model, runtime and interaction modes, and its server sanitizes the
- * command (DEV-26/27). The command id is fresh per send.
+ * uploaded to that computer (`server.uploadAttachment`). A separate handoff changes accounts
+ * before dispatch. The host keeps its own modes and sanitizes the command (DEV-26/27).
  */
 export function buildRemoteFollowUpTurnStart(input: {
   readonly threadId: ThreadIdType;

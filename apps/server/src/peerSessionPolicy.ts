@@ -12,7 +12,10 @@ import {
 import type { PeerMethodAccess } from "@synara/shared/peerSessionPolicy";
 import { Effect, Option, Schema } from "effect";
 
-import { stripPeerDispatchCommandPrivileges as limitPeerCommandPayload } from "./orchestration/dispatchCommandNormalization";
+import {
+  isPeerAccountHandoffAllowed,
+  stripPeerDispatchCommandPrivileges as limitPeerCommandPayload,
+} from "./orchestration/dispatchCommandNormalization";
 import type { ProjectionPendingInteractionRepositoryShape } from "./persistence/Services/ProjectionPendingInteractions";
 import { CurrentWsPeerActor, CurrentWsSessionRole } from "./wsConnectionSessions";
 
@@ -50,8 +53,8 @@ export const PEER_COMMAND_TYPE_ACCESS = {
   "thread.archive": "allow",
   "thread.unarchive": "allow",
   // Thread management from a paired computer (owner decision, 2026-12-10): it is another
-  // window of the same person. thread.meta.update is narrowed to presentation and Orchestra
-  // fields by the dispatch filter; paths, branches and provider handoffs stay owner-only.
+  // window of the same person. The dispatch filter allows human account switches within
+  // Codex or Claude. Paths, branches and cross-provider handoffs stay owner-only.
   "thread.meta.update": "allow",
   "thread.pull-request.link": "deny",
   "thread.pull-request.unlink": "deny",
@@ -143,6 +146,8 @@ export const PEER_STALE_INTERACTION_MESSAGE =
   "This request is no longer current on this computer. Refresh and answer it again.";
 export const PEER_HUMAN_ONLY_THREAD_ACTION_MESSAGE =
   "Only a person at the paired computer can edit messages or undo changes in this thread.";
+export const PEER_ACCOUNT_HANDOFF_DENIED_MESSAGE =
+  "A paired computer only supports manual account switches within Codex or Claude on an idle thread.";
 
 /** Looks up the durable pending-interaction row; the authority on its current lifecycle generation. */
 export type PeerPendingInteractionLookup =
@@ -171,6 +176,16 @@ export function sanitizePeerDispatchCommand<C extends ClientOrchestrationCommand
     if ((yield* CurrentWsSessionRole) !== "peer") return command;
     const candidate: ClientOrchestrationCommand = command;
     switch (candidate.type) {
+      case "thread.meta.update":
+        // Reject the whole request. Stripping only the flag would save the target
+        // without moving the native session or producing a handoff outcome.
+        if (
+          (candidate.providerHandoff || candidate.providerHandoffStopsBackgroundTasks) &&
+          !isPeerAccountHandoffAllowed(candidate, yield* CurrentWsPeerActor)
+        ) {
+          return yield* denyPeer(PEER_ACCOUNT_HANDOFF_DENIED_MESSAGE);
+        }
+        return command;
       case "thread.create": {
         if (
           candidate.workingDirectory != null ||

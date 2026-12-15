@@ -1,4 +1,5 @@
-import type { ServerProviderStatus } from "@synara/contracts";
+import { ServerGetComposerCatalogResult, type ServerProviderStatus } from "@synara/contracts";
+import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { buildComposerCatalog } from "./composerCatalog";
@@ -16,6 +17,11 @@ const status = (overrides: Partial<ServerProviderStatus>): ServerProviderStatus 
   }) as ServerProviderStatus;
 
 describe("buildComposerCatalog", () => {
+  it("decodes catalogs from hosts predating account handoff without advertising support", () => {
+    const legacy = { providers: [], orchestraMode: true };
+    expect(Schema.decodeUnknownSync(ServerGetComposerCatalogResult)(legacy)).toEqual(legacy);
+  });
+
   it("keeps every account with its picker fields and drops identity, paths and update output", () => {
     const catalog = buildComposerCatalog({
       orchestraMode: true,
@@ -41,6 +47,7 @@ describe("buildComposerCatalog", () => {
     });
     expect(catalog).toEqual({
       orchestraMode: true,
+      supportsAccountHandoff: true,
       providers: [
         {
           instanceId: "claudeAgent",
@@ -74,6 +81,7 @@ describe("buildComposerCatalog", () => {
         },
       ],
     });
+    expect(Schema.decodeUnknownSync(ServerGetComposerCatalogResult)(catalog)).toEqual(catalog);
     expect(JSON.stringify(catalog)).not.toMatch(/owner@example|\/usr\/local|Claude Max|2\.0\.0/);
   });
 });

@@ -65,6 +65,24 @@ const PEER_STRIPPED_COMMAND_FIELDS = [
   "computerControlGeneration",
 ] as const;
 
+// Only a person can request a native account switch. The decider checks the source
+// against the thread inside the serialized command, before any selection is changed.
+export function isPeerAccountHandoffAllowed(
+  command: Extract<ClientOrchestrationCommand, { type: "thread.meta.update" }>,
+  actor: WsPeerActor,
+): boolean {
+  const source = command.expectedModelSelection;
+  const target = command.modelSelection;
+  return (
+    actor === WS_PEER_ACTOR_HUMAN &&
+    command.providerHandoff === true &&
+    command.providerHandoffStopsBackgroundTasks !== true &&
+    (source?.provider === "codex" || source?.provider === "claudeAgent") &&
+    target?.provider === source.provider &&
+    (target.instanceId ?? target.provider) !== (source.instanceId ?? source.provider)
+  );
+}
+
 /**
  * Payload limits for a `peer` session (a paired computer's bridge), decision D5.
  * `providerOptions` can override the runtime mode (Claude `permissionMode`) and
@@ -102,9 +120,10 @@ export function stripPeerDispatchCommandPrivileges(
     sanitized.runtimeMode = "approval-required";
   }
   if (command.type === "thread.meta.update") {
-    // Presentation, organisation and Orchestra fields only. Paths, branches, worktrees,
-    // parent/subagent links, handoffs and pull-request records stay with the owner.
+    // Paths, branches, worktrees, parent/subagent links, handoff provenance and
+    // pull-request records stay with the owner.
     for (const field of Object.keys(sanitized)) {
+      if (field === "providerHandoff" && isPeerAccountHandoffAllowed(command, actor)) continue;
       if (!PEER_META_UPDATE_FIELDS.has(field)) delete sanitized[field];
     }
   }

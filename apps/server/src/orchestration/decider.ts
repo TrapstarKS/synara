@@ -277,6 +277,30 @@ function validateAutoRuntimeMode(
       );
 }
 
+function validateExpectedModelSelection(
+  command: Extract<
+    OrchestrationCommand,
+    {
+      type:
+        | "thread.meta.update"
+        | "thread.turn.start"
+        | "thread.turn.resume"
+        | "thread.message.edit-and-resend";
+    }
+  >,
+  thread: OrchestrationThread,
+) {
+  return command.expectedModelSelection !== undefined &&
+    !isDeepStrictEqual(thread.modelSelection, command.expectedModelSelection)
+    ? Effect.fail(
+        new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: threadModelSelectionChangedDetail(command.threadId),
+        }),
+      )
+    : Effect.void;
+}
+
 /**
  * A same-thread provider handoff restarts the session on another provider or
  * another account, so it shares Hand off's preconditions: no
@@ -298,7 +322,7 @@ function validateProviderHandoff(
       ? "A provider handoff needs a target model selection."
       : sameProvider && sameAccount
         ? `Thread '${command.threadId}' already runs on '${target.provider}'; hand off to a new thread instead.`
-        : thread.session?.status === "starting" || thread.session?.status === "running"
+        : threadHasInFlightTurn(thread)
           ? `Thread '${command.threadId}' still has a running turn.`
           : thread.hasPendingApprovals || thread.hasPendingUserInput
             ? `Thread '${command.threadId}' is waiting for an approval or an answer.`
@@ -2225,15 +2249,7 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
           detail: "A blocked-goal report must come from the goal thread's exact active turn.",
         });
       }
-      if (
-        command.expectedModelSelection !== undefined &&
-        !isDeepStrictEqual(thread.modelSelection, command.expectedModelSelection)
-      ) {
-        return yield* new OrchestrationCommandInvariantError({
-          commandType: command.type,
-          detail: threadModelSelectionChangedDetail(command.threadId),
-        });
-      }
+      yield* validateExpectedModelSelection(command, thread);
       const expectedSnoozedUntil = command.expectedSnoozedUntil;
       const expiresSnooze = expectedSnoozedUntil !== undefined;
       if (command.snoozedUntil != null || expiresSnooze) {
@@ -2610,6 +2626,7 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
         command,
         threadId: command.threadId,
       });
+      yield* validateExpectedModelSelection(command, targetThread);
       yield* validateSidechatExecutionAvailable(command, targetThread);
       if (command.awaitPrecondition !== undefined) {
         if (
@@ -3471,6 +3488,7 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
         command,
         threadId: command.threadId,
       });
+      yield* validateExpectedModelSelection(command, thread);
       yield* validateSidechatExecutionAvailable(command, thread);
       if (threadHasCheckpointRevertInProgress(thread)) {
         return yield* new OrchestrationCommandInvariantError({
@@ -3650,6 +3668,7 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
         command,
         threadId: command.threadId,
       });
+      yield* validateExpectedModelSelection(command, thread);
       yield* validateSidechatExecutionAvailable(command, thread);
       if (command.resumePrecondition !== undefined) {
         const violation = threadResumePreconditionViolation(thread, command.resumePrecondition);

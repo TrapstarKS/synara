@@ -136,6 +136,7 @@ import { projectScriptRuntimeEnv } from "~/projectScripts";
 import {
   resolveAppModelSelection,
   resolveAssistantDeliveryMode,
+  getProviderInstanceOptions,
   resolveDefaultProviderInstanceId,
   resolveFollowUpDispatchMode,
   useAppSettings,
@@ -186,6 +187,7 @@ import { useDiffRouteSearch } from "../hooks/useDiffRouteSearch";
 import { useHandleNewChat } from "../hooks/useHandleNewChat";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useTheme } from "../hooks/useTheme";
+import { notifyComposerModelSelectionCommitted } from "../composerModelSelectionCommits";
 import { useThreadHandoff } from "../hooks/useThreadHandoff";
 import { useThreadUnblock } from "../hooks/useThreadUnblock";
 import { useThreadWorkspaceHandoff } from "../hooks/useThreadWorkspaceHandoff";
@@ -1812,6 +1814,8 @@ export default function ChatView({
     canSwitchThreadProviderNow({ thread: activeThread });
   const providerModels = useChatProviderModels({
     threadId,
+    peerEnvironmentId,
+    peerOnline: !isPeerComputerOffline,
     activeThread,
     activeProject,
     composerDraft,
@@ -1823,6 +1827,7 @@ export default function ChatView({
     allowProviderHandoff: isServerThread && (!isCoordinatorConversation || mateEngineSwitchable),
   });
   const {
+    peerCatalog,
     lockedProvider,
     boundProvider,
     boundProviderInstanceId,
@@ -1855,6 +1860,7 @@ export default function ChatView({
   } = providerModels;
   useLiveThreadModelSelection({
     threadId,
+    sessionInstanceId: mateEngine ? undefined : serverThread?.session?.providerInstanceId,
     serverModelSelection: mateEngine ? mateEngine.modelSelection : serverThread?.modelSelection,
     composerModelSelection: selectedModelSelection,
     ...(mateEngine ? { sync: mateEngineSync } : {}),
@@ -2566,18 +2572,19 @@ export default function ChatView({
   const handoffAvailability = threadControls.handoff
     ? baseHandoffAvailability
     : { ...baseHandoffAvailability, providerHandoff: false, workspaceHandoff: false };
-  const handoffDisabled = !(
+  const providerHandoffReady = Boolean(
     activeThread &&
-    activeProject &&
+    (activeProject || peerEnvironmentId) &&
     isServerThread &&
-    handoffAvailability.providerHandoff &&
+    baseHandoffAvailability.providerHandoff &&
     canCreateThreadHandoff({
       thread: activeThread,
       isBusy: isWorking,
       hasPendingApprovals: pendingApprovals.length > 0,
       hasPendingUserInput: pendingUserInputs.length > 0,
-    })
+    }),
   );
+  const handoffDisabled = !handoffAvailability.providerHandoff || !providerHandoffReady;
   // A mate has no Hand off menu (its chat is its one identity) but moves onto another engine in
   // place under its picker's rule plus this client's state: idle, nothing waiting on the user.
   const providerSwitchBlocked = mateEngine
@@ -2592,7 +2599,7 @@ export default function ChatView({
           hasPendingUserInput: pendingUserInputs.length > 0,
         })
       )
-    : handoffDisabled;
+    : !providerHandoffReady;
   // A handoff the source's background tasks refused stays explained above the
   // composer until the thread moves on or the user dismisses it.
   const activeThreadActivities = activeThread?.activities;
@@ -2611,7 +2618,9 @@ export default function ChatView({
   );
   const [dismissedBlockedHandoffId, setDismissedBlockedHandoffId] = useState<string | null>(null);
   const visibleBlockedProviderHandoff =
-    blockedProviderHandoff && blockedProviderHandoff.activityId !== dismissedBlockedHandoffId
+    !peerEnvironmentId &&
+    blockedProviderHandoff &&
+    blockedProviderHandoff.activityId !== dismissedBlockedHandoffId
       ? blockedProviderHandoff
       : null;
   const timelineEntries = useMemo(
@@ -3211,11 +3220,13 @@ export default function ChatView({
   const availableEditors = threadControls.editor
     ? (serverConfigQuery.data?.availableEditors ?? EMPTY_AVAILABLE_EDITORS)
     : EMPTY_AVAILABLE_EDITORS;
-  const { rememberCustomBinaryPathForDispatch, providerStatuses } = useChatProviderStatus({
-    activeThread,
-    settings,
-    configuredProviderStatuses: serverConfigQuery.data?.providers,
-  });
+  const { rememberCustomBinaryPathForDispatch, providerStatuses: localProviderStatuses } =
+    useChatProviderStatus({
+      activeThread,
+      settings,
+      configuredProviderStatuses: serverConfigQuery.data?.providers,
+    });
+  const providerStatuses = peerCatalog?.providers ?? localProviderStatuses;
   const activeThreadProvider =
     activeThread?.session?.provider ?? activeThread?.modelSelection.provider ?? null;
   const activeThreadProviderInstanceId =
@@ -3254,12 +3265,21 @@ export default function ChatView({
   const voiceProviderTarget = useMemo(
     () =>
       resolveVoiceTranscriptionTarget({
-        statuses: providerStatuses,
-        providerInstances,
+        statuses: localProviderStatuses,
+        providerInstances: peerEnvironmentId
+          ? getProviderInstanceOptions(settings)
+          : providerInstances,
         selectedProvider,
         selectedProviderInstanceId,
       }),
-    [providerInstances, providerStatuses, selectedProvider, selectedProviderInstanceId],
+    [
+      providerInstances,
+      localProviderStatuses,
+      peerEnvironmentId,
+      settings,
+      selectedProvider,
+      selectedProviderInstanceId,
+    ],
   );
   const voiceProviderStatus = voiceProviderTarget?.status ?? null;
   const refreshProviderStatuses = useRefreshProviderStatusesNow();
@@ -4603,12 +4623,22 @@ export default function ChatView({
       selectionOptions?: ComposerModelSelectionOptions,
     ) => {
       if (!activeThread) return;
+      if (peerEnvironmentId && boundProvider && provider !== boundProvider) {
+        // A paired chat can move between accounts of its current provider only.
+        toastManager.add({
+          type: "error",
+          title: t("common:thisHandoffTargetIsNotAvailableForTheCurrent"),
+        });
+        scheduleComposerFocus();
+        return;
+      }
       if (lockedProvider !== null && provider !== lockedProvider) {
         scheduleComposerFocus();
         return;
       }
       const resolvedInstanceId =
-        selectionOptions?.instanceId ?? resolveDefaultProviderInstanceId(settings, provider);
+        selectionOptions?.instanceId ??
+        (peerEnvironmentId ? provider : resolveDefaultProviderInstanceId(settings, provider));
       const lockedInstanceId = provider === boundProvider ? lockedProviderInstanceId : null;
       if (lockedInstanceId && resolvedInstanceId !== lockedInstanceId) {
         scheduleComposerFocus();
@@ -4649,7 +4679,13 @@ export default function ChatView({
         nextRuntimeMode,
         persistRuntimeMode: persistRuntimeModeChange,
         commit: () => {
-          setComposerDraftModelSelectionAndSticky(activeThread.id, nextModelSelection);
+          if (peerEnvironmentId) {
+            // Account ids belong to the host. Keep them out of local new-chat defaults.
+            setComposerDraftModelSelection(activeThread.id, nextModelSelection);
+            notifyComposerModelSelectionCommitted(activeThread.id);
+          } else {
+            setComposerDraftModelSelectionAndSticky(activeThread.id, nextModelSelection);
+          }
           if (provider === "cursor" && !selectionOptions?.modelOptions) {
             setComposerDraftProviderModelOptions(
               activeThread.id,
@@ -4690,6 +4726,9 @@ export default function ChatView({
       runtimeModelsByProviderInstance,
       scheduleComposerFocus,
       settings,
+      t,
+      peerEnvironmentId,
+      setComposerDraftModelSelection,
       setComposerDraftModelSelectionAndSticky,
       setComposerDraftProviderModelOptions,
       showExpandedCursorModelVariants,
@@ -5146,7 +5185,7 @@ export default function ChatView({
   });
 
   const onStopTasksAndSwitchProvider = useStableCallback(async () => {
-    if (!activeThread || !blockedProviderHandoff) {
+    if (peerEnvironmentId || !activeThread || !blockedProviderHandoff) {
       return;
     }
     const target = blockedProviderHandoff.info.targetModelSelection;
@@ -5595,6 +5634,10 @@ export default function ChatView({
         if (args[2] !== undefined) return false;
         return sendNewChatToPeerComputer(composerPeerTarget);
       }
+      if (showComposerResume && args[2] === undefined) {
+        args[0]?.preventDefault();
+        return onResumeTurn();
+      }
       if (peerEnvironmentId) {
         // A peer chat sends through the peer, with the same composer queue as a local chat.
         args[0]?.preventDefault();
@@ -5622,7 +5665,10 @@ export default function ChatView({
         });
         // An open question takes the text as its answer on that computer, never a chat message.
         if (route.kind === "answer-question") return onSubmitActivePendingUserInputText(route.text);
-        if (isPreparingComposerImages) return false;
+        // A pending account switch cannot be steered into the old session or
+        // queued with the old account. Keep the draft while that turn is busy.
+        if (isPreparingComposerImages || !canSendWithProviderHandoff(selectedModelSelection))
+          return false;
         const threadIdForSend = activeThread.id;
         // The key handler already applied Ctrl/Cmd+Enter's opposite choice.
         const dispatchMode =
@@ -5662,6 +5708,7 @@ export default function ChatView({
         }
         const accepted = await onSendRemoteFollowUp({
           text: route.text,
+          modelSelection: selectedModelSelection,
           ...(route.planFollowUp ? { planFollowUp: route.planFollowUp } : {}),
           dispatchMode,
           failureMessage: t("chat:remoteFollowUpSendFailed"),
@@ -5675,10 +5722,6 @@ export default function ChatView({
           beginLocalDispatch();
         }
         return accepted;
-      }
-      if (showComposerResume && args[2] === undefined) {
-        args[0]?.preventDefault();
-        return onResumeTurn();
       }
       // Keep the choice captured for this send: later picker changes belong to the
       // next message. Automatic queue drains must not acknowledge a new draft choice.
@@ -5700,10 +5743,11 @@ export default function ChatView({
     },
     [
       activePendingProgress,
-      activeProposedPlan,
       activeThread,
       beginLocalDispatch,
       canQueueFollowUp,
+      canSendWithProviderHandoff,
+      selectedModelSelection,
       canStartMateSubmission,
       claudeSwitchKey,
       clearComposerInput,

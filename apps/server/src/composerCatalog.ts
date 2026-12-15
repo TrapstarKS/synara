@@ -35,5 +35,5 @@ export function buildComposerCatalog(input: {
       checkedAt: status.checkedAt,
     };
   });
-  return { providers, orchestraMode: input.orchestraMode };
+  return { providers, orchestraMode: input.orchestraMode, supportsAccountHandoff: true };
 }

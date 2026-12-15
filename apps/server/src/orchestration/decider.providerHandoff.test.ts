@@ -1,15 +1,19 @@
 import {
+  ClientOrchestrationCommand,
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
+  OrchestrationCommand,
   ProjectId,
   ThreadId,
+  TurnId,
   type ModelSelection,
   type OrchestrationReadModel,
 } from "@synara/contracts";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { decideOrchestrationCommand } from "./decider.ts";
+import { threadModelSelectionChangedDetail } from "./Errors.ts";
 
 const NOW = "2026-10-02T18:00:00.000Z";
 const THREAD_ID = ThreadId.makeUnsafe("thread-provider-handoff");
@@ -64,6 +68,89 @@ const decideHandoff = (modelSelection: ModelSelection, readModel = makeReadModel
   );
 
 describe("decider same-thread provider handoff", () => {
+  it("checks the account at both handoff and follow-up admission after wire decoding", async () => {
+    const source = { ...SOURCE, instanceId: "codex" };
+    const target = { ...SOURCE, instanceId: "work" };
+    const decide = (payload: Record<string, unknown>, selection: ModelSelection) => {
+      const client = Schema.decodeUnknownSync(ClientOrchestrationCommand)({
+        threadId: THREAD_ID,
+        ...payload,
+      });
+      const command = Schema.decodeUnknownSync(OrchestrationCommand)(client);
+      return Effect.runPromise(
+        decideOrchestrationCommand({ command, readModel: makeReadModel(null, selection) }),
+      );
+    };
+    const handoff = {
+      type: "thread.meta.update",
+      commandId: "cmd-switch",
+      providerHandoff: true,
+      expectedModelSelection: source,
+      modelSelection: target,
+    };
+    const followUp = {
+      type: "thread.turn.start",
+      commandId: "cmd-follow-up",
+      expectedModelSelection: target,
+      message: { messageId: "follow-up", role: "user", text: "hello", attachments: [] },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      createdAt: NOW,
+    };
+    const changed = threadModelSelectionChangedDetail(THREAD_ID);
+    await expect(decide(handoff, source)).resolves.toBeDefined();
+    await expect(decide(handoff, target)).rejects.toThrow(changed);
+    await expect(decide(followUp, target)).resolves.toBeDefined();
+    await expect(decide(followUp, source)).rejects.toThrow(changed);
+    const resume = {
+      type: "thread.turn.resume",
+      commandId: "cmd-resume",
+      expectedModelSelection: target,
+      createdAt: NOW,
+    };
+    await expect(decide(resume, target)).resolves.toBeDefined();
+    await expect(decide(resume, source)).rejects.toThrow(changed);
+    await expect(
+      decide(
+        {
+          ...followUp,
+          type: "thread.message.edit-and-resend",
+          messageId: "follow-up",
+          text: "edited",
+        },
+        source,
+      ),
+    ).rejects.toThrow(changed);
+  });
+
+  it.each(["hasPendingApprovals", "hasPendingUserInput"] as const)(
+    "refuses an account switch while %s is true",
+    async (field) => {
+      const model = makeReadModel();
+      const threads = model.threads.map((thread) => ({ ...thread, [field]: true }));
+      await expect(
+        decideHandoff({ ...SOURCE, instanceId: "work" }, { ...model, threads }),
+      ).rejects.toThrow(/waiting for an approval or an answer/);
+    },
+  );
+
+  it("refuses a switch while the session still has an active turn", async () => {
+    await expect(
+      decideHandoff(
+        { ...SOURCE, instanceId: "work" },
+        makeReadModel({
+          threadId: THREAD_ID,
+          status: "ready",
+          providerName: "codex",
+          runtimeMode: "full-access",
+          activeTurnId: TurnId.makeUnsafe("turn-1"),
+          lastError: null,
+          updatedAt: NOW,
+        }),
+      ),
+    ).rejects.toThrow(/still has a running turn/);
+  });
+
   it("records the source selection alongside the target selection", async () => {
     const event = await decideHandoff({ provider: "claudeAgent", model: "claude-sonnet-4-6" });
     const single = Array.isArray(event) ? event[0] : event;

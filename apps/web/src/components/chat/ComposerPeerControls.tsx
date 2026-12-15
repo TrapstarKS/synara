@@ -28,7 +28,6 @@ import {
   useComposerPeerSelectionStore,
   type ComposerPeerSelection,
 } from "~/lib/peers/composerPeerTarget";
-import { getSharedPeerEnvironmentApi } from "~/lib/peers/environmentApi";
 import {
   findPeerEnvironment,
   useEnvironmentRegistry,
@@ -62,9 +61,6 @@ const PLACEHOLDER_PEER_DRAFT_ID = ThreadId.makeUnsafe("peer-draft:none");
 /** Reads a computer's models through its relay. Injected in tests. */
 export type ReadPeerRequest = (environmentId: EnvironmentId) => PeerRequest;
 
-const readSharedPeerRequest: ReadPeerRequest = (environmentId) =>
-  getSharedPeerEnvironmentApi(environmentId).request as PeerRequest;
-
 export interface ComposerPeerTarget {
   readonly selection: ComposerPeerSelection;
   readonly peer: PeerEnvironment | null;
@@ -96,7 +92,7 @@ export interface ComposerPeerTarget {
 export function useComposerPeerTarget(
   draftThreadId: ThreadId | null,
   fallbackModelSelection: ModelSelection | null,
-  readPeerRequest: ReadPeerRequest = readSharedPeerRequest,
+  readPeerRequest?: ReadPeerRequest,
   runtimeMode: RuntimeMode = "approval-required",
 ): ComposerPeerTarget | null {
   const selection = useComposerPeerSelectionStore((state) =>

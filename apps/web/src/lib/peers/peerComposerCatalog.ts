@@ -19,16 +19,19 @@ import {
   ThreadId,
   WS_METHODS,
 } from "@synara/contracts";
-import { useQueries, useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useMemo } from "react";
 
-import { getAppModelOptions } from "../../appSettings";
+import { getAppModelOptions, type ProviderInstanceOption } from "../../appSettings";
+import type { ProviderModelCatalog } from "../../hooks/useProviderModelCatalog";
+import { isProviderKind } from "../../providerOrdering";
 import type {
   ProviderModelOptionsByProviderInstance,
   ProviderModelPickerInstance,
 } from "../../components/chat/ProviderModelPicker";
 import { mergeDynamicModelOptions, type ProviderModelOption } from "../../providerModelOptions";
 import { peerComposerCatalogQueryOptions } from "./peerCatalogQueries";
+import { getSharedPeerEnvironmentApi } from "./environmentApi";
 import type { PeerRequest } from "./peerThreadCreate";
 
 /** The composer draft that holds a paired computer's model, effort and worker choices. */
@@ -42,9 +45,11 @@ export function peerComposerDraftThreadId(
 export interface PeerComposerCatalog {
   readonly loaded: boolean;
   readonly failed: boolean;
+  readonly refreshModels: ProviderModelCatalog["refreshModels"];
+  readonly customModelsByProvider: ProviderModelCatalog["customModelsByProvider"];
   readonly orchestraMode: boolean;
-  readonly providers: ReadonlyArray<ServerProviderStatus>;
-  readonly providerInstances: ReadonlyArray<ProviderModelPickerInstance>;
+  readonly providers: ServerProviderStatus[];
+  readonly providerInstances: ProviderInstanceOption[];
   readonly modelOptionsByProvider: Record<ProviderKind, ReadonlyArray<ProviderModelOption>>;
   readonly modelOptionsByProviderInstance: ProviderModelOptionsByProviderInstance;
   readonly runtimeModelsByProvider: Record<ProviderKind, ReadonlyArray<ProviderModelDescriptor>>;
@@ -99,15 +104,20 @@ export function peerProviderStatuses(
 
 export function peerProviderInstances(
   catalog: ServerGetComposerCatalogResult,
-): ProviderModelPickerInstance[] {
-  return catalog.providers.map((provider) => ({
-    instanceId: provider.instanceId,
-    provider: provider.driver as ProviderKind,
-    label: provider.displayName ?? provider.instanceId,
-    ...(provider.accentColor ? { accentColor: provider.accentColor } : {}),
-    enabled: provider.enabled,
-    isDefault: provider.instanceId === provider.driver,
-  }));
+): ProviderInstanceOption[] {
+  return catalog.providers.flatMap<ProviderInstanceOption>((provider) => {
+    if (!isProviderKind(provider.driver)) return [];
+    return {
+      instanceId: provider.instanceId,
+      provider: provider.driver,
+      driver: provider.driver,
+      supported: true,
+      label: provider.displayName ?? provider.instanceId,
+      ...(provider.accentColor ? { accentColor: provider.accentColor } : {}),
+      enabled: provider.enabled,
+      isDefault: provider.instanceId === provider.driver,
+    };
+  });
 }
 
 /**
@@ -196,13 +206,18 @@ export function resolvePeerComposerModelSelection(input: {
 }
 
 const EMPTY_CATALOG: ServerGetComposerCatalogResult = { providers: [], orchestraMode: false };
+const EMPTY_CUSTOM_MODELS = emptyByProvider<readonly string[]>(() => []);
+const readSharedPeerRequest = (environmentId: EnvironmentId) =>
+  getSharedPeerEnvironmentApi(environmentId).request as PeerRequest;
 
-/** Reads the peer's accounts once online, then each enabled account's models. */
+/** New chats load all accounts. Existing chats load the selected account and refresh tabs on demand. */
 export function usePeerComposerCatalog(
   environmentId: EnvironmentId | null,
   online: boolean,
-  readRequest: (environmentId: EnvironmentId) => PeerRequest,
+  readRequest: (environmentId: EnvironmentId) => PeerRequest = readSharedPeerRequest,
+  selectedInstanceId?: ProviderInstanceId | null,
 ): PeerComposerCatalog {
+  const queryClient = useQueryClient();
   const catalogQuery = useQuery(
     peerComposerCatalogQueryOptions(environmentId, online, readRequest),
   );
@@ -213,18 +228,44 @@ export function usePeerComposerCatalog(
     () => providerInstances.filter((instance) => instance.enabled),
     [providerInstances],
   );
-  const modelQueries = useQueries({
-    queries: enabledInstances.map((instance) => ({
-      queryKey: ["peer-composer-models", environmentId, instance.provider, instance.instanceId],
-      enabled: Boolean(environmentId && online),
+  const modelQuery = useCallback(
+    (provider: ProviderKind, instanceId: ProviderInstanceId, refresh: "if-stale" | "now") => ({
+      queryKey: ["peer-composer-models", environmentId, provider, instanceId],
       retry: 1,
-      staleTime: 60_000,
+      staleTime: refresh === "now" ? 0 : 60_000,
       queryFn: () =>
         readRequest(environmentId!)<ProviderListModelsResult>(WS_METHODS.providerListModels, {
-          provider: instance.provider,
-          instanceId: instance.instanceId,
-          refresh: "if-stale",
+          provider,
+          instanceId,
+          refresh,
         }),
+    }),
+    [environmentId, readRequest],
+  );
+  const refreshModels = useCallback<ProviderModelCatalog["refreshModels"]>(
+    async (provider, instanceId, refresh) => {
+      if (
+        !environmentId ||
+        !online ||
+        !enabledInstances.some(
+          (instance) => instance.provider === provider && instance.instanceId === instanceId,
+        )
+      ) {
+        return;
+      }
+      const result = await queryClient.fetchQuery(modelQuery(provider, instanceId, refresh));
+      if (result.error) throw new Error(result.error);
+    },
+    [enabledInstances, environmentId, modelQuery, online, queryClient],
+  );
+  const modelQueries = useQueries({
+    queries: enabledInstances.map((instance) => ({
+      ...modelQuery(instance.provider, instance.instanceId, "if-stale"),
+      enabled: Boolean(
+        environmentId &&
+        online &&
+        (selectedInstanceId === undefined || selectedInstanceId === instance.instanceId),
+      ),
     })),
   });
   const modelResults = modelQueries.map((query) => query.data);
@@ -252,6 +293,8 @@ export function usePeerComposerCatalog(
   return {
     loaded: catalogQuery.isSuccess,
     failed: catalogQuery.isError,
+    customModelsByProvider: EMPTY_CUSTOM_MODELS,
+    refreshModels,
     orchestraMode: catalog.orchestraMode,
     providers,
     providerInstances,

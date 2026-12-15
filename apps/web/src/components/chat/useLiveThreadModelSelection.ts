@@ -5,8 +5,8 @@
 // Layer: Chat composer hook
 // Exports: useLiveThreadModelSelection
 
-import type { ModelSelection, ThreadId } from "@synara/contracts";
-import { useEffect, useLayoutEffect, useMemo } from "react";
+import type { ModelSelection, ProviderInstanceId, ThreadId } from "@synara/contracts";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 
 import { hasActiveComposerSend, subscribeComposerSends } from "~/lib/composerSendOwnership";
 import { newCommandId } from "~/lib/utils";
@@ -16,6 +16,7 @@ import {
   type EnvironmentApi,
 } from "~/lib/peers/environmentApi";
 import { useEnvironmentApi } from "~/lib/peers/EnvironmentApiProvider";
+import { modelSelectionStorageKey } from "../../composerDraftModels";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { onComposerModelSelectionCommitted } from "../../composerModelSelectionCommits";
 import { toastManager } from "../ui/toast";
@@ -57,12 +58,13 @@ export function useLiveThreadModelSelection(input: {
   threadId: ThreadId;
   /** The selection stored on the server thread; absent for a chat not created yet. */
   serverModelSelection: ModelSelection | null | undefined;
+  sessionInstanceId?: ProviderInstanceId | undefined;
   /** What a send would store: the composer's normalized selection. */
   composerModelSelection: ModelSelection;
   /** Where picks are stored instead of the thread (a mate chat: the mate's engine). */
   sync?: ThreadModelSelectionSync;
 }) {
-  const { threadId, serverModelSelection, composerModelSelection } = input;
+  const { threadId, serverModelSelection, sessionInstanceId, composerModelSelection } = input;
   const environmentApi = useEnvironmentApi();
   const sync = input.sync ?? threadModelSelectionSync;
   const queuedTurns = useComposerDraftStore(
@@ -72,6 +74,35 @@ export function useLiveThreadModelSelection(input: {
     () => (queuedTurns ?? []).map((turn) => turn.modelSelection),
     [queuedTurns],
   );
+
+  // Metadata moves before startup and may roll back. Follow a switch from another
+  // window only once the session agrees, and keep a newer pick of a third account.
+  const lastSession = useRef<{
+    threadId: ThreadId;
+    environment: EnvironmentApi;
+    account: ProviderInstanceId;
+  } | null>(null);
+  useLayoutEffect(() => {
+    if (
+      !sessionInstanceId ||
+      !serverModelSelection ||
+      modelSelectionStorageKey(serverModelSelection) !== sessionInstanceId
+    )
+      return;
+    const previous = lastSession.current;
+    lastSession.current = { threadId, environment: environmentApi, account: sessionInstanceId };
+    if (
+      !previous ||
+      previous.threadId !== threadId ||
+      previous.environment !== environmentApi ||
+      previous.account === sessionInstanceId
+    )
+      return;
+    const store = useComposerDraftStore.getState();
+    if (store.draftsByThreadId[threadId]?.activeProvider === previous.account) {
+      store.setModelSelection(threadId, serverModelSelection);
+    }
+  }, [threadId, environmentApi, sessionInstanceId, serverModelSelection]);
 
   // Set before the view update, and kept after unmount: leaving the chat flushes a pick that is
   // still waiting out its pause, and that write must find its environment.

@@ -26,6 +26,7 @@ import {
   PEER_COMMAND_DENIED_MESSAGE,
   PEER_COMMAND_TYPE_ACCESS,
   PEER_ACCEPT_FOR_SESSION_DENIED_MESSAGE,
+  PEER_ACCOUNT_HANDOFF_DENIED_MESSAGE,
   PEER_HUMAN_ONLY_THREAD_ACTION_MESSAGE,
   PEER_ORCHESTRATION_METHOD_ACCESS,
   PEER_STALE_INTERACTION_MESSAGE,
@@ -300,6 +301,58 @@ describe("peerSessionPolicy", () => {
     it("peer may create a local thread without workspace paths", () => {
       const exit = run("peer", threadCreate);
       expect(Exit.isSuccess(exit) && exit.value).toEqual(threadCreate);
+    });
+
+    const handoff = (overrides: Record<string, unknown> = {}) =>
+      Schema.decodeUnknownSync(ClientOrchestrationCommand)({
+        type: "thread.meta.update",
+        commandId: "cmd-switch",
+        threadId: "thread-1",
+        providerHandoff: true,
+        expectedModelSelection: { provider: "codex", model: "gpt-5" },
+        modelSelection: { provider: "codex", instanceId: "work", model: "gpt-5" },
+        ...overrides,
+      });
+
+    it.each(["codex", "claudeAgent"])(
+      "preserves a person's %s account switch without granting other metadata privileges",
+      (provider) => {
+        const expectedModelSelection = { provider, instanceId: "work", model: "source" };
+        const modelSelection = { provider, instanceId: provider, model: "target" };
+        const command = handoff({ expectedModelSelection, modelSelection, worktreePath: "/tmp" });
+        const exit = run("peer", command, undefined, "human");
+        expect(
+          Exit.isSuccess(exit) && stripPeerDispatchCommandPrivileges(exit.value, "human"),
+        ).toEqual(handoff({ expectedModelSelection, modelSelection }));
+        expectDenied(run("peer", command), PEER_ACCOUNT_HANDOFF_DENIED_MESSAGE, "agent");
+        expect(stripPeerDispatchCommandPrivileges(command)).not.toHaveProperty("providerHandoff");
+      },
+    );
+
+    it.each([
+      ["missing source", { expectedModelSelection: undefined }],
+      ["missing target", { modelSelection: undefined }],
+      ["same account", { modelSelection: { provider: "codex", model: "another" } }],
+      ["cross-provider", { modelSelection: { provider: "claudeAgent", model: "target" } }],
+      ["stopping background work", { providerHandoffStopsBackgroundTasks: true }],
+      [
+        "unsupported provider",
+        {
+          expectedModelSelection: { provider: "cursor", model: "source" },
+          modelSelection: { provider: "cursor", instanceId: "work", model: "target" },
+        },
+      ],
+    ] as const)("rejects a peer handoff with %s before writing the model", (label, overrides) => {
+      const command = handoff(overrides);
+      expectDenied(
+        run("peer", command, undefined, "human"),
+        PEER_ACCOUNT_HANDOFF_DENIED_MESSAGE,
+        label,
+      );
+      expect(Exit.isSuccess(run("owner", command))).toBe(true);
+      const stripped = stripPeerDispatchCommandPrivileges(command, "human");
+      expect(stripped).not.toHaveProperty("providerHandoff");
+      expect(stripped).not.toHaveProperty("providerHandoffStopsBackgroundTasks");
     });
 
     it.each([

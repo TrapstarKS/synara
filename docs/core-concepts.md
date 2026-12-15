@@ -861,6 +861,11 @@ pairing-code field for a new code.
   threads, start a thread, send a follow-up, answer approvals and questions, and stop a turn.
   Threads it starts run with approvals required, without provider options or computer control,
   and without a chosen folder or worktree. Terminal, files and settings are not available.
+- **Account switches.** The picker in a paired chat lists accounts on the computer running the
+  chat. To switch between two Codex accounts or two Claude accounts, finish or stop the turn,
+  resolve any pending requests, pick the account and send or resume. The host must confirm the
+  switch before it receives the message. If it cannot switch, the draft stays in the composer.
+  Update both computers to use this feature. Earlier queued messages keep following the chat.
 - **Pending requests.** Computers on the same tailnet find each other, but a pairing request stays
   pending until the receiving computer's owner accepts it (`cli.mjs peer-requests accept <id>`).
   An expired computer stays expired until its owner renews it.

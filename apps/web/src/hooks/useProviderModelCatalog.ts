@@ -140,6 +140,8 @@ function modelDiscoveryError(
 }
 
 export function useProviderModelCatalog(input: {
+  /** Disable local model and agent discovery when the chat runs on a paired computer. */
+  enabled?: boolean;
   selectedProvider: ProviderKind;
   selectedProviderInstanceId?: ProviderInstanceId | null;
   /**
@@ -215,7 +217,9 @@ export function useProviderModelCatalog(input: {
         cwd: discoveryCwd,
         // Keep the closed picker scoped to the active account. Enabling every
         // instance would fan model discovery out across all configured accounts.
-        enabled: discoveryEnabled || effectiveSelectedInstanceId === instance.instanceId,
+        enabled:
+          input.enabled !== false &&
+          (discoveryEnabled || effectiveSelectedInstanceId === instance.instanceId),
       }),
     ),
     // Only the data is read. `useQueries` otherwise returns a new array on every render,
@@ -263,7 +267,7 @@ export function useProviderModelCatalog(input: {
     // that as "disabled" would silence discovery for every provider, including the
     // selected one, which is precisely the "my model disappeared" symptom. Mirrors
     // the server-side fallback in ProviderDiscoveryService.listModels.
-    if (serverSettings?.providers[provider]?.enabled === false) {
+    if (input.enabled === false || serverSettings?.providers[provider]?.enabled === false) {
       return false;
     }
     if (provider === selectedProvider) {

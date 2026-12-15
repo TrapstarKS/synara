@@ -197,6 +197,23 @@ beforeEach(() => {
 describe("useProviderModelCatalog", () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it("disables local account, model and agent discovery for a paired chat", () => {
+    readCatalogRenders({
+      selectedProvider: "codex",
+      enabled: false,
+      discoveryEnabled: true,
+      agentDiscoveryPolicy: "eager-core",
+    });
+    expect(readModelQueryEnabled("codex")).toBe(false);
+    expect(readAgentQueryEnabled("codex")).toBe(false);
+    expect(readAgentQueryEnabled("claudeAgent")).toBe(false);
+    for (const [options] of mocks.useQueries.mock.calls) {
+      expect(options.queries.every((query: QueryOptionsLike) => query.enabled === false)).toBe(
+        true,
+      );
+    }
+  });
+
   it("shares account catalog refreshes across projects and updates the observed query", async () => {
     const listModels = vi.fn().mockResolvedValue({
       models: [{ slug: "gpt-6.1-sol", name: "GPT-6.1 Sol" }],

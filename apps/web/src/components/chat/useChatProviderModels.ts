@@ -1,5 +1,6 @@
 import {
   ThreadId,
+  type EnvironmentId,
   type ModelSelection,
   type ProviderInstanceId,
   type ProviderKind,
@@ -9,6 +10,7 @@ import { normalizeModelSlug } from "@synara/shared/model";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { useProviderStatusesForLocalConfig } from "~/hooks/useProviderStatusesForLocalConfig";
+import { usePeerComposerCatalog } from "~/lib/peers/peerComposerCatalog";
 import {
   findUsableProviderStatus,
   providerStatusInstanceKey,
@@ -46,8 +48,11 @@ import {
   resolveRuntimeModelDescriptor,
 } from "./runtimeModelCapabilities";
 const EMPTY_PROVIDER_STATUSES: ServerProviderStatus[] = [];
+const EMPTY_AGENTS = [] as const;
 interface ChatProviderModelsInput {
   threadId: ThreadId;
+  peerEnvironmentId?: EnvironmentId | null;
+  peerOnline?: boolean;
   activeThread: Thread | undefined;
   activeProject: Project | undefined;
   composerDraft: ReturnType<typeof useComposerThreadDraft>;
@@ -62,6 +67,8 @@ interface ChatProviderModelsInput {
 
 export function useChatProviderModels({
   threadId,
+  peerEnvironmentId,
+  peerOnline,
   activeThread,
   activeProject,
   composerDraft,
@@ -73,8 +80,30 @@ export function useChatProviderModels({
   const queryClient = useQueryClient();
   const prompt = composerDraft.prompt;
   const sessionProvider = activeThread?.session?.provider ?? null;
-  const providerInstances = useMemo(() => getProviderInstanceOptions(settings), [settings]);
   const selectedProviderInstanceIdByThreadId = composerDraft.activeProvider ?? null;
+  // The host owns the account IDs. A missing instance on its thread denotes its
+  // default account, even when this window or the project prefers another one.
+  const peerInstanceId =
+    (selectedProviderInstanceIdByThreadId
+      ? (composerDraft.modelSelectionByProvider[selectedProviderInstanceIdByThreadId]?.instanceId ??
+        selectedProviderInstanceIdByThreadId)
+      : null) ??
+    activeThread?.session?.providerInstanceId ??
+    activeThread?.modelSelection.instanceId ??
+    activeThread?.modelSelection.provider ??
+    null;
+  const catalog = usePeerComposerCatalog(
+    peerEnvironmentId ?? null,
+    peerOnline === true,
+    undefined,
+    peerInstanceId,
+  );
+  const peerCatalog = peerEnvironmentId ? catalog : null;
+  const peerInstances = peerCatalog?.providerInstances;
+  const providerInstances = useMemo(
+    () => peerInstances ?? getProviderInstanceOptions(settings),
+    [peerInstances, settings],
+  );
   const selectedProviderByThreadId = selectedProviderInstanceIdByThreadId
     ? (composerDraft.modelSelectionByProvider[selectedProviderInstanceIdByThreadId]?.provider ??
       providerInstances.find(
@@ -137,6 +166,7 @@ export function useChatProviderModels({
     () =>
       handoffProvider ??
       boundProvider ??
+      (peerEnvironmentId ? (selectedProviderByThreadId ?? threadProvider) : null) ??
       resolveUnsentComposerProvider({
         explicitProvider: selectedProviderByThreadId,
         threadProvider,
@@ -149,6 +179,7 @@ export function useChatProviderModels({
       boundProvider,
       handoffProvider,
       localProviderStatuses,
+      peerEnvironmentId,
       providerStatusesReconciled,
       selectedProviderByThreadId,
       newChatDefault.defaultProvider,
@@ -185,15 +216,13 @@ export function useChatProviderModels({
   ) {
     candidateInstanceId = activeProject.defaultModelSelection.instanceId;
   }
-  const configuredInstanceId = resolveSelectableProviderInstanceId(
-    settings,
-    selectedProvider,
-    candidateInstanceId,
-  );
+  const configuredInstanceId = peerCatalog
+    ? (peerInstanceId ?? selectedProvider)
+    : resolveSelectableProviderInstanceId(settings, selectedProvider, candidateInstanceId);
   // An explicit enabled choice can report its own setup error; only implicit
   // selection may switch to a healthy sibling.
   const usableFallback =
-    providerStatusesReconciled && candidateInstanceId !== configuredInstanceId
+    !peerCatalog && providerStatusesReconciled && candidateInstanceId !== configuredInstanceId
       ? findUsableProviderStatus(
           localProviderStatuses,
           selectedProvider,
@@ -207,6 +236,7 @@ export function useChatProviderModels({
   // A locked account wins; an account picked during a handoff beats the live session's.
   const selectedProviderInstanceId =
     (selectedProvider === boundProvider ? lockedProviderInstanceId : null) ??
+    (peerCatalog ? configuredInstanceId : null) ??
     (allowProviderHandoff === true && candidateInstanceId
       ? resolvedConfiguredInstanceId
       : sessionInstanceId) ??
@@ -259,7 +289,17 @@ export function useChatProviderModels({
   const providerModelDiscoveryCwd = resolveProviderDiscoveryCwd({
     activeThreadWorktreePath: resolvedThreadWorktreePath,
     activeProjectCwd: activeProject?.cwd ?? null,
-    serverCwd: serverConfigQuery.data?.cwd ?? null,
+    serverCwd: peerEnvironmentId ? null : (serverConfigQuery.data?.cwd ?? null),
+  });
+  const localCatalog = useProviderModelCatalog({
+    enabled: !peerCatalog,
+    selectedProvider,
+    selectedProviderInstanceId,
+    // Browsing a provider tab requests just that account through refreshModels.
+    discoveryEnabled: false,
+    cwd: providerModelDiscoveryCwd,
+    modelHintByProvider: composerModelHintByProvider,
+    agentDiscoveryPolicy: "eager-core",
   });
   const {
     customModelsByProvider,
@@ -270,18 +310,14 @@ export function useChatProviderModels({
     discoveryErrorsByProvider,
     runtimeModelsByProvider,
     runtimeModelsByProviderInstance,
-    selectedRuntimeAgents: dynamicAgents,
-    selectedProviderModelsLoading,
-    selectedProviderRuntimeModelDiscoveryPending,
-  } = useProviderModelCatalog({
-    selectedProvider,
-    selectedProviderInstanceId,
-    // Browsing a provider tab requests just that account through refreshModels.
-    discoveryEnabled: false,
-    cwd: providerModelDiscoveryCwd,
-    modelHintByProvider: composerModelHintByProvider,
-    agentDiscoveryPolicy: "eager-core",
-  });
+  } = peerCatalog ?? localCatalog;
+  const dynamicAgents = peerCatalog ? EMPTY_AGENTS : localCatalog.selectedRuntimeAgents;
+  const selectedProviderRuntimeModelDiscoveryPending = peerCatalog
+    ? (loadingModelProviders[selectedProvider] ?? false)
+    : localCatalog.selectedProviderRuntimeModelDiscoveryPending;
+  const selectedProviderModelsLoading = peerCatalog
+    ? selectedProviderRuntimeModelDiscoveryPending
+    : localCatalog.selectedProviderModelsLoading;
   const selectedInstanceModelOptionsByProvider = useMemo(
     () => ({
       ...modelOptionsByProvider,
@@ -401,11 +437,18 @@ export function useChatProviderModels({
     // start options instead of replacing them wholesale, so a send on any
     // provider the user picks still dispatches their configured options.
     () =>
-      mergeProviderStartOptions(
-        getProviderStartOptions(settings, selectedProviderInstanceId),
-        composerDraft.providerOptionsForDispatch,
-      ),
-    [composerDraft.providerOptionsForDispatch, selectedProviderInstanceId, settings],
+      peerEnvironmentId
+        ? undefined
+        : mergeProviderStartOptions(
+            getProviderStartOptions(settings, selectedProviderInstanceId),
+            composerDraft.providerOptionsForDispatch,
+          ),
+    [
+      composerDraft.providerOptionsForDispatch,
+      peerEnvironmentId,
+      selectedProviderInstanceId,
+      settings,
+    ],
   );
   const selectedModelForPicker =
     selectedModelSelection.provider === selectedProvider
@@ -492,6 +535,7 @@ export function useChatProviderModels({
   );
   return {
     hasThreadStarted,
+    peerCatalog,
     lockedProvider,
     boundProvider,
     boundProviderInstanceId,

@@ -1,13 +1,16 @@
-import { useTranslation } from "~/i18n";
 // FILE: useThreadHandoff.ts
 // Purpose: Hands a thread to another provider, in place or in a new thread.
 // Layer: Web hook
 // Exports: useThreadHandoff
 
+import { t } from "~/i18n";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
   PROVIDER_DISPLAY_NAMES,
+  WS_METHODS,
+  type EnvironmentId,
+  type ServerGetComposerCatalogResult,
   type ModelSelection,
   type ProviderInstanceId,
   type ProviderKind,
@@ -27,7 +30,17 @@ import {
   resolveThreadHandoffModelSelection,
   resolveThreadHandoffTitle,
 } from "../lib/threadHandoff";
-import { resolveProviderSendAvailabilityWithRefresh } from "../lib/providerAvailability";
+import {
+  readEnvironmentDispatchCommand,
+  type EnvironmentApi,
+  type EnvironmentDispatchCommand,
+} from "../lib/peers/environmentApi";
+import { peerProviderStatuses } from "../lib/peers/peerComposerCatalog";
+import { selectEnvironmentState } from "../storeState";
+import {
+  resolveProviderSendAvailability,
+  resolveProviderSendAvailabilityWithRefresh,
+} from "../lib/providerAvailability";
 import { resolveProviderDiscoveryCwd } from "../lib/providerDiscovery";
 import { providerModelsPrefetchQueryOptions } from "../lib/providerModelPrefetch";
 import { serverConfigQueryOptions } from "../lib/serverReactQuery";
@@ -44,9 +57,13 @@ const PROVIDER_HANDOFF_OUTCOME_TIMEOUT_MS = 120_000;
 function waitForProviderHandoffOutcome(
   threadId: Thread["id"],
   commandId: string,
+  environmentId: EnvironmentId | null,
 ): Promise<ProviderHandoffOutcome> {
   const read = () =>
-    resolveProviderHandoffOutcome(getThreadFromState(useStore.getState(), threadId), commandId);
+    resolveProviderHandoffOutcome(
+      getThreadFromState(selectEnvironmentState(useStore.getState(), environmentId), threadId),
+      commandId,
+    );
   const initial = read();
   if (initial.status !== "pending") {
     return Promise.resolve(initial);
@@ -70,9 +87,83 @@ function waitForProviderHandoffOutcome(
   });
 }
 
-export function useThreadHandoff() {
-  const { t } = useTranslation();
+async function dispatchProviderHandoff(
+  dispatch: EnvironmentDispatchCommand,
+  thread: Thread,
+  modelSelection: ModelSelection,
+  options: { environmentId: EnvironmentId | null; stopBackgroundTasks?: boolean },
+) {
+  const commandId = newCommandId();
+  const { environmentId } = options;
+  await dispatch({
+    type: "thread.meta.update",
+    commandId,
+    threadId: thread.id,
+    modelSelection,
+    providerHandoff: true,
+    ...(environmentId ? { expectedModelSelection: thread.modelSelection } : {}),
+    ...(options.stopBackgroundTasks ? { providerHandoffStopsBackgroundTasks: true } : {}),
+  });
+  const outcome = await waitForProviderHandoffOutcome(thread.id, commandId, environmentId);
+  const targetName = PROVIDER_DISPLAY_NAMES[modelSelection.provider] ?? modelSelection.provider;
+  if (outcome.status === "failed") {
+    if (outcome.blockedByBackgroundTasks && !environmentId) {
+      throw new ProviderHandoffBackgroundTasksError(
+        thread.modelSelection.provider,
+        modelSelection.provider,
+      );
+    }
+    throw new Error(t("common:couldNotStart", { value0: targetName, value1: outcome.detail }));
+  }
+  if (outcome.status === "pending") {
+    throw new Error(t("common:isStillStartingTryAgainOnceItIsReady", { value0: targetName }));
+  }
+}
 
+// A peer must confirm the handoff before it receives any message. Older hosts
+// silently drop providerHandoff while still writing modelSelection.
+export async function handoffPeerAccount(
+  api: EnvironmentApi,
+  thread: Thread,
+  target: ModelSelection,
+) {
+  const { environmentId } = api;
+  if (
+    api.kind !== "peer" ||
+    !environmentId ||
+    target.provider !== thread.modelSelection.provider ||
+    (target.provider !== "codex" && target.provider !== "claudeAgent")
+  ) {
+    throw new Error(t("common:thisHandoffTargetIsNotAvailableForTheCurrent"));
+  }
+  const dispatch = readEnvironmentDispatchCommand(api);
+  if (
+    !dispatch ||
+    !canCreateThreadHandoff({
+      thread,
+      hasPendingApprovals: thread.hasPendingApprovals === true,
+      hasPendingUserInput: thread.hasPendingUserInput === true,
+    })
+  ) {
+    throw new Error(t("common:thisThreadCannotBeHandedOffYet"));
+  }
+  const catalog = await api.request<ServerGetComposerCatalogResult>(
+    WS_METHODS.serverGetComposerCatalog,
+    {},
+  );
+  if (!catalog.supportsAccountHandoff) {
+    throw new Error(t("common:thisHandoffTargetIsNotAvailableForTheCurrent"));
+  }
+  const availability = resolveProviderSendAvailability({
+    provider: target.provider,
+    instanceId: target.instanceId ?? target.provider,
+    statuses: peerProviderStatuses(catalog),
+  });
+  if (!availability.usable) throw new Error(availability.unavailableReason);
+  await dispatchProviderHandoff(dispatch, thread, target, { environmentId });
+}
+
+export function useThreadHandoff() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { settings } = useAppSettings();
@@ -187,28 +278,13 @@ export function useThreadHandoff() {
     }
     const prepared = await prepareThreadHandoff(thread, targetProvider, targetProviderInstanceId);
     const modelSelection = explicitModelSelection ?? prepared.modelSelection;
-    const commandId = newCommandId();
-    // The composer shows the provider the next message goes to.
     useComposerDraftStore.getState().setModelSelectionAndSticky(thread.id, modelSelection);
-    await prepared.api.orchestration.dispatchCommand({
-      type: "thread.meta.update",
-      commandId,
-      threadId: thread.id,
+    await dispatchProviderHandoff(
+      (command) => prepared.api.orchestration.dispatchCommand(command),
+      thread,
       modelSelection,
-      providerHandoff: true,
-      ...(options?.stopBackgroundTasks ? { providerHandoffStopsBackgroundTasks: true } : {}),
-    });
-    const outcome = await waitForProviderHandoffOutcome(thread.id, commandId);
-    const targetName = PROVIDER_DISPLAY_NAMES[targetProvider] ?? targetProvider;
-    if (outcome.status === "failed" && outcome.blockedByBackgroundTasks) {
-      throw new ProviderHandoffBackgroundTasksError(thread.modelSelection.provider, targetProvider);
-    }
-    if (outcome.status === "failed") {
-      throw new Error(t("common:couldNotStart", { value0: targetName, value1: outcome.detail }));
-    }
-    if (outcome.status === "pending") {
-      throw new Error(t("common:isStillStartingTryAgainOnceItIsReady", { value0: targetName }));
-    }
+      { environmentId: null, stopBackgroundTasks: options?.stopBackgroundTasks === true },
+    );
   };
 
   const createThreadHandoff = async (

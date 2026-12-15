@@ -935,6 +935,8 @@ export type ServerComposerCatalogProvider = typeof ServerComposerCatalogProvider
 export const ServerGetComposerCatalogResult = Schema.Struct({
   providers: Schema.Array(ServerComposerCatalogProvider),
   orchestraMode: Schema.Boolean,
+  /** Older hosts silently drop the account handoff flag on peer commands. */
+  supportsAccountHandoff: Schema.optional(Schema.Boolean),
 });
 export type ServerGetComposerCatalogResult = typeof ServerGetComposerCatalogResult.Type;
 
