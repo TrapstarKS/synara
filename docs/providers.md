@@ -6,20 +6,32 @@ consistent workspace.
 
 ## Background compaction
 
-In **Settings → Chats → Conversation**, turn on **Background compaction** to let
-Codex and Claude Code prepare a summary while working. This can shorten the pause
-when a long conversation fills its context window. An unused summary can cost extra
-tokens. The switch is off by default.
+**Settings → Chats → Conversation → Background compaction** is off by default.
+It can shorten the pause when a long chat fills its context window. A summary
+can use extra tokens even if you send a message before it is ready. Turning
+the switch off restores each CLI's default behavior on the next idle launch
+with a usable resume cursor. Active tasks and approvals can defer that change.
 
-Synara passes `features.async_compaction` to Codex sessions on CLI 0.169.0 or newer
-and `precomputeCompactionEnabled` to Claude Code. Each runtime decides when to
-prepare and apply its summary. Claude needs auto-compact enabled. Synara keeps
-explicit preferences in the account configuration and leaves the native files
-untouched. Turning the switch off restores each CLI's own behavior.
+- **Codex CLI 0.169.0 and newer** receives `features.async_compaction=true`
+  unless the account or active profile already sets it. Codex decides when
+  to prepare and apply its summary.
+- **Claude Code** needs auto-compact and a runtime that can disable native
+  precomputation for this session. Synara respects explicit account and project
+  preferences. After an ordinary chat turn ends, Synara can run `/compact` on a
+  separate copy using the same account and model, without tools, hooks or MCP
+  servers. It uses the CLI's reported auto-compact threshold. It starts at 95%
+  of the available budget, or from 65% if another turn with the same growth
+  would reach the threshold. Both percentages exclude the retained summary.
+  This follows the [T3 Code approach](https://github.com/pingdotgg/t3code/blob/9d7d56408a3edf994a41e01a91a1efbbecf71675/apps/server/src/orchestration-v2/BackgroundCompaction.ts)
+  with a stricter cut. Synara never splices new messages into a prepared transcript.
 
-New sessions use the preference immediately. A running conversation picks it up
-at the next idle turn with a usable resume cursor. Background tasks can defer the
-change. Manual compaction and Claude's auto-compact window work as before.
+Only the next ordinary chat message can use a ready Claude copy. Synara checks
+the native boundary, the stored summary, both transcripts, the account, the
+model and the live session before switching. An early message continues on
+the original session immediately. A manual command, a changed source or an
+unverified copy also leaves the original in use. Native compaction can still
+pause a long sequence of tool calls in the same turn. No CLI settings file is
+changed.
 
 ## CLI updates
 
@@ -327,12 +339,13 @@ warnings; the notification's URL and branch are unverified hints and do not repl
 The Environment panel's Usage section shows enabled accounts for the active provider, with a
 separate row and detail menu for each account. Providers with multiple accounts show account names
 beside the provider label. Settings → Usage uses the same account-specific snapshots.
-In Settings → Usage → Sidebar, select up to four enabled accounts for the rail rings, including
-two accounts of the same provider (for example, personal and work Claude accounts). Each ring's
-hover card identifies the account and shows its own usage. The rings use the same account color
-dots as the model picker. Existing provider selections keep
-their default accounts selected. Temporarily disabled accounts keep their saved selection;
-only the first four available selected accounts appear in the rail.
+In Settings → Usage → Sidebar, choose up to two entries. Each Codex or Claude
+entry shows one ring for every enabled account of that provider. Other entries
+select individual accounts. Hover over a ring to identify its account and see
+quota details. Click a Codex or Claude ring to refresh that account. These
+quota checks run independently of local usage history. A recent successful
+reading is reused for up to one minute, or until the next quota reset if earlier.
+Rate limits can delay the next check.
 Usage checks follow each account's configured credentials; unassigned thread telemetry and
 provider-wide local totals are not used as a fallback for an individual account.
 
@@ -954,6 +967,12 @@ an unavailable provider, model or access mode fails with the reason, with no fal
 in the orchestrator's access mode, never wider; Antigravity workers therefore need a **Full access**
 orchestrator because Antigravity has no per-call approval gate. Each worker's usage stays on its
 own thread and provider.
+
+Codex and Claude Code cache their initial tool list. Turning the Worker on or off
+in a running chat refreshes that list at the next idle turn with a usable resume
+cursor. Changing only the worker model keeps the existing orchestrator session.
+A worker result is marked delivered inline only after the report is ready and the
+caller is still active. A failed read leaves the result for the saved continuation.
 
 Native subagents remain the provider's own feature. In Orchestra mode the orchestrator uses them
 only when you ask or when the worker is exactly its own provider, model and effort.

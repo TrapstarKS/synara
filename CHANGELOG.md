@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [1.0.73] — 2026-12-15
+
+- **Orchestra** refreshes the Codex and Claude tool list when Worker is switched on or off between turns. A failed inline report or a caller that ends before delivery leaves the result available to the continuation.
+- **Claude background compaction** now prepares and verifies a summary on a separate session copy between chat turns. The switch stays off by default. An early message keeps the current session, and native compaction still handles long tool loops. Unused summaries may cost extra tokens.
+- **Sidebar usage** groups all enabled Codex accounts like Claude and refreshes quotas independently. Clicking a ring refreshes that account. Reading quota no longer waits for local usage history.
+- **Usage freshness** shortens the cache for Codex and Claude quotas to one minute and limits how long Claude can display stale values under repeated throttling.
+
 ## [1.0.72] — 2026-12-15
 
 - **Synara 2.3.0** brings the updated sidebar and theme colors, Mate mentions and Artifact previews, GitHub pull request approvals and title editing, and OpenCode background tasks. The fork retains GitLab merge requests, account controls, and its desktop update feed.
