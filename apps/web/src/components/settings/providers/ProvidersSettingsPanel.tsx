@@ -34,7 +34,6 @@ import { setsEqual } from "~/hooks/useStableValue";
 import { useProviderStatusesForLocalConfig } from "~/hooks/useProviderStatusesForLocalConfig";
 import { useRefreshProviderStatusesNow } from "~/hooks/useProviderStatusRefresh";
 import { useTranslation } from "~/i18n";
-import { pluralize } from "~/i18n/pluralize";
 import { Loader2Icon } from "~/lib/icons";
 import { findUsableProviderStatus, providerStatusInstanceKey } from "~/lib/providerAvailability";
 import { providerSetupStatusLabel } from "~/lib/providerSetupStatus";
@@ -78,6 +77,7 @@ import {
   SettingsSection,
   SettingsSectionShell,
 } from "../SettingsPanelPrimitives";
+import { BooleanSettingRow } from "../BooleanSettingRow";
 import { ProviderAgentRow } from "./ProviderAgentRow";
 import { ProviderSetupGuideButton } from "./ProviderDocsLinks";
 import {
@@ -224,10 +224,11 @@ export function ProvidersSettingsPanel({
         : null,
     [serverSettingsQuery.data, settings.enableProviderUpdateChecks],
   );
-  const outdatedProviderStatuses = useMemo(
+  const updateStatuses = useMemo(
     () =>
       getVisibleProviderUpdateStatuses({
         providers: serverConfigQuery.data?.providers ?? [],
+        includeSelfManaged: true,
         hiddenProviders: settings.hiddenProviders,
         serverSettings: providerUpdateServerSettings,
       }).filter(
@@ -240,7 +241,9 @@ export function ProvidersSettingsPanel({
       settings.hiddenProviders,
     ],
   );
-  const outdatedProviderCount = outdatedProviderStatuses.length;
+  const outdatedProviderCount = updateStatuses.filter(
+    (status) => status.versionAdvisory?.status === "behind_latest",
+  ).length;
   const providerEnablementDirty = !setsEqual(
     new Set(settings.disabledProviders),
     new Set(defaults.disabledProviders),
@@ -495,7 +498,7 @@ export function ProvidersSettingsPanel({
                           ),
                         })
                       }
-                      onUpdate={(provider) => void runProviderUpdate(provider)}
+                      onUpdate={runProviderUpdate}
                       onManageAccounts={onManageAccounts}
                       updateSettings={updateSettings}
                     />
@@ -607,19 +610,36 @@ export function ProvidersSettingsPanel({
             }
           />
 
+          <BooleanSettingRow
+            id="setting-auto-update-provider-clis"
+            settingKey="autoUpdateProviderClis"
+            title="settings:autoUpdateProviderClis"
+            description={
+              !settings.enableProviderUpdateChecks
+                ? "settings:autoUpdateProviderClisNeedsChecks"
+                : "settings:autoUpdateProviderClisDescription"
+            }
+            disabled={!settings.enableProviderUpdateChecks}
+            resetLabel="settings:autoUpdateProviderClis"
+            ariaLabel="settings:autoUpdateProviderClis"
+            settings={settings}
+            defaults={defaults}
+            updateSettings={updateSettings}
+          />
+
           <SettingsRow
             id="setting-provider-updates"
             title="settings:providerUpdates_providerUpdates"
             description="settings:reviewInstalledProviderToolsThatSynaraCanSafelyUpdate"
             status={
               !settings.enableProviderUpdateChecks
-                ? "Automatic checks off"
+                ? t("settings:providerUpdateChecksOff")
                 : outdatedProviderCount > 0
-                  ? `${outdatedProviderCount} ${pluralize(outdatedProviderCount, "update")} available`
-                  : "No provider updates detected"
+                  ? t("settings:providerUpdatesAvailable", { count: outdatedProviderCount })
+                  : t("settings:noProviderUpdatesDetected")
             }
           >
-            {settings.enableProviderUpdateChecks && outdatedProviderStatuses.length > 0 ? (
+            {settings.enableProviderUpdateChecks && updateStatuses.length > 0 ? (
               <div
                 className={cn(
                   "mt-4",
@@ -627,7 +647,7 @@ export function ProvidersSettingsPanel({
                   SETTINGS_STACKED_ROWS_DIVIDER_CLASS_NAME,
                 )}
               >
-                {outdatedProviderStatuses.map((providerStatus) => {
+                {updateStatuses.map((providerStatus) => {
                   const instanceId = providerStatusInstanceKey(providerStatus);
                   const updateActive =
                     isProviderUpdateActive(providerStatus) || updatingProviders.has(instanceId);
@@ -643,7 +663,7 @@ export function ProvidersSettingsPanel({
                             providerStatus={providerStatus}
                             active={updateActive}
                             disabled={updateActive}
-                            onUpdate={(provider) => void runProviderUpdate(provider)}
+                            onUpdate={runProviderUpdate}
                           />
                         ) : (
                           <span className="text-ui-sm text-muted-foreground">

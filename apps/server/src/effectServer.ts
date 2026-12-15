@@ -62,6 +62,9 @@ import {
   type RestartContinuation,
 } from "./orchestration/startupTurnReconciliation";
 import { desktopPowerNotices, reconcileOnDesktopWake } from "./desktopPowerBridge";
+import { runProviderAutoUpdates } from "./provider/providerAutoUpdates";
+import { ProviderHealth } from "./provider/Services/ProviderHealth";
+import { QueuedTurnPromotionRepository } from "./persistence/Services/QueuedTurnPromotions";
 import { ProviderSessionReaper } from "./provider/Services/ProviderSessionReaper";
 import { ProviderRuntimeReconciler } from "./provider/Services/ProviderRuntimeReconciler";
 import { ProviderService, type ProviderServiceShape } from "./provider/Services/ProviderService";
@@ -114,6 +117,8 @@ export interface ServerShape {
     | ProviderSessionReaper
     | ProviderRuntimeReconciler
     | ProviderService
+    | ProviderHealth
+    | QueuedTurnPromotionRepository
     | ServerRuntimeStartup
     | ServerSettingsService
     | ThreadDeletionReactor
@@ -429,6 +434,7 @@ export const createEffectServer = Effect.fn(function* (
     bootId,
     restartReconciledAt,
   }).pipe(Effect.forkIn(subscriptionsScope));
+  yield* runProviderAutoUpdates.pipe(Effect.forkIn(subscriptionsScope));
   // After sleep the same restart flow settles turns whose runtime died meanwhile
   // (#431). It never resumes or resends a turn.
   yield* reconcileOnDesktopWake({

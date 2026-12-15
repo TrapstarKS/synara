@@ -768,11 +768,13 @@ export function updateServerSettingsForSession(
   settings: Pick<ServerSettingsShape, "updateSettingsView">,
 ) {
   return Effect.gen(function* () {
-    // The shared workspace URL, legacy provider imports and reading other CLIs'
-    // transcripts are owner-only.
+    // Only owners may authorize installs or resume automatic installation
+    // through the update-check switch, import providers or share CLI history.
     if (
       input.hostedWorkspaceUrl !== undefined ||
       input.externalCliSessionsEnabled !== undefined ||
+      input.autoUpdateProviderClis !== undefined ||
+      input.enableProviderUpdateChecks !== undefined ||
       input.legacyProviders !== undefined ||
       input.legacyProviderInstances !== undefined
     ) {

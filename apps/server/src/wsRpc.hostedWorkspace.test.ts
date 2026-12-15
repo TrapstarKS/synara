@@ -410,6 +410,20 @@ describe("hosted workspace settings authority", () => {
     expect(updateSettingsView).toHaveBeenCalledTimes(2);
   });
 
+  it.each([{ autoUpdateProviderClis: true }, { enableProviderUpdateChecks: true }])(
+    "requires owner authority for installation settings %j",
+    async (input) => {
+      const updateSettingsView = vi.fn(() => Effect.succeed(DEFAULT_SERVER_SETTINGS));
+      const operation = updateServerSettingsForSession(input, { updateSettingsView });
+      await expect(
+        Effect.runPromise(operation.pipe(Effect.provideService(CurrentWsSessionRole, "client"))),
+      ).rejects.toThrow("Owner authorization");
+      expect(updateSettingsView).not.toHaveBeenCalled();
+      await Effect.runPromise(operation.pipe(Effect.provideService(CurrentWsSessionRole, "owner")));
+      expect(updateSettingsView).toHaveBeenCalledExactlyOnceWith(input);
+    },
+  );
+
   it("requires owner authority to import legacy provider settings", async () => {
     const updateSettingsView = vi.fn(() => Effect.succeed(DEFAULT_SERVER_SETTINGS));
     for (const input of [{ legacyProviders: {} }, { legacyProviderInstances: {} }]) {

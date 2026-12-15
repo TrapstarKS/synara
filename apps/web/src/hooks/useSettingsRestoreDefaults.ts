@@ -209,6 +209,9 @@ export function useSettingsRestoreDefaults({
     ...(settings.agentCursorColorMode !== defaults.agentCursorColorMode
       ? ["settings:agentCursorColors"]
       : []),
+    ...(settings.autoUpdateProviderClis !== defaults.autoUpdateProviderClis
+      ? ["settings:autoUpdateProviderClis"]
+      : []),
     ...(settings.enableProviderUpdateChecks !== defaults.enableProviderUpdateChecks
       ? ["settings:changed_providerUpdateChecks"]
       : []),

@@ -474,6 +474,7 @@ describe("wsNativeApi", () => {
         continueThreadsAfterRestart: true,
         enableAssistantStreaming: true,
         enableContinuousProviderHandoff: false,
+        autoUpdateProviderClis: false,
         enableProviderUpdateChecks: true,
         keepAwakeMode: "off",
         desktopBackgroundUpdate: "off",

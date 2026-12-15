@@ -1,11 +1,12 @@
 import { describe, it, assert } from "@effect/vitest";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 
-import { Effect, FileSystem } from "effect";
+import { Effect, FileSystem, Stream } from "effect";
 
 import {
   createProviderVersionAdvisory,
   deriveNpmGlobalPrefix,
+  isCodexStandaloneCommandPath,
   makeProviderMaintenanceCapabilities,
   resolvePackageManagedProviderMaintenance,
   resolveProviderMaintenanceCapabilitiesEffect,
@@ -18,7 +19,13 @@ const CODEX_DEFINITION = {
   binaryName: "codex",
   npmPackageName: "@openai/codex",
   homebrew: { name: "codex", kind: "cask" },
-  nativeUpdate: null,
+  nativeUpdate: {
+    executable: "codex",
+    args: () => ["update"],
+    lockKey: "codex-native",
+    strategy: "matching-path",
+    isCommandPath: isCodexStandaloneCommandPath,
+  },
 } as const satisfies PackageManagedProviderMaintenanceDefinition;
 
 const OPENCODE_DEFINITION = {
@@ -120,6 +127,61 @@ describe("providerMaintenance", () => {
     );
   });
 
+  it("does not upgrade global packages for local or unrelated npm shims", () => {
+    for (const realCommandPath of [
+      "/repo/node_modules/.bin/codex",
+      "/usr/lib/node_modules/unrelated/bin/codex",
+      "local/lib/node_modules/@openai/codex/bin/codex.js",
+    ]) {
+      assert.strictEqual(
+        resolvePackageManagedProviderMaintenance(CODEX_DEFINITION, {
+          binaryPath: "codex",
+          realCommandPath,
+        }).update,
+        null,
+      );
+    }
+  });
+
+  it("uses codex update only for verified standalone releases in the active Codex home", () => {
+    const home = "/Users/test/.codex";
+    const releases = home + "/packages/standalone/releases";
+    const target = releases + "/0.169.0-aarch64-apple-darwin/bin/codex";
+    const options = { binaryPath: "codex", env: { HOME: "/Users/test" }, realCommandPath: target };
+    const capabilities = resolvePackageManagedProviderMaintenance(CODEX_DEFINITION, options);
+    assert.equal(capabilities.update?.command, "codex update");
+    assert.deepStrictEqual(capabilities.latestVersionSource, {
+      kind: "npm",
+      name: "@openai/codex",
+    });
+    assert.isTrue(
+      isCodexStandaloneCommandPath(releases + "/0.169.0-x86_64-unknown-linux-musl/codex", {
+        CODEX_HOME: home,
+      }),
+    );
+    assert.isTrue(
+      isCodexStandaloneCommandPath(
+        "C:\\Users\\Test\\.codex\\packages\\standalone\\releases\\0.169.0-x86_64-pc-windows-msvc\\bin\\codex.exe",
+        { USERPROFILE: "C:\\Users\\test" },
+      ),
+    );
+    for (const invalid of [
+      { env: { CODEX_HOME: "/other" } },
+      { binaryPath: target, realCommandPath: null },
+      { realCommandPath: target.replace("0.169.0", "0.125.0") },
+      { realCommandPath: target + ".wrapper" },
+      { realCommandPath: target.replace("/bin/", "/../bin/") },
+    ]) {
+      assert.strictEqual(
+        resolvePackageManagedProviderMaintenance(CODEX_DEFINITION, {
+          ...options,
+          ...invalid,
+        }).update,
+        null,
+      );
+    }
+  });
+
   it("does not guess an update command for unclassified binaries", () => {
     const capabilities = resolvePackageManagedProviderMaintenance(CODEX_DEFINITION, {
       binaryPath: "/custom/bin/codex",
@@ -218,23 +280,112 @@ describe("providerMaintenance", () => {
       assert.strictEqual(capabilities.update, null);
     });
 
-    it("tries the extensionless name before PATHEXT variants on Windows", async () => {
+    it("skips the retired Codex symlink and selects the same npm installation as launch", async () => {
+      const layer = FileSystem.layerNoop({
+        exists: () => Effect.succeed(true),
+        realPath: (path) =>
+          Effect.succeed(
+            path.startsWith("/old")
+              ? "/old/codex-luna-max-fast"
+              : "/node/lib/node_modules/@openai/codex/bin/codex.js",
+          ),
+      });
+      const maintenance = await Effect.runPromise(
+        resolveProviderMaintenanceCapabilitiesEffect(CODEX_DEFINITION, {
+          platform: "darwin",
+          env: { PATH: "/old:/node/bin" },
+        }).pipe(Effect.provide(layer)),
+      );
+      assert.strictEqual(maintenance.update?.lockKey, "npm-global:/node");
+      assert.strictEqual(maintenance.update?.pathPrepend, "/node/bin");
+    });
+
+    it("matches Windows launch precedence instead of stopping at the extensionless npm shim", async () => {
       const { probed } = await runWithVirtualFileSystem(new Set(), {
         binaryPath: "codex",
         platform: "win32",
         env: { PATH: "C:\\bin", PATHEXT: ".EXE;.CMD" },
       });
 
-      // An installation can be an extensionless file that nothing could spawn directly; this
-      // resolver is reporting on what is installed, not picking something to run.
       // Candidates are joined with the host separator, so compare file names rather than paths.
       assert.deepStrictEqual(probed.map(fileNameOf), [
-        "codex",
         "codex.EXE",
         "codex.exe",
         "codex.CMD",
         "codex.cmd",
       ]);
+    });
+
+    it("pins npm updates to a verified Windows shim's prefix for Codex and Claude", async () => {
+      const appData = "C:\\Users\\Test User\\AppData\\Roaming";
+      const prefix = win32.join(appData, "npm");
+      for (const [definition, target] of [
+        [CODEX_DEFINITION, "bin\\codex.js"],
+        [CLAUDE_DEFINITION, "cli.js"],
+        [CLAUDE_DEFINITION, "bin\\claude.exe"],
+      ] as const) {
+        const command = definition.binaryName;
+        const relative = win32.join("node_modules", definition.npmPackageName, target);
+        const shim = win32.join(prefix, command + ".cmd");
+        const invocation = target.endsWith(".exe") ? "" : 'endLocal & "%_prog%"  ';
+        const script = `@ECHO off\r\nSET dp0=%~dp0\r\n${invocation}"%dp0%\\${relative}"   %*\r\n`;
+        const layer = FileSystem.layerNoop({
+          exists: (path) =>
+            Effect.succeed(
+              path === join(prefix, command + ".cmd") ||
+                path === shim ||
+                path === win32.join(prefix, relative),
+            ),
+          realPath: () => Effect.succeed(shim),
+          stream: () => Stream.succeed(new TextEncoder().encode(script)),
+        });
+        for (const binaryPath of [command, shim]) {
+          const capabilities = await Effect.runPromise(
+            resolveProviderMaintenanceCapabilitiesEffect(definition, {
+              platform: "win32",
+              binaryPath,
+              env: { Path: prefix, APPDATA: appData },
+            }).pipe(Effect.provide(layer)),
+          );
+          assert.deepStrictEqual(capabilities.update?.args, [
+            "install",
+            "-g",
+            "--prefix",
+            prefix,
+            definition.npmPackageName + "@latest",
+          ]);
+          assert.strictEqual(capabilities.update?.lockKey, "npm-global:" + prefix);
+          assert.strictEqual(capabilities.update?.pathPrepend, prefix);
+        }
+      }
+    });
+
+    it("ignores unverifiable Windows wrappers and missing npm targets", async () => {
+      const prefix = "C:\\tools";
+      const shim = win32.join(prefix, "codex.cmd");
+      const script =
+        'SET dp0=%~dp0\r\n"%_prog%" "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*';
+      for (const [body, found, configured] of [
+        [script, false, prefix],
+        [script, true, "C:\\other"],
+        [script.replace("codex.js", "other.js"), true, prefix],
+        [script + " && echo other", true, prefix],
+        [" ".repeat(17000) + script, true, prefix],
+      ] as const) {
+        const layer = FileSystem.layerNoop({
+          exists: (path) => Effect.succeed(path === shim || found),
+          realPath: () => Effect.succeed(shim),
+          stream: () => Stream.succeed(new TextEncoder().encode(body)),
+        });
+        const capabilities = await Effect.runPromise(
+          resolveProviderMaintenanceCapabilitiesEffect(CODEX_DEFINITION, {
+            platform: "win32",
+            binaryPath: shim,
+            env: { NPM_CONFIG_PREFIX: configured },
+          }).pipe(Effect.provide(layer)),
+        );
+        assert.strictEqual(capabilities.update, null);
+      }
     });
 
     it("prefers .BAT over .CMD, matching Windows' own PATHEXT precedence", async () => {

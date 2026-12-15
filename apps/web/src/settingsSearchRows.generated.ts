@@ -547,6 +547,12 @@ export const GENERATED_SETTINGS_SEARCH_ROWS: readonly GeneratedSettingsSearchRow
     description: "settings:checkCodexClaudeAndOtherProviderCLIsForNewer",
   },
   {
+    target: "setting-auto-update-provider-clis",
+    section: "providers",
+    title: "settings:autoUpdateProviderClis",
+    description: "settings:autoUpdateProviderClisDescription",
+  },
+  {
     target: "setting-provider-updates",
     section: "providers",
     title: "settings:providerUpdates_providerUpdates",

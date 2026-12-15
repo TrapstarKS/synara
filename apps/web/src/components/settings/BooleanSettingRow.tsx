@@ -26,6 +26,7 @@ type BooleanSettingProps = AppSettingsBinding & {
   /** What the reset button names ("Reset {resetLabel} to default"). */
   readonly resetLabel: string;
   readonly ariaLabel: string;
+  readonly disabled?: boolean;
 };
 
 function booleanSettingState({
@@ -58,6 +59,7 @@ export function BooleanSettingRow(props: BooleanSettingProps) {
       control={
         <Switch
           checked={setting.checked}
+          disabled={props.disabled}
           onCheckedChange={(checked) => setting.set(Boolean(checked))}
           aria-label={t(props.ariaLabel)}
         />
@@ -78,6 +80,7 @@ export function BooleanSettingToggle(props: Omit<BooleanSettingProps, "resetLabe
       control={
         <Switch
           checked={setting.checked}
+          disabled={props.disabled}
           onCheckedChange={(checked) => setting.set(Boolean(checked))}
           aria-label={t(props.ariaLabel)}
         />

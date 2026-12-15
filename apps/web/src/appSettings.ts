@@ -673,6 +673,7 @@ export const AppSettingsSchema = Schema.Struct({
     withDefaults(() => ""),
   ),
   autoOpenDevicePane: Schema.Boolean.pipe(withDefaults(() => true)),
+  autoUpdateProviderClis: Schema.Boolean.pipe(withDefaults(() => false)),
   enableProviderUpdateChecks: Schema.Boolean.pipe(withDefaults(() => true)),
   keepAwakeMode: KeepAwakeMode.pipe(withDefaults(() => "off" as const satisfies KeepAwakeMode)),
   desktopBackgroundUpdate: DesktopBackgroundUpdateMode.pipe(withDefaults(() => "off" as const)),
@@ -1858,6 +1859,7 @@ export function serverSettingsToAppSettings(settings: ServerSettingsView): Parti
     claudeDefaultAutoCompactWindow: settings.claudeDefaultAutoCompactWindow,
     threadAutoArchiveOnPullRequestClose: settings.threadAutoArchiveOnPullRequestClose,
     enableAssistantStreaming: settings.enableAssistantStreaming,
+    autoUpdateProviderClis: settings.autoUpdateProviderClis ?? false,
     enableProviderUpdateChecks: settings.enableProviderUpdateChecks,
     keepAwakeMode: settings.keepAwakeMode,
     desktopBackgroundUpdate: settings.desktopBackgroundUpdate,
@@ -2031,6 +2033,9 @@ export function appSettingsPatchToServerSettingsPatch(
 
   if (hasOwn(patch, "enableAssistantStreaming")) {
     serverPatch.enableAssistantStreaming = Boolean(patch.enableAssistantStreaming);
+  }
+  if (typeof patch.autoUpdateProviderClis === "boolean") {
+    serverPatch.autoUpdateProviderClis = patch.autoUpdateProviderClis;
   }
   if (hasOwn(patch, "enableProviderUpdateChecks")) {
     serverPatch.enableProviderUpdateChecks = Boolean(patch.enableProviderUpdateChecks);

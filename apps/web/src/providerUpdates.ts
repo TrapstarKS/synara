@@ -60,6 +60,7 @@ type ProviderUpdateFilterInput = {
     | null
     | undefined;
   readonly oneClickOnly?: boolean;
+  readonly includeSelfManaged?: boolean;
 };
 
 type ProviderUpdateVisibilityInput = {
@@ -71,6 +72,7 @@ type ProviderUpdateVisibilityInput = {
     | null
     | undefined;
   readonly oneClickOnly?: boolean;
+  readonly includeSelfManaged?: boolean;
 };
 
 export function isProviderUpdateActive(provider: ServerProviderStatus): boolean {
@@ -131,8 +133,6 @@ export function shouldShowProviderUpdateStatus(input: ProviderUpdateVisibilityIn
   if (
     !advisory ||
     input.serverSettings?.enableProviderUpdateChecks === false ||
-    advisory.status !== "behind_latest" ||
-    advisory.latestVersion === null ||
     !isProviderKind(driver) ||
     hiddenProviderSet.has(driver) ||
     !isProviderEnabled(input.provider, input.serverSettings)
@@ -140,6 +140,16 @@ export function shouldShowProviderUpdateStatus(input: ProviderUpdateVisibilityIn
     return false;
   }
 
+  // A native Claude install owns its channel. Offer its updater in Settings
+  // without claiming it is outdated or triggering an update notification.
+  if (advisory.status !== "behind_latest" || advisory.latestVersion === null) {
+    return (
+      input.includeSelfManaged === true &&
+      (driver === "claudeAgent" || driver === "codex") &&
+      !isProviderLatestVersionKnowable(input.provider) &&
+      shouldOfferProviderUpdateAction(input.provider)
+    );
+  }
   return input.oneClickOnly === true
     ? advisory.canUpdate === true && advisory.updateCommand !== null
     : true;
@@ -157,6 +167,7 @@ export function getVisibleProviderUpdateStatuses(
       serverSettings: input.serverSettings,
       hiddenProviderSet,
       oneClickOnly,
+      includeSelfManaged: input.includeSelfManaged === true,
     }),
   );
 }

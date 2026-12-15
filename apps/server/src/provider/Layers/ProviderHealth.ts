@@ -22,7 +22,7 @@ import type {
 import { ProviderKind, ServerProviderUpdateError } from "@synara/contracts";
 import { parseCodexConfigModelProvider } from "@synara/shared/codexConfig";
 import { resolveCodexExecutable } from "@synara/shared/codexExecutable";
-import { envPathKeyFor } from "@synara/shared/executable";
+import { envPathKeyFor, pathEntries, resolveExecutable } from "@synara/shared/executable";
 import { isPathName, mergePathEntries } from "@synara/shared/shell";
 import {
   deriveProviderInstances,
@@ -69,6 +69,7 @@ import { ServerConfig } from "../../config";
 import { ChatGptConnector } from "../chatgptConnector/Services/ChatGptConnector";
 import {
   buildProviderChildEnvironment,
+  withoutProviderCredentialEnvironment,
   type ProviderChildKind,
 } from "../../providerChildEnvironment.ts";
 import { buildOpenCodeServerProcessEnv } from "../providerBinaryResolution.ts";
@@ -120,7 +121,11 @@ import {
 import { makeProviderMaintenanceCommandCoordinator } from "../providerMaintenanceCommandCoordinator";
 import {
   enrichProviderStatusWithVersionAdvisory,
+  createProviderVersionAdvisory,
+  resolveLatestProviderVersion,
   compareSemverVersions,
+  isCodexStandaloneCommandPath,
+  matchesGlobalNpmInstallation,
   makeProviderMaintenanceCapabilities,
   normalizeCommandPath,
   parseGenericCliVersion,
@@ -289,7 +294,13 @@ export const PACKAGE_MANAGED_PROVIDER_UPDATES: Partial<
     binaryName: "codex",
     npmPackageName: "@openai/codex",
     homebrew: { name: "codex", kind: "cask" },
-    nativeUpdate: null,
+    nativeUpdate: {
+      executable: "codex",
+      args: () => ["update"],
+      lockKey: "codex-native",
+      strategy: "matching-path",
+      isCommandPath: isCodexStandaloneCommandPath,
+    },
   },
   claudeAgent: {
     provider: CLAUDE_AGENT_PROVIDER,
@@ -381,6 +392,98 @@ export const PACKAGE_MANAGED_PROVIDER_UPDATES: Partial<
     nativeUpdate: null,
   },
 };
+
+export function providerAutoUpdatesEnabled(settings: ServerSettings): boolean {
+  return settings.autoUpdateProviderClis && settings.enableProviderUpdateChecks;
+}
+
+// Named accounts can share the host CLI. Never use a configured wrapper, PATH,
+// package-manager options or other arbitrary environment to perform an unattended install.
+export function isAutomaticProviderInstance(instance: ResolvedProviderInstance): boolean {
+  if (!instance.enabled) return false;
+  const { driver, config, environment } = instance;
+  if (driver !== "codex" && driver !== "claudeAgent") return false;
+  const command = driver === "codex" ? "codex" : "claude";
+  const binary = typeof config.binaryPath === "string" ? config.binaryPath.trim() : "";
+  if (binary && binary !== command) return false;
+  return Object.keys(environment).every((name) =>
+    driver === "codex"
+      ? name === "CODEX_HOME" || name === "OPENAI_API_KEY"
+      : name === "CLAUDE_CONFIG_DIR" ||
+        name === "ANTHROPIC_API_KEY" ||
+        name === "CLAUDE_CODE_OAUTH_TOKEN",
+  );
+}
+
+// Unattended updates always act on the host installation. Do not resolve an
+// installer through a repository's node_modules/.bin, a relative PATH entry,
+// or a provider account's home, credentials or package-manager settings.
+const resolveAutomaticInstallation = Effect.fn("resolveAutomaticInstallation")(function* (
+  provider: ProviderKind,
+) {
+  const definition = PACKAGE_MANAGED_PROVIDER_UPDATES[provider];
+  if (!definition || (provider !== "codex" && provider !== "claudeAgent")) return null;
+  const env = withoutProviderCredentialEnvironment(providerCommandEnv(provider));
+  env[envPathKeyFor(env)] = pathEntries(env, process.platform)
+    .filter(
+      (dir) => nodePath.isAbsolute(dir) && !normalizeCommandPath(dir).includes("/node_modules/"),
+    )
+    .join(nodePath.delimiter);
+  const resolve = provider === "codex" ? resolveCodexExecutable : resolveExecutable;
+  const executable = resolve(definition.binaryName, { env });
+  if (!executable || !nodePath.isAbsolute(executable)) return null;
+  const fs = yield* FileSystem.FileSystem;
+  const real = yield* fs.realPath(executable).pipe(Effect.orElseSucceed(() => null));
+  if (!real) return null;
+  const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(definition, {
+    env,
+    binaryPath: executable,
+    commandDirectory: nodePath.dirname(executable),
+  });
+  const update = capabilities.update;
+  if (!update) return null;
+  if (update.lockKey === "claude-native") {
+    const versions = nodePath.join(OS.homedir(), ".local", "share", "claude", "versions");
+    if (
+      nodePath.relative(versions, nodePath.dirname(real)) !== "" ||
+      !/^\d+\.\d+\.\d+(?:\.exe)?$/.test(nodePath.basename(real))
+    )
+      return null;
+  } else if (update.lockKey.startsWith("npm-global:")) {
+    if (!matchesGlobalNpmInstallation(definition, update, real)) return null;
+  } else if (update.lockKey !== "codex-native") {
+    return null;
+  }
+  return { env, executable, real, capabilities, update };
+});
+
+const probeAutomaticVersion = (
+  installation: NonNullable<Effect.Success<ReturnType<typeof resolveAutomaticInstallation>>>,
+) =>
+  probeProviderCliVersion(
+    runProviderCommand(installation.executable, ["--version"], {
+      env: installation.env,
+      cwd: OS.homedir(),
+    }),
+    DEFAULT_TIMEOUT_MS,
+  ).pipe(
+    Effect.map((probe) => {
+      if (probe.outcome !== "success") return null;
+      const version = parseGenericCliVersion(probe.result.stdout);
+      if (!version || !/^\d+\.\d+\.\d+$/.test(version)) return null;
+      if (
+        installation.update.lockKey === "codex-native" &&
+        !normalizeCommandPath(installation.real).includes(`/releases/${version}-`)
+      )
+        return null;
+      if (
+        installation.update.lockKey === "claude-native" &&
+        nodePath.basename(installation.real, ".exe") !== version
+      )
+        return null;
+      return version;
+    }),
+  );
 
 // ── Pure helpers ────────────────────────────────────────────────────
 //
@@ -3817,12 +3920,14 @@ export function makeProviderHealthLive(options?: { readonly providerUpdateTimeou
 
       const runUpdateCommand = Effect.fn("runProviderUpdateCommand")(function* (input: {
         readonly instance: ResolvedProviderInstance;
+        readonly automaticEnv?: NodeJS.ProcessEnv;
         readonly command: string;
         readonly args: ReadonlyArray<string>;
         readonly pathPrepend?: string;
       }) {
         const baseEnv = yield* Effect.try({
           try: () =>
+            input.automaticEnv ??
             makeProviderUpdateEnv(input.instance, {
               homeDir: serverConfig.homeDir,
               isolationRootDir: serverConfig.stateDir,
@@ -3835,6 +3940,7 @@ export function makeProviderHealthLive(options?: { readonly providerUpdateTimeou
         const child = yield* spawner.spawn(
           makeEffectProcessCommand(input.command, input.args, {
             env: updateEnv,
+            ...(input.automaticEnv ? { cwd: OS.homedir() } : {}),
             // Update commands are non-interactive. An open stdin pipe lets CLIs such as
             // `opencode upgrade` block on a confirmation prompt until the update timeout.
             stdin: "ignore",
@@ -3866,7 +3972,7 @@ export function makeProviderHealthLive(options?: { readonly providerUpdateTimeou
 
       const updateProvider: ProviderHealthShape["updateProvider"] = Effect.fn(
         "ProviderHealth.updateProvider",
-      )(function* (input) {
+      )(function* (input, automatic) {
         const provider = input.provider;
         const instanceId = input.instanceId;
         const target = { provider, ...(instanceId ? { instanceId } : {}) };
@@ -3896,13 +4002,35 @@ export function makeProviderHealthLive(options?: { readonly providerUpdateTimeou
               (status.driver ?? status.provider) === provider &&
               providerStatusInstanceKey(status) === providerStatusKey(target),
           );
+        const skip = Ref.get(statusesRef).pipe(
+          Effect.flatMap(projectStatusesForCurrentSettings),
+          Effect.map((providers) => ({ providers })),
+        );
+        const canStartAutomatically = serverSettings.getSnapshot.pipe(
+          Effect.mapError(toUpdateError),
+          Effect.map(({ settings, revision }) => {
+            const instance = resolveProviderInstanceTarget(settings, target);
+            return (
+              revision === automatic?.revision &&
+              providerAutoUpdatesEnabled(settings) &&
+              instance !== null &&
+              isAutomaticProviderInstance(instance)
+            );
+          }),
+        );
+        if (automatic && !(yield* canStartAutomatically)) return yield* skip;
         const initialInstance = yield* resolveEnabledInstance;
         if (!initialInstance || !initialInstance.enabled) {
           return yield* unavailableError(initialInstance);
         }
-        const capabilities = yield* getProviderMaintenanceCapabilities(target).pipe(
-          Effect.mapError(toUpdateError),
+        const resolveInstallation = resolveAutomaticInstallation(provider).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
         );
+        const installation = automatic ? yield* resolveInstallation : null;
+        if (automatic && !installation) return yield* skip;
+        const capabilities =
+          installation?.capabilities ??
+          (yield* getProviderMaintenanceCapabilities(target).pipe(Effect.mapError(toUpdateError)));
         const update = capabilities.update;
         if (!update) {
           return yield* new ServerProviderUpdateError({
@@ -3913,6 +4041,7 @@ export function makeProviderHealthLive(options?: { readonly providerUpdateTimeou
         }
 
         const run = Effect.gen(function* () {
+          if (automatic && !(yield* canStartAutomatically)) return yield* skip;
           const currentInstance = yield* resolveEnabledInstance;
           if (!currentInstance || !currentInstance.enabled) {
             const finishedAt = yield* nowIso;
@@ -3930,8 +4059,38 @@ export function makeProviderHealthLive(options?: { readonly providerUpdateTimeou
           }
           // Pre-check, and revalidation after waiting for the install-location lock:
           // a sibling instance that shares this install may have just updated it.
+          let latestVersion: string | null = null;
+          if (automatic && installation) {
+            if (yield* automatic.isBusy) return yield* skip;
+            // The lock may have been held across a manual installer replacing the link.
+            if ((yield* resolveInstallation)?.real !== installation.real) return yield* skip;
+            const version = yield* probeAutomaticVersion(installation).pipe(
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            );
+            if (!version) return yield* skip;
+            // Native Claude owns the user's stable/latest channel. All other
+            // installers need affirmative registry evidence of a newer version.
+            if (update.lockKey !== "claude-native") {
+              latestVersion = yield* resolveLatestProviderVersion(capabilities);
+              if (
+                !latestVersion ||
+                !/^\d+\.\d+\.\d+$/.test(latestVersion) ||
+                compareSemverVersions(version, latestVersion) >= 0
+              )
+                return yield* skip;
+            }
+            const revalidated = yield* resolveInstallation;
+            if (
+              revalidated?.real !== installation.real ||
+              revalidated.update.command !== update.command ||
+              revalidated.update.pathPrepend !== update.pathPrepend ||
+              (yield* automatic.isBusy) ||
+              !(yield* canStartAutomatically)
+            )
+              return yield* skip;
+          }
           const known = findTargetStatus(yield* Ref.get(statusesRef));
-          if (known?.versionAdvisory?.status === "current") {
+          if (!automatic && known?.versionAdvisory?.status === "current") {
             const checkedAt = yield* nowIso;
             const providers = yield* setProviderUpdateState(
               target,
@@ -3984,6 +4143,7 @@ export function makeProviderHealthLive(options?: { readonly providerUpdateTimeou
           const commandOutcome = yield* Effect.raceFirst(
             runUpdateCommand({
               instance: currentInstance,
+              ...(installation ? { automaticEnv: installation.env } : {}),
               command: update.executable,
               args: update.args,
               ...(update.pathPrepend ? { pathPrepend: update.pathPrepend } : {}),
@@ -4041,9 +4201,63 @@ export function makeProviderHealthLive(options?: { readonly providerUpdateTimeou
             return { providers };
           }
 
-          const providers = yield* refreshNow.pipe(Effect.mapError(toUpdateError));
-          const refreshed = findTargetStatus(providers);
-          const refreshedAdvisory = refreshed?.versionAdvisory;
+          let refreshedAdvisory: ServerProviderStatus["versionAdvisory"];
+          if (installation) {
+            // Re-read only the host version. Never run other accounts' auth
+            // commands or replace their identity/readiness with a sibling's.
+            const installed = yield* resolveInstallation;
+            const version =
+              installed && installed.update.lockKey === update.lockKey
+                ? yield* probeAutomaticVersion(installed).pipe(
+                    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                  )
+                : null;
+            if (!version || !installed) {
+              const providers = yield* setProviderUpdateState(
+                target,
+                makeUpdateState({
+                  status: "failed",
+                  startedAt,
+                  finishedAt,
+                  message: "Could not verify the provider version after the update.",
+                }),
+              );
+              return { providers };
+            }
+            refreshedAdvisory = createProviderVersionAdvisory({
+              provider,
+              currentVersion: version,
+              latestVersion,
+              checkedAt: finishedAt,
+              maintenanceCapabilities: installed.capabilities,
+            });
+            const settings = yield* serverSettings.getSettings.pipe(Effect.mapError(toUpdateError));
+            const shared = new Set(
+              deriveProviderInstances(settings)
+                .filter(
+                  (instance) =>
+                    instance.driver === provider && isAutomaticProviderInstance(instance),
+                )
+                .map((instance) => instance.instanceId),
+            );
+            const advisory = refreshedAdvisory;
+            const updated = yield* Ref.modify(statusesRef, (statuses) => {
+              const changes: ServerProviderStatus[] = [];
+              for (const status of statuses) {
+                if (
+                  (status.driver ?? status.provider) === provider &&
+                  shared.has(providerStatusInstanceKey(status))
+                ) {
+                  changes.push({ ...status, version, versionAdvisory: advisory });
+                }
+              }
+              return [changes, mergeProviderStatusUpdates(statuses, changes)] as const;
+            });
+            yield* persistStatuses(updated);
+          } else {
+            const providers = yield* refreshNow.pipe(Effect.mapError(toUpdateError));
+            refreshedAdvisory = findTargetStatus(providers)?.versionAdvisory;
+          }
           const stillOutdated = refreshedAdvisory?.status === "behind_latest";
           const stillOutdatedVersions =
             refreshedAdvisory?.currentVersion && refreshedAdvisory.latestVersion
@@ -4067,15 +4281,17 @@ export function makeProviderHealthLive(options?: { readonly providerUpdateTimeou
         return yield* commandCoordinator.withCommandLock({
           targetKey: `instance:${providerStatusKey(target)}`,
           lockKey: update.lockKey,
-          onQueued: setProviderUpdateState(
-            target,
-            makeUpdateState({
-              status: "queued",
-              startedAt: null,
-              finishedAt: null,
-              message: "Waiting for another provider update to finish.",
-            }),
-          ).pipe(Effect.asVoid),
+          onQueued: automatic
+            ? Effect.void
+            : setProviderUpdateState(
+                target,
+                makeUpdateState({
+                  status: "queued",
+                  startedAt: null,
+                  finishedAt: null,
+                  message: "Waiting for another provider update to finish.",
+                }),
+              ).pipe(Effect.asVoid),
           run,
         });
       });

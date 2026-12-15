@@ -66,6 +66,8 @@ import {
   stabilizeProviderStatusesAgainstTransientTimeouts,
   makeProviderUpdateEnv,
 } from "./ProviderHealth";
+import { makeProviderAutoUpdateCheck } from "../providerAutoUpdates";
+import * as maintenance from "../providerMaintenance";
 import { resolvePackageManagedProviderMaintenance } from "../providerMaintenance";
 import { writePiInstallFixture } from "../testing/piSdkFixture.ts";
 import { providerIsolatedHomePath } from "../providerProcessEnv.ts";
@@ -744,6 +746,221 @@ it.layer(NodeServices.layer)("ProviderHealth", (it) => {
         assert.strictEqual(codex?.updateState?.message, "Provider is already up to date.");
       }),
     );
+
+    it.effect("checks one enabled host installation per driver only when idle and opted in", () =>
+      Effect.gen(function* () {
+        const settings = yield* ServerSettingsService;
+        const calls: string[] = [];
+        let busy = false;
+        const check = makeProviderAutoUpdateCheck(
+          settings,
+          {
+            updateProvider: (input) =>
+              Effect.sync(() => {
+                calls.push(input.instanceId ?? input.provider);
+                return { providers: [] };
+              }),
+          },
+          Effect.sync(() => busy),
+        );
+        yield* check;
+        yield* settings.updateSettings({
+          autoUpdateProviderClis: true,
+          enableProviderUpdateChecks: false,
+        });
+        yield* check;
+        yield* settings.updateSettings({ enableProviderUpdateChecks: true });
+        busy = true;
+        yield* check;
+        assert.deepStrictEqual(calls, []);
+        busy = false;
+        yield* check;
+        yield* check;
+        assert.deepStrictEqual(calls, ["codex_work", "claude_work"]);
+        yield* TestClock.adjust("6 hours");
+        yield* check;
+        assert.deepStrictEqual(calls, ["codex_work", "claude_work", "codex_work", "claude_work"]);
+      }).pipe(
+        Effect.provide(
+          ServerSettingsService.layerTest({
+            ...allProvidersDisabledSettings,
+            providerInstances: {
+              wrapper: { driver: "codex", config: { binaryPath: "/custom/codex" } },
+              shadow: { driver: "claudeAgent", environment: [{ name: "PATH", value: "/custom" }] },
+              injected: {
+                driver: "codex",
+                environment: [{ name: "NPM_CONFIG_PREFIX", value: "/custom" }],
+              },
+              codex_work: { driver: "codex", config: { homePath: "/profiles/work" } },
+              codex_other: { driver: "codex" },
+              claude_work: { driver: "claudeAgent" },
+              other: { driver: "pi" },
+            },
+          }),
+        ),
+      ),
+    );
+
+    if (process.platform !== "win32") {
+      it.effect(
+        "updates the host npm prefix once without account credentials or unrelated probes",
+        () =>
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const baseDir = yield* fs
+              .makeTempDirectoryScoped({ prefix: "provider-auto-npm-" })
+              .pipe(Effect.flatMap(fs.realPath));
+            const bin = join(baseDir, "bin");
+            const target = join(baseDir, "lib/node_modules/@openai/codex/bin");
+            mkdirSync(bin, { recursive: true });
+            mkdirSync(target, { recursive: true });
+            writeFileSync(join(target, "codex.js"), "", { mode: 0o755 });
+            symlinkSync(join(target, "codex.js"), join(bin, "codex"));
+            const retiredBin = join(baseDir, "retired");
+            mkdirSync(retiredBin);
+            writeFileSync(join(retiredBin, "codex-luna-max-fast"), "", { mode: 0o755 });
+            symlinkSync(join(retiredBin, "codex-luna-max-fast"), join(retiredBin, "codex"));
+            const realModule = yield* Effect.promise(() =>
+              vi.importActual<typeof import("@synara/shared/codexExecutable")>(
+                "@synara/shared/codexExecutable",
+              ),
+            );
+            vi.mocked(resolveCodexExecutable).mockImplementation(realModule.resolveCodexExecutable);
+            yield* Effect.addFinalizer(() =>
+              Effect.sync(() => vi.mocked(resolveCodexExecutable).mockReset()),
+            );
+            yield* scopedEnv({
+              PATH: retiredBin + ":" + bin,
+              OPENAI_API_KEY: "ambient",
+              CODEX_HOME: undefined,
+            });
+            yield* Effect.addFinalizer(() => Effect.sync(() => vi.restoreAllMocks()));
+            vi.spyOn(maintenance, "resolveLatestProviderVersion").mockReturnValue(
+              Effect.succeed("0.160.0"),
+            );
+            for (const instanceId of ["codex", "codex_work", "cursor"] as const) {
+              yield* writeProviderStatusCache({
+                filePath: resolveProviderStatusCachePath({
+                  stateDir: join(baseDir, "userdata"),
+                  provider: instanceId === "cursor" ? "cursor" : "codex",
+                  instanceId,
+                }),
+                provider:
+                  instanceId === "cursor"
+                    ? {
+                        ...npmCodexCachedStatus("codex"),
+                        provider: "cursor",
+                        instanceId: "cursor",
+                        driver: "cursor",
+                      }
+                    : npmCodexCachedStatus(instanceId),
+              });
+            }
+            let version = "0.159.0";
+            const runs: string[][] = [];
+            const layer = makeProviderHealthLive().pipe(
+              Layer.provideMerge(
+                ServerSettingsService.layerTest({
+                  ...allProvidersDisabledSettings,
+                  autoUpdateProviderClis: true,
+                  providers: {
+                    ...allProvidersDisabledSettings.providers,
+                    codex: { enabled: true },
+                    cursor: { enabled: true },
+                  },
+                  providerInstances: {
+                    codex: {
+                      driver: "codex",
+                      environment: [{ name: "CODEX_HOME", value: "/private/account" }],
+                    },
+                    codex_work: { driver: "codex", config: { homePath: "/profiles/work" } },
+                  },
+                }),
+              ),
+              Layer.provideMerge(ServerConfig.layerTest(process.cwd(), baseDir)),
+              Layer.provideMerge(
+                mockSpawnerLayer((args, command, env) => {
+                  runs.push([command, ...args, env?.CODEX_HOME ?? "", env?.OPENAI_API_KEY ?? ""]);
+                  if (command === "npm") version = "0.160.0";
+                  return { stdout: "codex-cli " + version, stderr: "", code: 0 };
+                }),
+              ),
+            );
+            const statuses = yield* Effect.gen(function* () {
+              const health = yield* ProviderHealth;
+              const settings = yield* ServerSettingsService;
+              yield* health.updateProvider(
+                { provider: "codex" },
+                { revision: -1, isBusy: Effect.succeed(false) },
+              );
+              const check = makeProviderAutoUpdateCheck(settings, health, Effect.succeed(false));
+              yield* check;
+              yield* check;
+              return yield* health.getStatuses;
+            }).pipe(Effect.provide(layer));
+            assert.deepStrictEqual(runs, [
+              [join(bin, "codex"), "--version", "", ""],
+              ["npm", "install", "-g", "--prefix", baseDir, "@openai/codex@latest", "", ""],
+              [join(bin, "codex"), "--version", "", ""],
+            ]);
+            assert.strictEqual(statuses.find((s) => s.instanceId === "codex")?.version, version);
+            assert.strictEqual(
+              statuses.find((s) => s.instanceId === "codex_work")?.version,
+              version,
+            );
+            assert.strictEqual(statuses.find((s) => s.instanceId === "cursor")?.version, "7.3.46");
+          }),
+      );
+
+      it.effect(
+        "rejects native lookalikes and rechecks busy state before a native Claude update",
+        () =>
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const home = yield* fs
+              .makeTempDirectoryScoped({ prefix: "provider-auto-native-" })
+              .pipe(Effect.flatMap(fs.realPath));
+            const bin = join(home, ".local/bin");
+            const versions = join(home, ".local/share/claude/versions");
+            mkdirSync(bin, { recursive: true });
+            mkdirSync(versions, { recursive: true });
+            const command = join(bin, "claude");
+            writeFileSync(command, "", { mode: 0o755 });
+            yield* scopedEnv({ PATH: bin, HOME: home });
+            const runs: string[] = [];
+            const layer = makeProviderHealthLive().pipe(
+              Layer.provideMerge(
+                ServerSettingsService.layerTest({
+                  autoUpdateProviderClis: true,
+                  providers: { claudeAgent: { enabled: true } },
+                }),
+              ),
+              Layer.provideMerge(ServerConfig.layerTest(process.cwd(), home)),
+              Layer.provideMerge(
+                mockSpawnerLayer((args) => {
+                  runs.push(args.join(" "));
+                  return { stdout: "2.1.3 (Claude Code)", stderr: "", code: 0 };
+                }),
+              ),
+            );
+            yield* Effect.gen(function* () {
+              const health = yield* ProviderHealth;
+              const update = (isBusy: Effect.Effect<boolean>) =>
+                health.updateProvider({ provider: "claudeAgent" }, { revision: 0, isBusy });
+              yield* update(Effect.succeed(false));
+              assert.deepStrictEqual(runs, []);
+              rmSync(command);
+              writeFileSync(join(versions, "2.1.3"), "", { mode: 0o755 });
+              symlinkSync(join(versions, "2.1.3"), command);
+              let checks = 0;
+              yield* update(Effect.sync(() => ++checks > 1));
+              assert.deepStrictEqual(runs, ["--version"]);
+              yield* update(Effect.succeed(false));
+              assert.deepStrictEqual(runs, ["--version", "--version", "update", "--version"]);
+            }).pipe(Effect.provide(layer));
+          }),
+      );
+    }
 
     it.effect("runs sibling instances that share an npm prefix in series", () =>
       Effect.gen(function* () {

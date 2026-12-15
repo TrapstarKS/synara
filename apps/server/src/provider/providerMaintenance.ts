@@ -3,11 +3,15 @@ import type {
   ServerProviderStatus,
   ServerProviderVersionAdvisory,
 } from "@synara/contracts";
+import { resolveCodexHome } from "@synara/shared/codexConfig";
+import { isRetiredCodexExecutable } from "@synara/shared/codexExecutable";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import { posix, win32 } from "node:path";
 
 import { executableCandidates, hasPathSeparator } from "../executableLookup.ts";
+import { collectUint8StreamText } from "../stream/collectUint8StreamText.ts";
 import {
   CLI_VERSION_PATTERN,
   compareParsedCliVersions,
@@ -76,7 +80,7 @@ export interface PackageManagedProviderMaintenanceDefinition {
     /** Explicit source for native installs. Null delegates update truth to the provider CLI. */
     readonly latestVersionSource?: ProviderLatestVersionSource | null;
     readonly excludedInstallSources?: ReadonlyArray<ProviderInstallSource>;
-    readonly isCommandPath?: (commandPath: string) => boolean;
+    readonly isCommandPath?: (commandPath: string, env?: NodeJS.ProcessEnv) => boolean;
   } | null;
 }
 
@@ -158,6 +162,29 @@ export function normalizeCommandPath(commandPath: string): string {
   return commandPath.replaceAll("\\", "/").toLowerCase();
 }
 
+// The standalone installer links the visible command into a versioned release.
+// Codex itself checks that this release belongs to the active CODEX_HOME.
+export function isCodexStandaloneCommandPath(
+  commandPath: string,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const windows = /\.exe$/i.test(commandPath);
+  const profile = windows ? env.USERPROFILE : env.HOME;
+  const home = profile && !env.CODEX_HOME?.trim() ? `${profile}/.codex` : resolveCodexHome(env);
+  if (!(windows ? win32 : posix).isAbsolute(home)) return false;
+  const root = (windows ? normalizeCommandPath(home) : home).replace(/\/+$/, "");
+  const path = windows ? normalizeCommandPath(commandPath) : commandPath;
+  const prefix = `${root}/packages/standalone/releases/`;
+  if (!path.startsWith(prefix)) return false;
+  const release = path.slice(prefix.length);
+  const match = /^(\d+\.\d+\.\d+)-(?:aarch64|x86_64)-(.+)$/.exec(release);
+  // Older CLIs can interpret "update" as a prompt instead of a subcommand.
+  if (!match?.[1] || compareSemverVersions(match[1], "0.126.0") < 0) return false;
+  return windows
+    ? /^pc-windows-msvc\/(?:bin\/)?codex\.exe$/.test(match[2]!)
+    : /^(?:apple-darwin|unknown-linux-musl)\/(?:bin\/)?codex$/.test(match[2]!);
+}
+
 /**
  * npm resolves its global prefix from the `node` binary that runs it, not from
  * npm's own location, so a bare `npm install -g` can write to a different
@@ -179,6 +206,26 @@ export function deriveNpmGlobalPrefix(commandPath: string): string | null {
     return commandPath.slice(0, windowsIndex + "/npm".length);
   }
   return null;
+}
+
+/** Unattended updates must target the same package and prefix as the verified command. */
+export function matchesGlobalNpmInstallation(
+  definition: PackageManagedProviderMaintenanceDefinition,
+  update: ProviderMaintenanceCommandAction,
+  real: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (!definition.npmPackageName || !update.lockKey.startsWith("npm-global:")) return false;
+  const prefix = update.lockKey.slice("npm-global:".length);
+  if (platform === "win32") {
+    // The shim and its target were verified in resolveWindowsNpmShimPrefix.
+    return (
+      win32.basename(real).toLowerCase() === definition.binaryName + ".cmd" &&
+      win32.relative(prefix, win32.dirname(real)) === ""
+    );
+  }
+  const root = posix.join(prefix, "lib", "node_modules", definition.npmPackageName);
+  return real.startsWith(root + posix.sep);
 }
 
 export function makeProviderMaintenanceCapabilities(input: {
@@ -233,7 +280,7 @@ function makeManualOnlyProviderMaintenanceCapabilities(input: {
 function makeNpmGlobalProviderMaintenanceCapabilities(
   definition: PackageManagedProviderMaintenanceDefinition,
   pathPrepend?: string | null,
-  commandPath?: string | null,
+  globalPrefix?: string | null,
 ): ProviderMaintenanceCapabilities {
   if (!definition.npmPackageName) {
     return makeManualOnlyProviderMaintenanceCapabilities({
@@ -241,7 +288,6 @@ function makeNpmGlobalProviderMaintenanceCapabilities(
       packageName: null,
     });
   }
-  const globalPrefix = commandPath ? deriveNpmGlobalPrefix(commandPath) : null;
   return makeProviderMaintenanceCapabilities({
     provider: definition.provider,
     packageName: definition.npmPackageName,
@@ -379,8 +425,9 @@ function makeNativeProviderMaintenanceCapabilities(
 function detectInstallSource(
   definition: PackageManagedProviderMaintenanceDefinition,
   commandPath: string,
+  env?: NodeJS.ProcessEnv,
 ): ProviderInstallSource {
-  if (definition.nativeUpdate?.isCommandPath?.(commandPath)) {
+  if (definition.nativeUpdate?.isCommandPath?.(commandPath, env)) {
     return "native";
   }
   if (isBunGlobalCommandPath(commandPath)) {
@@ -447,7 +494,25 @@ function makeProviderMaintenanceForInstallSource(input: {
     return makePnpmGlobalProviderMaintenanceCapabilities(definition, pathPrepend);
   }
   if (installSource === "npm") {
-    return makeNpmGlobalProviderMaintenanceCapabilities(definition, pathPrepend, commandPath);
+    const prefix = commandPath ? deriveNpmGlobalPrefix(commandPath) : null;
+    // A repository-local .bin shim or an unrelated npm wrapper must never
+    // authorize a global install. Windows .cmd shims are verified separately.
+    if (definition.provider === "codex" || definition.provider === "claudeAgent") {
+      const relative =
+        prefix && commandPath ? normalizeCommandPath(commandPath.slice(prefix.length)) : "";
+      if (
+        !prefix ||
+        !(posix.isAbsolute(prefix) || win32.isAbsolute(prefix)) ||
+        (!relative.startsWith(`/lib/node_modules/${definition.npmPackageName}/`) &&
+          !relative.startsWith(`/node_modules/${definition.npmPackageName}/`))
+      ) {
+        return makeManualOnlyProviderMaintenanceCapabilities({
+          provider: definition.provider,
+          packageName: definition.npmPackageName,
+        });
+      }
+    }
+    return makeNpmGlobalProviderMaintenanceCapabilities(definition, pathPrepend, prefix);
   }
   if (installSource === "homebrew") {
     return makeHomebrewProviderMaintenanceCapabilities(
@@ -527,7 +592,14 @@ export function resolvePackageManagedProviderMaintenance(
     .filter((value): value is string => value !== null);
 
   for (const commandPath of commandPaths) {
-    const installSource = detectInstallSource(definition, commandPath);
+    const installSource = detectInstallSource(definition, commandPath, options?.env);
+    if (
+      definition.provider === "codex" &&
+      installSource === "native" &&
+      commandPath !== options?.realCommandPath
+    ) {
+      continue;
+    }
     if (installSource !== "unknown") {
       return makeProviderMaintenanceForInstallSource({
         definition,
@@ -559,18 +631,82 @@ export function resolvePackageManagedProviderMaintenance(
   });
 }
 
+// Windows npm creates a batch file beside node_modules, not a symlink into it.
+// Verify the selected shim and its target before offering a prefix-pinned update.
+const resolveWindowsNpmShimPrefix = Effect.fn("resolveWindowsNpmShimPrefix")(function* (
+  definition: PackageManagedProviderMaintenanceDefinition,
+  commandPath: string,
+  env: NodeJS.ProcessEnv,
+) {
+  if (win32.basename(commandPath).toLowerCase() !== `${definition.binaryName}.cmd`) return null;
+  const prefix = win32.dirname(commandPath);
+  const normalized = normalizeCommandPath(prefix);
+  const configured = env.NPM_CONFIG_PREFIX ?? env.npm_config_prefix;
+  const appData =
+    env.APPDATA ?? (env.USERPROFILE && win32.join(env.USERPROFILE, "AppData", "Roaming"));
+  const defaultPrefix = appData && win32.join(appData, "npm");
+  if (
+    !win32.isAbsolute(prefix) ||
+    ![defaultPrefix, configured].some(
+      (dir) =>
+        dir && win32.isAbsolute(dir) && normalizeCommandPath(win32.resolve(dir)) === normalized,
+    )
+  ) {
+    return null;
+  }
+
+  const fileSystem = yield* FileSystem.FileSystem;
+  const maxBytes = 16 * 1024;
+  const shim = yield* collectUint8StreamText({
+    stream: fileSystem.stream(commandPath, { bytesToRead: maxBytes + 1 }),
+    maxBytes,
+  }).pipe(Effect.orElseSucceed(() => null));
+  if (!shim || shim.truncated) return null;
+  const script = normalizeCommandPath(shim.text)
+    .trimEnd()
+    .replace(/ +%\*$/, " %*");
+  if (!/^set dp0=%~dp0$/m.test(script)) return null;
+  const targets = definition.provider === "codex" ? ["bin/codex.js"] : ["bin/claude.exe", "cli.js"];
+  for (const target of targets) {
+    const relative = `node_modules/${definition.npmPackageName}/${target}`;
+    const lastLine = script.slice(script.lastIndexOf("\n") + 1);
+    const invocation = `"%dp0%/${relative}" %*`;
+    if (
+      lastLine === invocation ||
+      lastLine.replace(/ +/g, " ").endsWith(`"%_prog%" ${invocation}`)
+    ) {
+      const exists = yield* fileSystem
+        .exists(win32.join(prefix, relative))
+        .pipe(Effect.orElseSucceed(() => false));
+      return exists ? prefix : null;
+    }
+  }
+  return null;
+});
+
 export const resolveProviderMaintenanceCapabilitiesEffect = Effect.fn(
   "resolveProviderMaintenanceCapabilitiesEffect",
 )(function* (
   definition: PackageManagedProviderMaintenanceDefinition,
   options?: ProviderMaintenanceCapabilityResolutionOptions,
 ) {
-  const binaryPath = nonEmptyString(options?.binaryPath) ?? definition.binaryName;
+  const requested = nonEmptyString(options?.binaryPath) ?? definition.binaryName;
+  // Match resolveCodexExecutable when an older desktop still points at its
+  // retired bundled runtime. The actual CLI can be later on PATH.
+  const binaryPath =
+    definition.provider === "codex" &&
+    hasPathSeparator(requested) &&
+    isRetiredCodexExecutable(requested)
+      ? definition.binaryName
+      : requested;
   const fileSystem = yield* FileSystem.FileSystem;
-  if (hasPathSeparator(binaryPath)) {
+  const windowsCli =
+    (options?.platform ?? process.platform) === "win32" &&
+    (definition.provider === "codex" || definition.provider === "claudeAgent");
+  if (hasPathSeparator(binaryPath) && (!windowsCli || options?.realCommandPath)) {
     const realCommandPath =
       nonEmptyString(options?.realCommandPath) ??
-      (yield* fileSystem.realPath(binaryPath).pipe(Effect.catch(() => Effect.succeed(binaryPath))));
+      (yield* fileSystem.realPath(binaryPath).pipe(Effect.orElseSucceed(() => null)));
     return resolvePackageManagedProviderMaintenance(definition, {
       ...options,
       binaryPath,
@@ -578,8 +714,8 @@ export const resolveProviderMaintenanceCapabilitiesEffect = Effect.fn(
     });
   }
 
-  // Existence, not executability: this is locating an installation to report on, so an
-  // extensionless Windows file still counts even though nothing could spawn it directly.
+  // For Codex and Claude use the same PATHEXT search as launch. npm's extensionless
+  // shell script can otherwise hide the actual .cmd shim or a higher-priority .exe.
   //
   // `options.env` is used whole, with no per-key fallback to `process.env`. An earlier version
   // read `options.env.PATH ?? process.env.PATH`, which could report a provider as installed
@@ -588,7 +724,7 @@ export const resolveProviderMaintenanceCapabilitiesEffect = Effect.fn(
   for (const candidate of executableCandidates(binaryPath, {
     ...(options?.platform === undefined ? {} : { platform: options.platform }),
     ...(options?.env === undefined ? {} : { env: options.env }),
-    allowExtensionlessOnWindows: true,
+    allowExtensionlessOnWindows: !windowsCli,
   })) {
     const exists = yield* fileSystem.exists(candidate.path).pipe(Effect.orElseSucceed(() => false));
     if (!exists) {
@@ -596,7 +732,22 @@ export const resolveProviderMaintenanceCapabilitiesEffect = Effect.fn(
     }
     const realCommandPath = yield* fileSystem
       .realPath(candidate.path)
-      .pipe(Effect.catch(() => Effect.succeed(candidate.path)));
+      .pipe(Effect.orElseSucceed(() => (definition.provider === "codex" ? null : candidate.path)));
+    if (
+      definition.provider === "codex" &&
+      realCommandPath &&
+      isRetiredCodexExecutable(realCommandPath)
+    ) {
+      continue;
+    }
+    if (windowsCli && realCommandPath) {
+      const prefix = yield* resolveWindowsNpmShimPrefix(
+        definition,
+        realCommandPath,
+        options?.env ?? process.env,
+      );
+      if (prefix) return makeNpmGlobalProviderMaintenanceCapabilities(definition, prefix, prefix);
+    }
     return resolvePackageManagedProviderMaintenance(definition, {
       ...options,
       binaryPath,

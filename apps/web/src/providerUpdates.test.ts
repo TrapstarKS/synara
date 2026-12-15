@@ -65,6 +65,7 @@ function serverSettings(overrides: Partial<ServerSettings["providers"]> = {}): S
     usageLimitRecoveryEpoch: 0,
     continueThreadsAfterRestart: true,
     enableAssistantStreaming: false,
+    autoUpdateProviderClis: false,
     enableProviderUpdateChecks: true,
     keepAwakeMode: "off",
     desktopBackgroundUpdate: "off",
@@ -144,6 +145,27 @@ function serverSettings(overrides: Partial<ServerSettings["providers"]> = {}): S
 }
 
 describe("getVisibleProviderUpdateStatuses", () => {
+  it("offers native Claude in Settings without announcing an unverified update", () => {
+    const claude = providerStatus("claudeAgent", {
+      versionAdvisory: {
+        status: "unknown",
+        currentVersion: "2.1.346",
+        latestVersion: null,
+        latestVersionKnowable: false,
+        updateCommand: "claude update",
+        canUpdate: true,
+        checkedAt: "2026-06-10T10:00:00.000Z",
+        message: "Native updater",
+      },
+    });
+    const input = { providers: [claude], serverSettings: serverSettings() };
+    expect(getVisibleProviderUpdateStatuses({ ...input, includeSelfManaged: true })).toEqual([
+      claude,
+    ]);
+    expect(getVisibleProviderUpdateStatuses(input)).toEqual([]);
+    expect(shouldPromptProviderUpdate(claude)).toBe(false);
+  });
+
   it("excludes providers hidden from Synara so unchecked providers do not nag", () => {
     const result = getVisibleProviderUpdateStatuses({
       providers: [providerStatus("codex"), providerStatus("pi")],

@@ -21,6 +21,19 @@ New sessions use the preference immediately. A running conversation picks it up
 at the next idle turn with a usable resume cursor. Background tasks can defer the
 change. Manual compaction and Claude's auto-compact window work as before.
 
+## CLI updates
+
+In **Settings → Providers → Updates**, the owner can enable **Automatically update
+Codex and Claude Code** while automatic checks are on. Installation is off by
+default. The server checks after the first minute, waits for idle time and checks
+again every six hours. Accounts using the same host command share one installation.
+Existing sessions keep their running process. New sessions pick up the updated CLI.
+
+Automatic installation supports recognized native commands and global npm installs
+with a verified prefix. Native Claude checks its own channel. Use **Update** for an
+immediate check or upgrade where offered. Custom wrappers, unverified paths and
+other install methods can still require manual maintenance.
+
 ## Turn inactivity
 
 Settings → Providers → Performance → Turn inactivity timeout applies to new turns. Provider default keeps each host override and provider default (10 minutes for Antigravity, Cursor, Droid, Grok and Omp, 15 for Codex, 30 for Devin). Off disables the ordinary silent-turn watchdog. Activity resets the timer and pending human decisions pause it. Separate transport, tool, background and process recovery policies continue to apply.

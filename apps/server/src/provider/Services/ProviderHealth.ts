@@ -32,6 +32,8 @@ export interface ProviderHealthShape {
    */
   readonly updateProvider: (
     input: ServerProviderUpdateInput,
+    /** Server-only guard for the background worker, never part of the RPC input. */
+    automatic?: { readonly revision: number; readonly isBusy: Effect.Effect<boolean> },
   ) => Effect.Effect<ServerProviderUpdateResult, ServerProviderUpdateError>;
 
   /**

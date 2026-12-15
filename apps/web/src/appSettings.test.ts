@@ -186,7 +186,7 @@ describe("turn inactivity settings", () => {
 });
 
 describe("background provider settings", () => {
-  it.each(["backgroundCompactionEnabled"] as const)(
+  it.each(["backgroundCompactionEnabled", "autoUpdateProviderClis"] as const)(
     "%s is opt-in and forwards both choices to the server",
     (key) => {
       expect(Schema.decodeSync(AppSettingsSchema)({})[key]).toBe(false);
