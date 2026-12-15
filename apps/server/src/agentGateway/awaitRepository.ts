@@ -409,15 +409,18 @@ export const makeAwaitRepository = Effect.gen(function* () {
   const claimInlineDelivery = (input: {
     readonly callerThreadId: string;
     readonly callerTurnId: string;
-    readonly threadId: string;
+    readonly waitId: string;
+    readonly pin: PinnedThreadTarget;
     readonly result: SynaraWaitedThreadResult;
   }) =>
     sql.withTransaction(
       Effect.gen(function* () {
         const row = yield* getByScope(input.callerThreadId, input.callerTurnId);
-        if (!row) return false;
+        if (!row || row.waitId !== input.waitId) return false;
         const targets = yield* decodeStoredTargets(row.targetsJson);
-        const index = targets.findLastIndex((target) => target.pin.threadId === input.threadId);
+        // Another wait can target a later run on the same worker during rendering.
+        const key = pinKey(input.pin);
+        const index = targets.findIndex((target) => pinKey(target.pin) === key);
         if (index < 0) return false;
         if (targets[index]!.deliveredInline) return true;
         if (row.state !== "waiting" || row.dispatchJson !== null) return false;

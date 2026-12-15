@@ -13737,6 +13737,56 @@ describe("ProviderCommandReactor", () => {
       expect(sentInput(harness, 1).endsWith("orchestra-on")).toBe(true);
     });
 
+    it.each([
+      { provider: "codex", model: "gpt-5-codex" },
+      { provider: "claudeAgent", model: "claude-sonnet-4-6" },
+    ] as const)(
+      "refreshes the $provider delegate catalog at idle, retaining the conversation",
+      async (threadModelSelection) => {
+        const harness = await createHarness({
+          gatewayCredentialsAvailable: true,
+          threadModelSelection,
+        });
+        const send = async (n: number) => {
+          await startTurn(harness, "catalog-" + n);
+          await waitFor(() => harness.sendTurn.mock.calls.length === n);
+          await harness.drain();
+        };
+        await send(1);
+        const [session] = await Effect.runPromise(harness.listSessions());
+        await enableOrchestra(harness, "catalog");
+        harness.hasLiveRuntimeTasks.mockImplementation(() => Effect.succeed(true));
+        await send(2);
+        expect(harness.startSession).toHaveBeenCalledTimes(1);
+        harness.hasLiveRuntimeTasks.mockImplementation(() => Effect.succeed(false));
+        await send(3);
+        expect(harness.startSession).toHaveBeenCalledTimes(2);
+        expect(harness.startSession.mock.calls[1]?.[1].resumeCursor).toEqual(session?.resumeCursor);
+        expect(sentInput(harness, 2)).toContain("<synara_orchestra>");
+        await Effect.runPromise(
+          harness.engine.dispatch({
+            type: "thread.meta.update",
+            commandId: CommandId.makeUnsafe("cmd-orchestra-target"),
+            threadId: ThreadId.makeUnsafe("thread-1"),
+            orchestraWorker: { ...ORCHESTRA_WORKER, model: "gpt-5.4-mini" },
+          }),
+        );
+        await send(4);
+        expect(harness.startSession).toHaveBeenCalledTimes(2);
+        await Effect.runPromise(
+          harness.engine.dispatch({
+            type: "thread.meta.update",
+            commandId: CommandId.makeUnsafe("cmd-orchestra-disable"),
+            threadId: ThreadId.makeUnsafe("thread-1"),
+            orchestraWorker: null,
+          }),
+        );
+        await send(5);
+        expect(harness.startSession).toHaveBeenCalledTimes(3);
+        expect(sentInput(harness, 4)).not.toContain("<synara_orchestra>");
+      },
+    );
+
     it("native commands and worker turns do not", async () => {
       const harness = await createHarness({ gatewayCredentialsAvailable: true });
       await enableOrchestra(harness, "native");

@@ -137,11 +137,20 @@ export const makeOrchestraInlineWait = (dependencies: {
         };
       });
 
+    const callerActive = (check?: () => Effect.Effect<void, unknown>) =>
+      check
+        ? check().pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          )
+        : Effect.succeed(true);
+
     /** One pass: deliver, report a blocked worker, or null to keep waiting. */
     const attempt = (input: {
       readonly callerThreadId: string;
       readonly callerTurnId: string;
       readonly threadId: string;
+      readonly assertCallerActive?: () => Effect.Effect<void, unknown>;
     }) =>
       Effect.gen(function* () {
         const row = yield* repository.getByScope(input.callerThreadId, input.callerTurnId);
@@ -154,9 +163,18 @@ export const makeOrchestraInlineWait = (dependencies: {
           return { kind: "running" as const };
         const result = yield* readResult(target.pin);
         if (result?.terminal) {
-          const claimed = yield* repository.claimInlineDelivery({ ...input, result });
-          // Losing the CAS to a concurrent target save is retried on the next pass.
-          return claimed ? yield* render(result) : null;
+          // Materialize the whole reply before acknowledging it. A failed read
+          // or a retired caller must leave delivery to the durable continuation.
+          const reply = yield* render(result);
+          if (!(yield* callerActive(input.assertCallerActive))) return { kind: "running" as const };
+          const claimed = yield* repository.claimInlineDelivery({
+            callerThreadId: input.callerThreadId,
+            callerTurnId: input.callerTurnId,
+            waitId: row.waitId,
+            pin: target.pin,
+            result,
+          });
+          return claimed ? reply : null;
         }
         const shell = Option.getOrUndefined(
           yield* dependencies.snapshotQuery.getThreadShellById(ThreadId.makeUnsafe(input.threadId)),
@@ -169,7 +187,9 @@ export const makeOrchestraInlineWait = (dependencies: {
             0,
             new Set(targets.map((entry) => entry.pin.threadId)).size - 1,
           );
-          for (const interaction of yield* notices.pendingInteractions([input.threadId])) {
+          const interactions = yield* notices.pendingInteractions([input.threadId]);
+          if (!(yield* callerActive(input.assertCallerActive))) return { kind: "running" as const };
+          for (const interaction of interactions) {
             yield* notices.insert({
               scope: "wait",
               scopeId: row.waitId,
@@ -208,13 +228,7 @@ export const makeOrchestraInlineWait = (dependencies: {
           if (remaining <= 0) return { kind: "running" as const };
           yield* Effect.sleep(Math.min(delayMs, remaining));
           delayMs = Math.min(MAX_POLL_DELAY_MS, Math.ceil(delayMs * 1.5));
-          if (input.assertCallerActive) {
-            const active = yield* input.assertCallerActive().pipe(
-              Effect.as(true),
-              Effect.orElseSucceed(() => false),
-            );
-            if (!active) return { kind: "running" as const };
-          }
+          if (!(yield* callerActive(input.assertCallerActive))) return { kind: "running" as const };
         }
       });
   });

@@ -1803,6 +1803,9 @@ const make = Effect.gen(function* () {
   // `--chrome` is spawn-fixed, so a Claude in Chrome toggle restarts (and
   // resumes) the thread's Claude session on its next turn.
   const threadSessionClaudeChrome = new Map<string, boolean>();
+  // Both CLIs cache the initial MCP catalog. synara_delegate is only listed
+  // when a worker is selected. Changing the target keeps that catalog valid.
+  const threadSessionOrchestra = new Set<string>();
   // Same contract as the computer-control flag: records the flag the session
   // was actually spawned with so a changed value restarts the runtime instead
   // of silently reusing a session provisioned under the old approval set.
@@ -3202,6 +3205,7 @@ const make = Effect.gen(function* () {
       threadSessionModelSelections.delete(threadId);
       threadSessionComputerControl.delete(threadId);
       threadSessionClaudeChrome.delete(threadId);
+      threadSessionOrchestra.delete(threadId);
       threadSessionAdditionalDirectories.delete(threadId);
       const editResendPrefix = `${threadId}:`;
       for (const key of editResendTurnStartKeys) {
@@ -3695,6 +3699,16 @@ const make = Effect.gen(function* () {
     const autoApproveSynaraToolsChanged = autoApproveSynaraTools !== previousAutoApproveSynaraTools;
 
     const desiredClaudeChrome = resolvedProviderOptions?.claudeAgent?.enableChrome === true;
+    const needsDelegateTool =
+      (preferredProvider === "codex" || preferredProvider === "claudeAgent") &&
+      thread.orchestraRole !== "worker" &&
+      orchestraModeActive(
+        thread,
+        providerHasSynaraGatewayControl({
+          provider: preferredProvider,
+          scopedGatewayConnectionAvailable: Option.isSome(gatewayCredentials),
+        }),
+      );
     const providerSessionStartInput = (resumeCursor?: unknown) => ({
       ...providerSessionOptions,
       ...(preferredProvider ? { provider: preferredProvider } : {}),
@@ -3749,6 +3763,8 @@ const make = Effect.gen(function* () {
             );
         const outcome = yield* startEffect;
         threadSessionClaudeChrome.set(threadId, desiredClaudeChrome);
+        if (needsDelegateTool) threadSessionOrchestra.add(threadId);
+        else threadSessionOrchestra.delete(threadId);
         return outcome;
       });
 
@@ -3903,8 +3919,9 @@ const make = Effect.gen(function* () {
         (currentProvider === "codex" || currentProvider === "claudeAgent") &&
         (reusableSession.backgroundCompactionEnabled === true) !==
           settings.backgroundCompactionEnabled;
-      const canResumeForCompaction =
-        compactionChanged &&
+      const delegateToolChanged = threadSessionOrchestra.has(threadId) !== needsDelegateTool;
+      const canResumeAtIdle =
+        (compactionChanged || delegateToolChanged) &&
         reusableSession.resumeCursor != null &&
         reusableSession.status === "ready" &&
         reusableSession.activeTurnId == null &&
@@ -3912,12 +3929,11 @@ const make = Effect.gen(function* () {
           providerService.hasLiveRuntimeTasks &&
           (yield* providerService.hasLiveRuntimeTasks({ threadId }))
         );
-      const pendingForCompaction = canResumeForCompaction
+      const pendingAtIdle = canResumeAtIdle
         ? yield* pendingInteractions.getPendingCountsByThreadId({ threadId })
         : undefined;
-      const restartForCompaction =
-        pendingForCompaction?.pendingApprovalCount === 0 &&
-        pendingForCompaction.pendingUserInputCount === 0;
+      const restartAtIdle =
+        pendingAtIdle?.pendingApprovalCount === 0 && pendingAtIdle.pendingUserInputCount === 0;
       const previousProviderOptions = threadProviderOptions.get(threadId);
       const providerOptionsChanged = shouldRestartForProviderOptionsChange({
         requestedProvider: desiredRoutedModelSelection.provider,
@@ -3935,7 +3951,7 @@ const make = Effect.gen(function* () {
         !shouldRestartForModelSelectionChange &&
         !computerControlChanged &&
         !claudeChromeChanged &&
-        !restartForCompaction &&
+        !restartAtIdle &&
         !autoApproveSynaraToolsChanged &&
         !providerOptionsChanged
       ) {
@@ -4029,7 +4045,8 @@ const make = Effect.gen(function* () {
         computerControlChanged,
         claudeChromeChanged,
         providerOptionsChanged,
-        restartForCompaction,
+        restartAtIdle,
+        delegateToolChanged,
         hasResumeCursor: resumeCursor !== undefined,
       });
       // A Claude spawn-profile-only change (auto-compact budget, max effort)
@@ -4038,7 +4055,7 @@ const make = Effect.gen(function* () {
       // selection cache stays stale on purpose).
       const claudeProfileOnlyRestart =
         currentProvider === "claudeAgent" &&
-        (shouldRestartForModelSelectionChange || restartForCompaction) &&
+        (shouldRestartForModelSelectionChange || restartAtIdle) &&
         !runtimeModeChanged &&
         !providerChanged &&
         !providerInstanceChanged &&

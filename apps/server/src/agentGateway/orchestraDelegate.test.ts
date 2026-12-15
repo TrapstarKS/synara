@@ -48,7 +48,7 @@ const layer = it.layer(
 const run = (id: string) => TurnId.makeUnsafe(`${id}:run`);
 const request = (id: string) => `${id}:request`;
 
-const harness = (prefix: string, childCount = 1) =>
+const harness = (prefix: string, childCount = 1, beforeDetail?: () => Effect.Effect<void, Error>) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const projectionTurns = yield* ProjectionTurnRepository;
@@ -135,7 +135,10 @@ const harness = (prefix: string, childCount = 1) =>
       getThreadShellById: (id: ThreadId) =>
         Effect.sync(() => Option.fromNullishOr(threads.get(id))),
       getThreadDetailById: (id: ThreadId) =>
-        Effect.sync(() => Option.fromNullishOr(threads.get(id))),
+        Effect.andThen(
+          beforeDetail?.() ?? Effect.void,
+          Effect.sync(() => Option.fromNullishOr(threads.get(id))),
+        ),
     } as unknown as ProjectionSnapshotQueryShape;
     const dependencies = {
       snapshotQuery,
@@ -252,8 +255,18 @@ const harness = (prefix: string, childCount = 1) =>
           updatedAt: now,
         });
       });
-    const inline = (threadId: ThreadId, timeoutMs = 0) =>
-      waitInline({ callerThreadId: caller, callerTurnId: run(caller), threadId, timeoutMs });
+    const inline = (
+      threadId: ThreadId,
+      timeoutMs = 0,
+      assertCallerActive?: () => Effect.Effect<void, Error>,
+    ) =>
+      waitInline({
+        callerThreadId: caller,
+        callerTurnId: run(caller),
+        threadId,
+        timeoutMs,
+        ...(assertCallerActive ? { assertCallerActive } : {}),
+      });
     const starts = () => dispatched.filter((command) => command.type === "thread.turn.start");
     const wait = () => repository.getByScope(caller, run(caller));
     /** The worker asks the user for approval; the request text is untrusted. */
@@ -309,6 +322,38 @@ layer("orchestra inline wait", (it) => {
       expect((yield* h.wait())?.state).toBe("dispatched");
     }),
   );
+
+  for (const scenario of ["render failure", "caller stopped"] as const) {
+    it.effect(`keeps the worker result for a single durable delivery on ${scenario}`, () =>
+      Effect.gen(function* () {
+        let reads = 0;
+        const h = yield* harness(scenario.replace(" ", "-"), 1, () => {
+          // The pinned reader resolved this turn. The full report needs a second read.
+          reads += 1;
+          return reads === 2 && scenario === "render failure"
+            ? Effect.fail(new Error("detail unavailable"))
+            : Effect.void;
+        });
+        const worker = h.children[0]!;
+        yield* h.finish(worker, "report survived");
+        const outcome = yield* h
+          .inline(worker, 0, () =>
+            reads >= 2 && scenario === "caller stopped"
+              ? Effect.fail(new Error("turn retired"))
+              : Effect.void,
+          )
+          .pipe(Effect.result);
+        if (scenario === "render failure") expect(outcome._tag).toBe("Failure");
+        else expect(outcome).toMatchObject({ _tag: "Success", success: { kind: "running" } });
+        expect((yield* h.wait())!.targetsJson).not.toContain("deliveredInline");
+        yield* h.finish(h.caller, "orchestrating");
+        yield* h.awaits.deliverPending();
+        yield* h.awaits.deliverPending();
+        expect(h.starts()).toHaveLength(1);
+        expect(h.starts()[0]!.message.text).toContain("report survived");
+      }),
+    );
+  }
 
   it.effect("a slow worker result arrives by continuation once", () =>
     Effect.gen(function* () {
