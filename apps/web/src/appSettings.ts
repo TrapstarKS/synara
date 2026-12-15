@@ -557,6 +557,7 @@ export const AppSettingsSchema = Schema.Struct({
   decisionDefaultResolverId: Schema.String.check(Schema.isMaxLength(128)).pipe(
     withDefaults(() => ""),
   ),
+  backgroundCompactionEnabled: Schema.Boolean.pipe(withDefaults(() => false)),
   // Server-backed: auto-compact window for Claude chats that haven't picked one.
   claudeDefaultAutoCompactWindow: ClaudeDefaultAutoCompactWindow.pipe(
     withDefaults(() => "200k" as const satisfies ClaudeDefaultAutoCompactWindow),
@@ -1853,6 +1854,7 @@ export function serverSettingsToAppSettings(settings: ServerSettingsView): Parti
     archivedThreadDeleteDays: settings.archivedThreadDeleteDays,
     waitDeadlineMinutes: settings.waitDeadlineMinutes,
     decisionDefaultResolverId: settings.decisionDefaultResolverId,
+    backgroundCompactionEnabled: settings.backgroundCompactionEnabled ?? false,
     claudeDefaultAutoCompactWindow: settings.claudeDefaultAutoCompactWindow,
     threadAutoArchiveOnPullRequestClose: settings.threadAutoArchiveOnPullRequestClose,
     enableAssistantStreaming: settings.enableAssistantStreaming,
@@ -2082,6 +2084,9 @@ export function appSettingsPatchToServerSettingsPatch(
   }
   if (typeof patch.decisionDefaultResolverId === "string") {
     serverPatch.decisionDefaultResolverId = patch.decisionDefaultResolverId.trim();
+  }
+  if (typeof patch.backgroundCompactionEnabled === "boolean") {
+    serverPatch.backgroundCompactionEnabled = patch.backgroundCompactionEnabled;
   }
   if (Schema.is(ClaudeDefaultAutoCompactWindow)(patch.claudeDefaultAutoCompactWindow)) {
     serverPatch.claudeDefaultAutoCompactWindow = patch.claudeDefaultAutoCompactWindow;

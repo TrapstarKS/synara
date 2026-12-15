@@ -159,6 +159,16 @@ export function ChatsSettingsView(binding: AppSettingsBinding) {
           }
         />
 
+        <BooleanSettingRow
+          {...binding}
+          id="setting-background-compaction"
+          settingKey="backgroundCompactionEnabled"
+          title="settings:backgroundCompaction"
+          description="settings:backgroundCompactionDescription"
+          resetLabel="settings:backgroundCompaction"
+          ariaLabel="settings:backgroundCompaction"
+        />
+
         <SettingsRow
           id="setting-claude-default-auto-compact"
           title="settings:claudeDefaultAutoCompact"

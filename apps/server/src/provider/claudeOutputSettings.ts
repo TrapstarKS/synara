@@ -6,12 +6,15 @@ import type { Settings } from "@anthropic-ai/claude-agent-sdk";
 
 export const CLAUDE_INLINE_OUTPUT_CHARS = 12_000;
 
-/** Apply a smaller native preview only when the user has not configured one. */
+/** Supply native defaults only for preferences the user has not configured. */
 export async function claudeOutputSettings(input: {
   readonly cwd?: string;
   readonly env: NodeJS.ProcessEnv;
-}): Promise<Pick<Settings, "bashOutputMaxChars">> {
-  if (input.env.BASH_MAX_OUTPUT_LENGTH !== undefined) return {};
+  readonly backgroundCompactionEnabled?: boolean;
+}): Promise<Pick<Settings, "bashOutputMaxChars" | "precomputeCompactionEnabled">> {
+  let preview = input.env.BASH_MAX_OUTPUT_LENGTH === undefined;
+  let precompute = input.backgroundCompactionEnabled === true;
+  if (!preview && !precompute) return {};
   const cwd = path.resolve(input.cwd ?? process.cwd());
   const configDir = path.resolve(
     cwd,
@@ -33,19 +36,28 @@ export async function claudeOutputSettings(input: {
     try {
       const settings: unknown = JSON.parse(await readFile(file, "utf8"));
       if (!settings || typeof settings !== "object" || Array.isArray(settings)) return {};
-      if (Object.hasOwn(settings, "bashOutputMaxChars")) return {};
+      if (Object.hasOwn(settings, "bashOutputMaxChars")) preview = false;
+      if (
+        Object.hasOwn(settings, "precomputeCompactionEnabled") ||
+        (settings as Record<string, unknown>).autoCompactEnabled === false
+      )
+        precompute = false;
       const environment = (settings as Record<string, unknown>).env;
       if (
         environment &&
         typeof environment === "object" &&
         Object.hasOwn(environment, "BASH_MAX_OUTPUT_LENGTH")
       )
-        return {};
+        preview = false;
+      if (!preview && !precompute) return {};
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       // Never override an explicit preference hidden by an unreadable file.
       if (code !== "ENOENT" && code !== "ENOTDIR") return {};
     }
   }
-  return { bashOutputMaxChars: CLAUDE_INLINE_OUTPUT_CHARS };
+  return {
+    ...(preview ? { bashOutputMaxChars: CLAUDE_INLINE_OUTPUT_CHARS } : {}),
+    ...(precompute ? { precomputeCompactionEnabled: true } : {}),
+  };
 }

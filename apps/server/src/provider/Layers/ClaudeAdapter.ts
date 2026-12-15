@@ -9381,7 +9381,11 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                   ? "default"
                   : undefined));
         const outputSettings = yield* Effect.promise(() =>
-          claudeOutputSettings({ ...(input.cwd ? { cwd: input.cwd } : {}), env: claudeSdkEnv }),
+          claudeOutputSettings({
+            ...(input.cwd ? { cwd: input.cwd } : {}),
+            env: claudeSdkEnv,
+            backgroundCompactionEnabled: input.backgroundCompactionEnabled === true,
+          }),
         );
         // The env override beats every settings window, subagent ceilings included.
         if (claudeSdkEnv.CLAUDE_CODE_AUTO_COMPACT_WINDOW !== undefined) {
@@ -9685,6 +9689,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           const session: ProviderSession = {
             threadId,
             provider: PROVIDER,
+            ...(input.backgroundCompactionEnabled ? { backgroundCompactionEnabled: true } : {}),
             ...(providerInstanceId ? { providerInstanceId } : {}),
             status: "ready",
             runtimeMode: input.runtimeMode,

@@ -50,6 +50,50 @@ describe("ProviderCommandReactor", () => {
     seedQueuedTurnBehindLiveTurn,
   } = useProviderCommandReactorHarness();
 
+  it.each([
+    { provider: "codex", model: "gpt-5-codex" },
+    { provider: "claudeAgent", model: "claude-fable-5-1" },
+  ] as const)(
+    "defers background compaction for busy $provider and resumes the same conversation",
+    async (threadModelSelection) => {
+      const harness = await createHarness({ threadModelSelection });
+      const send = async (index: number) => {
+        await Effect.runPromise(
+          harness.engine.dispatch({
+            type: "thread.turn.start",
+            commandId: CommandId.makeUnsafe(`compact-${threadModelSelection.provider}-${index}`),
+            threadId: ThreadId.makeUnsafe("thread-1"),
+            message: {
+              messageId: asMessageId(`compact-${threadModelSelection.provider}-${index}`),
+              role: "user",
+              text: "continue",
+              attachments: [],
+            },
+            interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+            runtimeMode: "approval-required",
+            modelSelection: threadModelSelection,
+            createdAt: new Date().toISOString(),
+          }),
+        );
+        await waitFor(() => harness.sendTurn.mock.calls.length === index);
+        await harness.drain();
+      };
+      await send(1);
+      const [session] = await Effect.runPromise(harness.listSessions());
+      await Effect.runPromise(
+        harness.serverSettings.updateSettings({ backgroundCompactionEnabled: true }),
+      );
+      harness.hasLiveRuntimeTasks.mockImplementation(() => Effect.succeed(true));
+      await send(2);
+      expect(harness.startSession).toHaveBeenCalledTimes(1);
+      harness.hasLiveRuntimeTasks.mockImplementation(() => Effect.succeed(false));
+      await send(3);
+      expect(harness.startSession).toHaveBeenCalledTimes(2);
+      expect(session?.resumeCursor).toBeDefined();
+      expect(harness.startSession.mock.calls[1]?.[1].resumeCursor).toEqual(session?.resumeCursor);
+    },
+  );
+
   it("restarts sessions when server-resolved instance options change", async () => {
     const harness = await createHarness({
       threadModelSelection: {

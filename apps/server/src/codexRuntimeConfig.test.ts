@@ -20,6 +20,25 @@ function home(config: string) {
 }
 
 describe("process-local Codex configuration", () => {
+  it.each([
+    [undefined, "", false],
+    ["0.168.0", "", false],
+    ["0.169.0", "", true],
+    ["0.177.4", "[features]\nasync_compaction = false", false],
+    ["0.177.4", "[features.async_compaction]\nenabled = true", false],
+  ] as const)(
+    "respects opt-in, CLI support and config for %s %s",
+    async (version, source, expected) => {
+      const homePath = home(source);
+      const config = await buildCodexRuntimeConfig({
+        homePath,
+        ...(version ? { compactionCliVersion: version } : {}),
+      });
+      expect(config.configOverrides.includes("features.async_compaction=true")).toBe(expected);
+      expect(readFileSync(path.join(homePath, "config.toml"), "utf8")).toBe(source);
+    },
+  );
+
   it("isolates gateway settings without rewriting a user's existing stdio entry or shell filters", async () => {
     const source =
       '[mcp_servers.synara]\ncommand="external-bridge"\nargs=["serve"]\n[shell_environment_policy]\nexclude=["PRIVATE_*"]\n[plugins."browser@openai-bundled"]\nenabled=true\n';

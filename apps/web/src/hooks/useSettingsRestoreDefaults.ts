@@ -174,6 +174,9 @@ export function useSettingsRestoreDefaults({
     ...(settings.waitDeadlineMinutes !== defaults.waitDeadlineMinutes
       ? ["settings:waitDeadline"]
       : []),
+    ...(settings.backgroundCompactionEnabled !== defaults.backgroundCompactionEnabled
+      ? ["settings:backgroundCompaction"]
+      : []),
     ...(settings.claudeDefaultAutoCompactWindow !== defaults.claudeDefaultAutoCompactWindow
       ? ["settings:claudeDefaultAutoCompact"]
       : []),

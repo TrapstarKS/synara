@@ -3896,6 +3896,28 @@ const make = Effect.gen(function* () {
         currentProvider === "claudeAgent" &&
         desiredModelSelection.provider === "claudeAgent" &&
         (threadSessionClaudeChrome.get(threadId) ?? false) !== desiredClaudeChrome;
+      // A native compactor belongs to the loaded runtime. Reconfigure once at
+      // a quiet turn boundary, preserving the same provider conversation. A busy
+      // runtime keeps reporting its old preference, so the next turn retries.
+      const compactionChanged =
+        (currentProvider === "codex" || currentProvider === "claudeAgent") &&
+        (reusableSession.backgroundCompactionEnabled === true) !==
+          settings.backgroundCompactionEnabled;
+      const canResumeForCompaction =
+        compactionChanged &&
+        reusableSession.resumeCursor != null &&
+        reusableSession.status === "ready" &&
+        reusableSession.activeTurnId == null &&
+        !(
+          providerService.hasLiveRuntimeTasks &&
+          (yield* providerService.hasLiveRuntimeTasks({ threadId }))
+        );
+      const pendingForCompaction = canResumeForCompaction
+        ? yield* pendingInteractions.getPendingCountsByThreadId({ threadId })
+        : undefined;
+      const restartForCompaction =
+        pendingForCompaction?.pendingApprovalCount === 0 &&
+        pendingForCompaction.pendingUserInputCount === 0;
       const previousProviderOptions = threadProviderOptions.get(threadId);
       const providerOptionsChanged = shouldRestartForProviderOptionsChange({
         requestedProvider: desiredRoutedModelSelection.provider,
@@ -3913,6 +3935,7 @@ const make = Effect.gen(function* () {
         !shouldRestartForModelSelectionChange &&
         !computerControlChanged &&
         !claudeChromeChanged &&
+        !restartForCompaction &&
         !autoApproveSynaraToolsChanged &&
         !providerOptionsChanged
       ) {
@@ -4006,6 +4029,7 @@ const make = Effect.gen(function* () {
         computerControlChanged,
         claudeChromeChanged,
         providerOptionsChanged,
+        restartForCompaction,
         hasResumeCursor: resumeCursor !== undefined,
       });
       // A Claude spawn-profile-only change (auto-compact budget, max effort)
@@ -4014,7 +4038,7 @@ const make = Effect.gen(function* () {
       // selection cache stays stale on purpose).
       const claudeProfileOnlyRestart =
         currentProvider === "claudeAgent" &&
-        shouldRestartForModelSelectionChange &&
+        (shouldRestartForModelSelectionChange || restartForCompaction) &&
         !runtimeModeChanged &&
         !providerChanged &&
         !providerInstanceChanged &&

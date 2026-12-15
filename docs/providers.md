@@ -4,6 +4,23 @@ Synara does not host models or sell a separate model subscription. It operates s
 coding-agent runtimes installed and authenticated on your machine, then presents them through one
 consistent workspace.
 
+## Background compaction
+
+In **Settings → Chats → Conversation**, turn on **Background compaction** to let
+Codex and Claude Code prepare a summary while working. This can shorten the pause
+when a long conversation fills its context window. An unused summary can cost extra
+tokens. The switch is off by default.
+
+Synara passes `features.async_compaction` to Codex sessions on CLI 0.169.0 or newer
+and `precomputeCompactionEnabled` to Claude Code. Each runtime decides when to
+prepare and apply its summary. Claude needs auto-compact enabled. Synara keeps
+explicit preferences in the account configuration and leaves the native files
+untouched. Turning the switch off restores each CLI's own behavior.
+
+New sessions use the preference immediately. A running conversation picks it up
+at the next idle turn with a usable resume cursor. Background tasks can defer the
+change. Manual compaction and Claude's auto-compact window work as before.
+
 ## Turn inactivity
 
 Settings → Providers → Performance → Turn inactivity timeout applies to new turns. Provider default keeps each host override and provider default (10 minutes for Antigravity, Cursor, Droid, Grok and Omp, 15 for Codex, 30 for Devin). Off disables the ordinary silent-turn watchdog. Activity resets the timer and pending human decisions pause it. Separate transport, tool, background and process recovery policies continue to apply.

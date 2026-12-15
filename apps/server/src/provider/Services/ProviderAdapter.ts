@@ -172,7 +172,13 @@ export interface ProviderContinuationLaunchRequirements {
   readonly codexImportHome?: string;
 }
 
+/** A server preference, never part of account identity or a persisted continuation. */
+export interface ProviderCompactionOptions {
+  readonly backgroundCompactionEnabled?: boolean;
+}
+
 export type ProviderAdapterSessionStartInput = ProviderSessionStartInput &
+  ProviderCompactionOptions &
   ProviderContinuationLaunchRequirements & {
     /** Server-only launch provenance. Never restored from a binding or resume cursor. */
     readonly interactiveChat?: ProviderInteractiveChat;
@@ -191,6 +197,7 @@ export interface ProviderImportSourceStore {
 }
 
 export type ProviderAdapterForkThreadInput = ProviderForkThreadInput &
+  ProviderCompactionOptions &
   ProviderContinuationLaunchRequirements &
   ProviderImportSourceStore;
 

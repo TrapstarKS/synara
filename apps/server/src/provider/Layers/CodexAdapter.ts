@@ -2460,6 +2460,7 @@ const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
       }
 
       const managerInput: CodexAppServerStartSessionInput = {
+        ...(input.backgroundCompactionEnabled ? { backgroundCompactionEnabled: true } : {}),
         threadId: input.threadId,
         provider: "codex",
         ...(input.providerInstanceId ? { providerInstanceId: input.providerInstanceId } : {}),

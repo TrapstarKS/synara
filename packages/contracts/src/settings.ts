@@ -382,6 +382,7 @@ export const ServerSettings = Schema.Struct({
   waitDeadlineMinutes: WaitDeadlineMinutes.pipe(
     Schema.withDecodingDefault(() => DEFAULT_WAIT_DEADLINE_MINUTES),
   ),
+  backgroundCompactionEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   claudeDefaultAutoCompactWindow: ClaudeDefaultAutoCompactWindow.pipe(
     Schema.withDecodingDefault(() => "200k"),
   ),
@@ -475,6 +476,7 @@ export const ServerSettingsPatch = Schema.Struct({
   archivedThreadDeleteDays: Schema.optionalKey(ArchivedThreadDeleteDays),
   decisionDefaultResolverId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(128))),
   waitDeadlineMinutes: Schema.optionalKey(WaitDeadlineMinutes),
+  backgroundCompactionEnabled: Schema.optionalKey(Schema.Boolean),
   claudeDefaultAutoCompactWindow: Schema.optionalKey(ClaudeDefaultAutoCompactWindow),
   threadAutoArchiveOnPullRequestClose: Schema.optionalKey(Schema.Boolean),
   inboxChatRecapsEnabled: Schema.optionalKey(Schema.Boolean),

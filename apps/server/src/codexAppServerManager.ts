@@ -113,6 +113,7 @@ import { resolveActiveCodexHomeWritePath } from "./codexHomePaths.ts";
 import { resolveCodexExecutable } from "@synara/shared/codexExecutable";
 import type {
   ProviderAdapterForkThreadInput,
+  ProviderCompactionOptions,
   ProviderContinuationLaunchRequirements,
 } from "./provider/Services/ProviderAdapter.ts";
 import { stageCodexImportRollout } from "./provider/codexImportRollout.ts";
@@ -440,7 +441,8 @@ export interface CodexAppServerSendTurnInput {
 
 type CodexAppServerReviewTarget = ProviderStartReviewInput["target"];
 
-export interface CodexAppServerStartSessionInput extends ProviderContinuationLaunchRequirements {
+export interface CodexAppServerStartSessionInput
+  extends ProviderContinuationLaunchRequirements, ProviderCompactionOptions {
   readonly autoApproveSynaraTools?: boolean;
   readonly threadId: ThreadId;
   readonly provider?: "codex";
@@ -1581,6 +1583,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     codexOptions: CodexDiscoveryOptions | undefined,
     gatewayBearerToken: string | undefined,
     expectedCodexContinuationGeneration = codexOptions?.expectedCodexContinuationGeneration,
+    compactionCliVersion?: string,
   ) {
     const processEnvInput = {
       ...codexProcessEnvInputForOptions(codexOptions),
@@ -1598,6 +1601,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       env[SYNARA_AGENT_GATEWAY_TOKEN_ENV] = gatewayBearerToken;
     }
     const config = await buildCodexRuntimeConfig({
+      ...(compactionCliVersion ? { compactionCliVersion } : {}),
       homePath: env.CODEX_HOME!,
       ...(this.agentGatewayMcp ? { endpointUrl: this.agentGatewayMcp.endpointUrl() } : {}),
     });
@@ -1674,6 +1678,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
 
       const session: ProviderSession = {
         provider: "codex",
+        ...(input.backgroundCompactionEnabled ? { backgroundCompactionEnabled: true } : {}),
         ...(input.providerInstanceId ? { providerInstanceId: input.providerInstanceId } : {}),
         status: "connecting",
         runtimeMode: input.runtimeMode,
@@ -1742,6 +1747,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         normalizedCodexOptions,
         gatewaySessionLease?.connection.bearerToken,
         input.expectedCodexContinuationGeneration,
+        input.backgroundCompactionEnabled ? cliVersion : undefined,
       );
       const launchAuthFingerprint = processLaunch.authFingerprint;
       signal.throwIfAborted();
@@ -2838,6 +2844,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       const resolvedCwd = input.cwd ?? ensureIsolatedScratchWorkspace(threadId);
       const session: ProviderSession = {
         provider: "codex",
+        ...(input.backgroundCompactionEnabled ? { backgroundCompactionEnabled: true } : {}),
         ...(input.providerInstanceId
           ? { providerInstanceId: input.providerInstanceId }
           : input.modelSelection?.provider === "codex" && input.modelSelection.instanceId
@@ -2875,7 +2882,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         minimumVersion,
         this.agentGatewayMcp ? MINIMUM_CODEX_NATIVE_GATEWAY_CLI_VERSION : undefined,
       ]);
-      await this.assertSupportedCodexCliVersion({
+      const cliVersion = await this.assertSupportedCodexCliVersion({
         binaryPath: codexBinaryPath,
         cwd: resolvedCwd,
         ...(requiredMinimumVersion
@@ -2907,6 +2914,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         normalizedCodexOptions,
         gatewaySessionLease?.connection.bearerToken,
         input.expectedCodexContinuationGeneration,
+        input.backgroundCompactionEnabled ? cliVersion : undefined,
       );
       signal.throwIfAborted();
       const launchAuthFingerprint = processLaunch.authFingerprint;

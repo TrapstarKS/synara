@@ -185,6 +185,22 @@ describe("turn inactivity settings", () => {
   });
 });
 
+describe("background provider settings", () => {
+  it.each(["backgroundCompactionEnabled"] as const)(
+    "%s is opt-in and forwards both choices to the server",
+    (key) => {
+      expect(Schema.decodeSync(AppSettingsSchema)({})[key]).toBe(false);
+      for (const enabled of [true, false]) {
+        const patch = { [key]: enabled };
+        expect(appSettingsPatchToServerSettingsPatch(patch)).toEqual(patch);
+        expect(
+          serverSettingsToAppSettings({ ...DEFAULT_SERVER_SETTINGS_VIEW, ...patch })[key],
+        ).toBe(enabled);
+      }
+    },
+  );
+});
+
 describe("provider process priority settings", () => {
   it("defaults on and forwards explicit opt-out and reset to the server", () => {
     expect(Schema.decodeSync(AppSettingsSchema)({}).lowerProviderProcessPriority).toBe(true);

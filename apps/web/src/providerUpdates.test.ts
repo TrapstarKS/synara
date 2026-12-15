@@ -81,6 +81,7 @@ function serverSettings(overrides: Partial<ServerSettings["providers"]> = {}): S
     archivedThreadDeleteDays: 0,
     decisionDefaultResolverId: "",
     waitDeadlineMinutes: 30,
+    backgroundCompactionEnabled: false,
     claudeDefaultAutoCompactWindow: "200k",
     threadAutoArchiveOnPullRequestClose: false,
     sourceControlWritingStyle: "repository",

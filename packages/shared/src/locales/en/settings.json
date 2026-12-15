@@ -1518,6 +1518,8 @@
   "archiveChatsWhenPrCloses": "Archive chats when their PR closes",
   "archiveChatsWhenPrCloses2": "archive chats when their PR closes",
   "archiveChatsWhenPrClosesDescription": "Archive a chat once every pull request linked to it is merged or closed, unless you wrote in it after that. Pinned, snoozed, running and automation chats are kept.",
+  "backgroundCompaction": "Background compaction",
+  "backgroundCompactionDescription": "Let Codex and Claude Code prepare a summary while they work to reduce pauses in long chats. Applies on the next turn when supported. May use extra tokens.",
   "claudeDefaultAutoCompact": "Claude auto-compact default",
   "claudeDefaultAutoCompact2": "Claude auto-compact default",
   "claudeDefaultAutoCompactDescription": "Context size at which Claude chats compact, unless a chat picks its own in the composer. Auto lets Claude Code decide.",

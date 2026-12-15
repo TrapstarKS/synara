@@ -21,6 +21,32 @@ async function fixture() {
 }
 
 describe("claudeOutputSettings", () => {
+  it("precomputes independently of the output preview limit", async () => {
+    const input = await fixture();
+    expect(
+      await claudeOutputSettings({
+        ...input,
+        env: { ...input.env, BASH_MAX_OUTPUT_LENGTH: "9000" },
+        backgroundCompactionEnabled: true,
+      }),
+    ).toEqual({ precomputeCompactionEnabled: true });
+  });
+
+  it.each([{ precomputeCompactionEnabled: false }, { autoCompactEnabled: false }])(
+    "respects Claude's local compaction choice %j without changing previews",
+    async (settings) => {
+      const input = await fixture();
+      await mkdir(path.join(input.cwd, ".claude"), { recursive: true });
+      await writeFile(
+        path.join(input.cwd, ".claude", "settings.local.json"),
+        JSON.stringify(settings),
+      );
+      expect(await claudeOutputSettings({ ...input, backgroundCompactionEnabled: true })).toEqual({
+        bashOutputMaxChars: CLAUDE_INLINE_OUTPUT_CHARS,
+      });
+    },
+  );
+
   it("uses a native file-backed preview when no explicit cap exists", async () => {
     const input = await fixture();
     expect(await claudeOutputSettings(input)).toEqual({

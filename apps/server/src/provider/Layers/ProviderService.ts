@@ -1593,6 +1593,11 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
         const configuredOptions = providerStartOptionsFromInstance(instance);
         return {
           instance,
+          compactionOptions:
+            settings.backgroundCompactionEnabled &&
+            (instance.driver === "codex" || instance.driver === "claudeAgent")
+              ? { backgroundCompactionEnabled: true }
+              : {},
           modelSelection: modelSelectionForInstance(input.modelSelection, instance),
           // Pi loads an SDK in-process. Session input, including old bindings, cannot select it.
           providerOptions:
@@ -2880,6 +2885,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             yield* ensureProviderEnabled(resolved.instance.driver, input.operation);
 
             const resumeStartInput = {
+              ...resolved.compactionOptions,
               threadId,
               provider: resolved.instance.driver,
               ...(resolved.instance.driver === "claudeAgent" && input.interactiveChat
@@ -3735,6 +3741,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                 }
                 const resolvedAdapterStartInput = {
                   ...adapterStartInput,
+                  ...resolved.compactionOptions,
                   ...(resolved.instance.driver === "claudeAgent" && outcomeOptions?.interactiveChat
                     ? { interactiveChat: outcomeOptions.interactiveChat }
                     : {}),
@@ -4010,6 +4017,9 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                         }
                         if (!previousSessionLive) return;
                         const restored = yield* previousAdapter.startSession({
+                          ...(retiredSession?.backgroundCompactionEnabled
+                            ? { backgroundCompactionEnabled: true }
+                            : {}),
                           ...(previousImportHome ? { codexImportHome: previousImportHome } : {}),
                           ...(previousImportHome && previousCodexGeneration
                             ? { expectedCodexContinuationGeneration: previousCodexGeneration }
@@ -4327,6 +4337,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
         const forked = yield* adapter
           .forkThread({
             ...input,
+            ...resolvedSource.compactionOptions,
             threadId: input.threadId,
             sourceThreadId: input.sourceThreadId,
             ...(resolvedSource.modelSelection !== undefined
@@ -4575,6 +4586,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             );
             return yield* Effect.gen(function* () {
               const forkedOption = yield* adapter.forkThread!({
+                ...resolved.compactionOptions,
                 threadId: input.threadId,
                 sourceThreadId: ThreadId.makeUnsafe(input.externalThreadId),
                 sourceResumeCursor:
@@ -6610,6 +6622,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             draftPrewarmHolder = { threadId, instanceId, adapter };
             return yield* adapter.prewarmSession({
               ...parsed,
+              ...resolved.compactionOptions,
               ...(driver === "claudeAgent" ? { interactiveChat: {} } : {}),
               threadId,
               provider: driver,
