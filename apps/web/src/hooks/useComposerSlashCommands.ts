@@ -7,7 +7,6 @@ import {
   type ProviderInteractionMode,
   type ProviderKind,
   type ProviderNativeCommandDescriptor,
-  type ProviderModelOptions,
   type RuntimeMode,
   type ThreadGoalStartBehavior,
   type ThreadId,
@@ -46,7 +45,10 @@ const SLASH_COMMANDS_COUNTED_ON_SEND = new Set<string>([
   "design",
 ]);
 import type { ComposerCommandItem } from "../components/chat/ComposerCommandMenu";
-import { buildNextProviderOptions } from "../providerModelOptions";
+import {
+  nextFastModeTraitPatch,
+  type ComposerTraitSelection,
+} from "../components/chat/composerTraits";
 import { dispatchThreadFork } from "../lib/threadFork";
 import { type SplitViewId } from "../splitViewStore";
 import { useRightDockStore } from "../rightDockStore";
@@ -102,15 +104,13 @@ export function useComposerSlashCommands(input: {
   designCanvasLocked: boolean;
   openDesignLibrary: () => void;
   supportsTextNativeReviewCommand: boolean;
-  fastModeEnabled: boolean;
-  supportsUltrafastMode: boolean;
-  ultrafastModeEnabled: boolean;
+  speedSelection: ComposerTraitSelection;
+  commitSpeed: (patch: Record<string, unknown>) => void;
   claudeChromeEnabled: boolean;
   setClaudeChromeEnabled: (enabled: boolean) => void;
   providerNativeCommands: readonly ProviderNativeCommandDescriptor[];
   providerCommandDiscoveryCwd: string | null;
   selectedProvider: ProviderKind;
-  currentProviderModelOptions: ProviderModelOptions[ProviderKind] | undefined;
   selectedModelSelection: ModelSelection;
   environmentMode: string | null;
   runtimeMode: RuntimeMode;
@@ -122,12 +122,6 @@ export function useComposerSlashCommands(input: {
   handleInteractionModeChange: (mode: ProviderInteractionMode) => Promise<void> | void;
   openForkTargetPicker: () => void;
   openReviewTargetPicker: () => void;
-  setComposerDraftProviderModelOptions: (
-    threadId: ThreadId,
-    provider: ProviderKind,
-    nextProviderOptions: ProviderModelOptions[ProviderKind],
-    options?: { persistSticky?: boolean },
-  ) => void;
   editorActions: {
     resolveActiveComposerTrigger: () => {
       snapshot: ComposerSnapshot;
@@ -165,15 +159,13 @@ export function useComposerSlashCommands(input: {
     designCanvasLocked,
     openDesignLibrary,
     supportsTextNativeReviewCommand,
-    fastModeEnabled,
-    supportsUltrafastMode,
-    ultrafastModeEnabled,
+    speedSelection,
+    commitSpeed,
     claudeChromeEnabled,
     setClaudeChromeEnabled,
     providerNativeCommands,
     providerCommandDiscoveryCwd,
     selectedProvider,
-    currentProviderModelOptions,
     selectedModelSelection,
     environmentMode,
     runtimeMode,
@@ -185,7 +177,6 @@ export function useComposerSlashCommands(input: {
     handleInteractionModeChange,
     openForkTargetPicker,
     openReviewTargetPicker,
-    setComposerDraftProviderModelOptions,
     editorActions,
   } = input;
   const providerNativeCommandNames = providerNativeCommands.map((command) => command.name);
@@ -247,36 +238,13 @@ export function useComposerSlashCommands(input: {
     }
   }, [activeThread, canOfferCompactCommand, isServerThread, t]);
 
-  const setFastModeFromSlashCommand = useCallback(
-    (enabled: boolean, ultrafast = false) => {
-      setComposerDraftProviderModelOptions(
-        threadId,
-        selectedProvider,
-        buildNextProviderOptions(selectedProvider, currentProviderModelOptions, {
-          fastMode: enabled,
-          ...(supportsUltrafastMode ? { ultrafastMode: enabled && ultrafast } : {}),
-        }),
-        {
-          persistSticky: true,
-        },
-      );
-    },
-    [
-      currentProviderModelOptions,
-      selectedProvider,
-      setComposerDraftProviderModelOptions,
-      supportsUltrafastMode,
-      threadId,
-    ],
-  );
-
   const runFastSlashCommand = useCallback(
     (text: string) => {
       const action = parseFastSlashCommandAction(text);
       if (action === null) {
         return false;
       }
-      if (!supportsFastSlashCommand) {
+      if (!supportsFastSlashCommand || (action === "on" && !speedSelection.caps.supportsFastMode)) {
         toastManager.add({
           type: "warning",
           title: t("common:fastModeIsUnavailable"),
@@ -295,15 +263,15 @@ export function useComposerSlashCommands(input: {
       if (action === "status") {
         toastManager.add({
           type: "info",
-          title: ultrafastModeEnabled
+          title: speedSelection.ultrafastModeEnabled
             ? "Ultrafast mode is on"
-            : fastModeEnabled
+            : speedSelection.fastModeEnabled
               ? t("common:fastModeIsOn")
               : t("common:fastModeIsOff"),
         });
         return true;
       }
-      if (action === "ultra" && !supportsUltrafastMode) {
+      if (action === "ultra" && !speedSelection.supportsUltrafastMode) {
         toastManager.add({
           type: "warning",
           title: "Ultrafast is unavailable",
@@ -311,31 +279,25 @@ export function useComposerSlashCommands(input: {
         });
         return true;
       }
-      // A bare /fast walks the same off → Fast → Ultrafast → off cycle as the speed button.
-      const nextUltra =
-        action === "ultra" ||
-        (action === "toggle" && supportsUltrafastMode && fastModeEnabled && !ultrafastModeEnabled);
-      const nextEnabled =
-        nextUltra || (action === "on" ? true : action === "off" ? false : !fastModeEnabled);
-      setFastModeFromSlashCommand(nextEnabled, nextUltra);
+      const patch =
+        action === "toggle"
+          ? nextFastModeTraitPatch(speedSelection)
+          : action === "ultra"
+            ? { serviceTier: "ultrafast" }
+            : { fastMode: action === "on" };
+      commitSpeed(patch);
       toastManager.add({
         type: "success",
-        title: nextUltra
-          ? "Ultrafast mode enabled"
-          : nextEnabled
-            ? t("common:fastModeEnabled")
-            : t("common:fastModeDisabled"),
+        title:
+          "serviceTier" in patch
+            ? "Ultrafast mode enabled"
+            : patch.fastMode
+              ? t("common:fastModeEnabled")
+              : t("common:fastModeDisabled"),
       });
       return true;
     },
-    [
-      fastModeEnabled,
-      supportsFastSlashCommand,
-      supportsUltrafastMode,
-      ultrafastModeEnabled,
-      setFastModeFromSlashCommand,
-      t,
-    ],
+    [commitSpeed, speedSelection, supportsFastSlashCommand, t],
   );
 
   const persistThreadGoal = useCallback(

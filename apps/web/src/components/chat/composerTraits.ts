@@ -352,13 +352,13 @@ export function supportsComposerFastModeControl(
  */
 export function nextFastModeTraitPatch(
   selection: Pick<
-    ReturnType<typeof getComposerTraitSelection>,
-    "caps" | "fastModeEnabled" | "ultrafastModeEnabled"
+    ComposerTraitSelection,
+    "caps" | "fastModeEnabled" | "supportsUltrafastMode" | "ultrafastModeEnabled"
   >,
-): { fastMode: boolean; ultrafastMode: boolean } {
-  if (!selection.fastModeEnabled) return { fastMode: true, ultrafastMode: false };
-  const ultra = selection.caps.supportsUltrafastMode === true && !selection.ultrafastModeEnabled;
-  return { fastMode: ultra, ultrafastMode: ultra };
+): { fastMode: boolean } | { serviceTier: "ultrafast" } {
+  if (selection.ultrafastModeEnabled) return { fastMode: false };
+  if (!selection.fastModeEnabled && selection.caps.supportsFastMode) return { fastMode: true };
+  return selection.supportsUltrafastMode ? { serviceTier: "ultrafast" } : { fastMode: false };
 }
 
 // Fast mode is only worth surfacing when the model exposes the control and it is on.

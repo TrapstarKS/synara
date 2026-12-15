@@ -60,7 +60,9 @@ selected provider. Explicit account picks and live sessions keep their exact acc
 
 For Codex, the model picker's Speed menu offers Ultrafast when the selected account's
 Codex CLI catalog advertises it for that model. Availability depends on the account
-and its workspace permissions. [Codex speed modes](https://learn.chatgpt.com/docs/agent-configuration/speed#ultrafast-mode)
+and its workspace permissions. Ultra reasoning effort is independent of speed.
+The picker and `/fast` use the same selection for the current account and model.
+[Codex speed modes](https://learn.chatgpt.com/docs/agent-configuration/speed#ultrafast-mode)
 
 When workspace-managed configuration prevents isolated Codex title generation,
 Synara derives the automatic chat title locally from the task in the first

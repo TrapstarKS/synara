@@ -465,11 +465,11 @@ export function buildNextProviderOptions(
     const next = { ...(modelOptions as CodexModelOptions | undefined), ...patch };
     // Every existing Fast control selects a speed explicitly, including Standard.
     if ("fastMode" in patch) {
-      const { serviceTier: _serviceTier, ...standardOrFast } = next;
+      const { serviceTier: _serviceTier, ultrafastMode: _ultrafastMode, ...standardOrFast } = next;
       return standardOrFast;
     }
     if (next.serviceTier === "ultrafast") {
-      const { fastMode: _fastMode, ...ultrafast } = next;
+      const { fastMode: _fastMode, ultrafastMode: _ultrafastMode, ...ultrafast } = next;
       return ultrafast;
     }
     return next;

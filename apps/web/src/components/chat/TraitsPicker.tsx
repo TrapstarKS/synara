@@ -470,7 +470,7 @@ export const TraitsMenuContent = memo(function TraitsMenuContentImpl({
             labelTrailing={
               showsFastModeEffortToggle ? (
                 <FastModeToggle
-                  enabled={fastModeEnabled}
+                  enabled={fastModeEnabled || selection.ultrafastModeEnabled}
                   ultra={selection.ultrafastModeEnabled}
                   onToggle={() =>
                     commitTrait(nextFastModeTraitPatch(selection), { keepMenuOpen: true })

@@ -21,6 +21,29 @@ import {
   type ProviderModelOption,
 } from "./providerModelOptions";
 
+describe("Codex speed selection", () => {
+  const legacy = { reasoningEffort: "ultra", fastMode: true, ultrafastMode: true };
+
+  it.each([true, false])("clears both Ultrafast representations on fastMode=%s", (fastMode) => {
+    for (const previous of [
+      legacy,
+      { reasoningEffort: "ultra", serviceTier: "ultrafast" as const },
+    ]) {
+      expect(buildNextProviderOptions("codex", previous, { fastMode })).toEqual({
+        reasoningEffort: "ultra",
+        fastMode,
+      });
+    }
+  });
+
+  it("stores one speed when selecting Ultrafast after a legacy toggle", () => {
+    expect(buildNextProviderOptions("codex", legacy, { serviceTier: "ultrafast" })).toEqual({
+      reasoningEffort: "ultra",
+      serviceTier: "ultrafast",
+    });
+  });
+});
+
 describe("Antigravity model options", () => {
   it("keeps the base model and effort as separate selection fields", () => {
     const options = buildNextProviderOptions("antigravity", undefined, {

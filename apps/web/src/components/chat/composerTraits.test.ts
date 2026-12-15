@@ -402,33 +402,64 @@ describe("localized composer trait presentation", () => {
 });
 
 describe("nextFastModeTraitPatch", () => {
-  const runtimeModel = { slug: "gpt-5.5", name: "GPT", supportsFastMode: true };
-  const select = (options: Record<string, boolean>, ultra: boolean) =>
-    getComposerTraitSelection("codex", "gpt-5.5", "", options, {
-      ...runtimeModel,
-      ...(ultra ? { supportsUltrafastMode: true } : {}),
-    });
+  const runtimeModel = {
+    slug: "gpt-6.2-astra",
+    name: "GPT",
+    supportsFastMode: true,
+    supportsUltrafastMode: true,
+  };
+  const select = (options: Parameters<typeof getComposerTraitSelection>[3]) =>
+    getComposerTraitSelection("codex", runtimeModel.slug, "", options, runtimeModel);
 
-  it("cycles off, Fast, Ultrafast, off when the model has the Ultrafast tier", () => {
-    expect(nextFastModeTraitPatch(select({}, true))).toEqual({
-      fastMode: true,
-      ultrafastMode: false,
+  it("cycles Standard, Fast, Ultrafast, Standard with the same tier as the picker", () => {
+    expect(nextFastModeTraitPatch(select({}))).toEqual({ fastMode: true });
+    expect(nextFastModeTraitPatch(select({ fastMode: true }))).toEqual({
+      serviceTier: "ultrafast",
     });
-    expect(nextFastModeTraitPatch(select({ fastMode: true }, true))).toEqual({
-      fastMode: true,
-      ultrafastMode: true,
-    });
-    expect(nextFastModeTraitPatch(select({ fastMode: true, ultrafastMode: true }, true))).toEqual({
-      fastMode: false,
-      ultrafastMode: false,
-    });
+    const fromPicker = select({ serviceTier: "ultrafast" });
+    expect(fromPicker.ultrafastModeEnabled).toBe(true);
+    expect(nextFastModeTraitPatch(fromPicker)).toEqual({ fastMode: false });
   });
 
-  it("stays a plain toggle without the Ultrafast tier", () => {
-    expect(nextFastModeTraitPatch(select({ fastMode: true, ultrafastMode: true }, false))).toEqual({
-      fastMode: false,
-      ultrafastMode: false,
-    });
+  it("recognizes Ultrafast saved by older slash commands", () => {
+    const legacy = select({ fastMode: true, ultrafastMode: true });
+    expect(legacy.ultrafastModeEnabled).toBe(true);
+    expect(nextFastModeTraitPatch(legacy)).toEqual({ fastMode: false });
+  });
+
+  it("skips Fast when the only advertised tier is Ultrafast", () => {
+    const selection = getComposerTraitSelection(
+      "codex",
+      runtimeModel.slug,
+      "",
+      {},
+      {
+        ...runtimeModel,
+        supportsFastMode: false,
+      },
+    );
+    expect(nextFastModeTraitPatch(selection)).toEqual({ serviceTier: "ultrafast" });
+  });
+
+  it("does not treat Ultra effort or old options as an advertised speed", () => {
+    const model = "gpt-6.3-astra";
+    const selection = getComposerTraitSelection(
+      "codex",
+      model,
+      "",
+      { reasoningEffort: "ultra", fastMode: true, ultrafastMode: true },
+      {
+        slug: model,
+        name: "GPT",
+        supportsFastMode: true,
+        supportedReasoningEfforts: [{ value: "low" }, { value: "ultra" }],
+      },
+    );
+    expect(selection.effort).toBe("ultra");
+    expect(selection.fastModeEnabled).toBe(true);
+    expect(selection.supportsUltrafastMode).toBe(false);
+    expect(selection.ultrafastModeEnabled).toBe(false);
+    expect(nextFastModeTraitPatch(selection)).toEqual({ fastMode: false });
   });
 });
 

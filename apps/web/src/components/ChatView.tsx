@@ -552,6 +552,7 @@ import {
   FILE_DROP_HIGHLIGHT_CLASS_NAME,
 } from "./chat/composerPickerStyles";
 import { getComposerTraitSelection, nextFastModeTraitPatch } from "./chat/composerTraits";
+import { useComposerTraitCommit } from "./chat/useComposerTraitCommit";
 import { deriveFastModeNotice } from "~/lib/fastModeState";
 import { AmbientRailSlot } from "./chat/AmbientRailSlot";
 import { ComputerPreviewPopover } from "./chat/ComputerPreviewPopover";
@@ -2980,33 +2981,32 @@ export default function ChatView({
     currentBranch: currentActiveGitBranch,
   });
 
-  const selectedModelCaps = useMemo(
-    () => getModelCapabilities(selectedProvider, selectedModel),
-    [selectedModel, selectedProvider],
+  const selectedProviderModelOptions = composerModelOptions?.[selectedProvider];
+  const composerTraitSelection = getComposerTraitSelection(
+    selectedProvider,
+    selectedModel,
+    prompt,
+    selectedProviderModelOptions,
+    selectedRuntimeModel,
+    t,
   );
-  const supportsFastSlashCommand = selectedModelCaps.supportsFastMode;
-  const currentProviderModelOptions = composerModelOptions?.[selectedProvider];
+  const supportsFastSlashCommand =
+    selectedProvider === "codex"
+      ? composerTraitSelection.caps.supportsFastMode || composerTraitSelection.supportsUltrafastMode
+      : getModelCapabilities(selectedProvider, selectedModel).supportsFastMode;
   const { isEffortPreviewOpen, cycleEffort, dismissEffortPreview } = useComposerEffortCycle({
     threadId,
     provider: selectedProvider,
     providerInstanceId: selectedProviderInstanceId,
     model: selectedModel,
     runtimeModel: selectedRuntimeModel,
-    modelOptions: currentProviderModelOptions,
+    modelOptions: selectedProviderModelOptions,
     prompt,
   });
   const isComposerModelEffortPickerOpen =
     isModelPickerOpen || isTraitsPickerOpen || isEffortPreviewOpen;
   const fastModeEnabled =
-    supportsFastSlashCommand &&
-    (currentProviderModelOptions as { fastMode?: boolean } | undefined)?.fastMode === true;
-  const supportsUltrafastMode =
-    supportsFastSlashCommand && selectedRuntimeModel?.supportsUltrafastMode === true;
-  const ultrafastModeEnabled =
-    fastModeEnabled &&
-    supportsUltrafastMode &&
-    (currentProviderModelOptions as { ultrafastMode?: boolean } | undefined)?.ultrafastMode ===
-      true;
+    composerTraitSelection.fastModeEnabled || composerTraitSelection.ultrafastModeEnabled;
   const composerPromptWithoutActiveSlashTrigger =
     composerTrigger?.kind === "slash-command"
       ? stripComposerTriggerText(prompt, composerTrigger)
@@ -5455,15 +5455,6 @@ export default function ChatView({
     },
     [promptRef, setComposerCursor, setComposerTrigger, scheduleComposerFocus, setPrompt],
   );
-  const selectedProviderModelOptions = composerModelOptions?.[selectedProvider];
-  const composerTraitSelection = getComposerTraitSelection(
-    selectedProvider,
-    selectedModel,
-    prompt,
-    selectedProviderModelOptions,
-    selectedRuntimeModel,
-    t,
-  );
   const runtimeUsageContextWindow = activeContextWindow;
   const switchesClaudeAccount =
     selectedProvider === "claudeAgent" &&
@@ -5945,31 +5936,19 @@ export default function ChatView({
       )}
     </>
   );
-  const toggleFastMode = useCallback(() => {
-    if (!composerTraitSelection.caps.supportsFastMode) {
-      scheduleComposerFocus();
-      return;
-    }
-    setComposerDraftProviderModelOptions(
-      threadId,
-      selectedProvider,
-      buildNextProviderOptions(
-        selectedProvider,
-        selectedProviderModelOptions,
-        nextFastModeTraitPatch(composerTraitSelection),
-      ),
-      { instanceId: selectedProviderInstanceId, persistSticky: true },
-    );
-    scheduleComposerFocus();
-  }, [
-    composerTraitSelection,
-    scheduleComposerFocus,
-    selectedProvider,
-    selectedProviderInstanceId,
-    selectedProviderModelOptions,
-    setComposerDraftProviderModelOptions,
+  const commitSpeed = useComposerTraitCommit({
     threadId,
-  ]);
+    provider: selectedProvider,
+    providerInstanceId: selectedProviderInstanceId,
+    model: selectedModel,
+    modelOptions: selectedProviderModelOptions,
+  });
+  const toggleFastMode = useCallback(() => {
+    if (composerTraitSelection.caps.supportsFastMode) {
+      commitSpeed(nextFastModeTraitPatch(composerTraitSelection));
+    }
+    scheduleComposerFocus();
+  }, [commitSpeed, composerTraitSelection, scheduleComposerFocus]);
   // TrapFast is a thread setting owned by the server: the toggle dispatches
   // thread.meta.update and the row reflects the value once thread.meta-updated lands.
   const serverThreadId = serverThread?.id;
@@ -6136,13 +6115,11 @@ export default function ChatView({
     designCanvasLocked: designCanvasAccess === "locked",
     openDesignLibrary: () => void navigate({ to: "/canvas" }),
     supportsTextNativeReviewCommand,
-    fastModeEnabled,
-    supportsUltrafastMode,
-    ultrafastModeEnabled,
+    speedSelection: composerTraitSelection,
+    commitSpeed,
     providerNativeCommands,
     providerCommandDiscoveryCwd: providerModelDiscoveryCwd,
     selectedProvider,
-    currentProviderModelOptions,
     selectedModelSelection,
     environmentMode: envMode ?? null,
     runtimeMode,
@@ -6175,7 +6152,6 @@ export default function ChatView({
       setComposerCommandPicker("review-target");
       setComposerHighlightedItemId("review-target:changes");
     },
-    setComposerDraftProviderModelOptions,
     editorActions: slashEditorActions,
   });
 
@@ -7685,7 +7661,7 @@ export default function ChatView({
                         panelId={COMPOSER_EXTRAS_PANEL_ID}
                         interactionMode={interactionMode}
                         supportsFastMode={composerTraitSelection.caps.supportsFastMode}
-                        fastModeEnabled={composerTraitSelection.fastModeEnabled}
+                        fastModeEnabled={fastModeEnabled}
                         threadId={threadId}
                         onAddAttachments={addComposerAttachments}
                         onToggleFastMode={toggleFastMode}
