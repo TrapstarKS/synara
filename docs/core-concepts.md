@@ -283,13 +283,12 @@ using the same highlighting limit as file previews. Find, Copy code, and soft wr
 
 Composer predictions show one predicted next message after a turn
 settles in the main chat view. The suggestion contains at most 320 characters of
-dimmed ghost text in the empty composer, followed by a `Tab` key chip. The ghost text wraps
-up to three rows and the composer grows to fit them, switching the single-row composer to
-its block layout like a draft that no longer fits one line; a longer suggestion ends with an
-ellipsis on the third row. Tab or an unmodified Right Arrow in the focused, empty composer
-inserts the full suggestion as an ordinary editable draft with the cursor at the end; Enter
-never accepts it, and nothing is ever sent automatically. Typing only hides the suggestion: it
-shows again when the composer is empty again for the same turn, and a request still running
+dimmed text in the empty composer. The composer grows to fit the preview and scrolls
+when it reaches the same height limit as a draft. On phones and touch screens, tap **Use**
+beside the suggestion. With a keyboard, press Tab or Right Arrow in the focused, empty
+composer. Both insert the full suggestion as an editable draft with the cursor at the end.
+Enter in the editor never accepts it. Sending takes a separate action. Typing hides the
+suggestion until the composer is empty again for the same turn. A request still running
 when the user starts typing keeps running. Accepting it, or a new turn, ends it.
 **Settings → Chat behavior → Show suggestions** (on by default) turns it off. The
 `server.generateComposerPrediction` RPC takes only the thread and turn ids and derives
@@ -310,8 +309,12 @@ retried after 2 seconds. Unanswered turns can try again when the chat is reopene
 Suggestions live in memory only. The window's session storage remembers when a suggestion
 was accepted or the model had none. Older session data also treated failed attempts as
 settled, so the new storage starts fresh. This can also make previously accepted turns eligible again.
-The `server.getEnvironment` descriptor advertises RPC support as
-`capabilities.composerPredictions`. Older servers may omit the capability.
+The local server advertises support through `capabilities.composerPredictions`. For a chat
+on a paired computer, the window instead checks `supportsComposerPredictions` in that
+computer's composer catalog. Only a paired human session can request suggestions there.
+The computer running the chat generates the suggestion on its own account. While it is
+offline or running an older version without this capability, suggestions stay off for
+that chat.
 
 ### Message trail sound
 

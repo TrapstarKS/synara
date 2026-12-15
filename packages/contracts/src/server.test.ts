@@ -4,6 +4,7 @@ import { Schema } from "effect";
 import {
   COMPOSER_PREDICTION_MAX_CHARS,
   ServerConfig,
+  ServerGenerateComposerPredictionInput,
   ServerGenerateComposerPredictionResult,
   ServerGetEnvironmentResult,
   ServerProviderStatus,
@@ -103,6 +104,22 @@ describe("ServerGetEnvironmentResult", () => {
     expect(decodeServerEnvironment(descriptor).capabilities.composerPredictions).toBeUndefined();
     expect(withCapability(true)).toBe(true);
     expect(withCapability(false)).toBe(false);
+  });
+});
+
+describe("ServerGenerateComposerPredictionInput", () => {
+  it("keeps only thread and turn IDs from a paired computer", () => {
+    const ids = { threadId: "thread", expectedTurnId: "turn" };
+    expect(
+      Schema.decodeUnknownSync(ServerGenerateComposerPredictionInput)({
+        ...ids,
+        cwd: "/other",
+        conversation: "ignored",
+        modelSelection: { provider: "codex", model: "other" },
+        providerOptions: { codex: { binaryPath: "/other" } },
+        codexHomePath: "/other",
+      }),
+    ).toEqual(ids);
   });
 });
 

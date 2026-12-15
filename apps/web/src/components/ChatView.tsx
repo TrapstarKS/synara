@@ -4233,15 +4233,18 @@ export default function ChatView({
   // Predict for the chat in the main view, on its own account, once
   // the latest turn settled; the ghost text shows only in an empty, idle, writable composer.
   const composerPrediction = useComposerPrediction({
+    environmentApi,
     target: resolveComposerPredictionTarget({
       enabled:
         settings.showComposerSuggestions &&
-        readExecutionContext()?.execution.capabilities.composerPredictions === true &&
+        (peerEnvironmentId
+          ? !isPeerComputerOffline && peerCatalog?.supportsComposerPredictions === true
+          : readExecutionContext()?.execution.capabilities.composerPredictions === true) &&
         isServerThread &&
         !isEditorRail &&
         !isInactiveSplitPane &&
         !activeThreadIsSidechat,
-      hostId: executionNamespace() ?? null,
+      hostId: peerEnvironmentId ?? executionNamespace() ?? null,
       threadId: activeThread?.id ?? null,
       // Resolved like the server routes it, so a chat without an instance id still has one.
       providerInstanceId: resolveComposerPredictionInstanceId(activeThread),
@@ -6280,6 +6283,7 @@ export default function ChatView({
     onComposerMenuItemHighlighted,
     onPromptChange,
     onComposerCommandKey,
+    acceptComposerPrediction,
   } = useChatComposerCommands({
     threadId,
     composerSelectLockRef,
@@ -6706,6 +6710,7 @@ export default function ChatView({
 
   const handlePromptChange = useStableCallback(onPromptChange);
   const handleComposerCommandKey = useStableCallback(onComposerCommandKey);
+  const handleAcceptPrediction = useStableCallback(acceptComposerPrediction);
   const handleComposerPaste = useStableCallback(onComposerPaste);
   const handleCollapsePastedText = useStableCallback(addPastedTextToDraft);
   const handleEnvModeChange = useStableCallback(onEnvModeChange);
@@ -7882,6 +7887,7 @@ export default function ChatView({
                                   : (composerPlaceholder ?? t("chat:doAnythingInSynara"))
                   }
                   prediction={composerPrediction.ghost}
+                  onAcceptPrediction={handleAcceptPrediction}
                   disabled={
                     isComposerEditorDisabled ||
                     activePendingProgress?.activeQuestion?.allowCustomAnswer === false

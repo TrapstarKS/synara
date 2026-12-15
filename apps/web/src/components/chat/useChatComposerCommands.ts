@@ -133,7 +133,7 @@ interface ChatComposerCommandsInput {
   pendingUserInputs: ReturnType<typeof useChatPendingInteractions>["pendingUserInputs"];
   composerDraft: ReturnType<typeof useChatComposerDraft>["composerDraft"];
   composerEditorRef: ReturnType<typeof useChatComposerDraft>["composerEditorRef"];
-  /** Present only where composer predictions can show; Tab accepts the visible one. */
+  /** Present only where composer predictions can show. */
   composerPrediction?: ComposerPredictionController | undefined;
 }
 
@@ -453,10 +453,11 @@ export function useChatComposerCommands({
     ],
   );
 
-  // Tab or Right Arrow takes a shown prediction as the draft; Enter never does.
-  const acceptComposerPrediction = (event: KeyboardEvent): boolean => {
-    if (!composerPrediction) return false;
-    // Re-read the editor and the store at key time: render state may be a frame behind.
+  // The inline button, Tab and Right Arrow share the same draft-only action.
+  const acceptComposerPrediction = (event: KeyboardEvent | { suggestion: string }): boolean => {
+    if (!composerPrediction || composerMenuOpenRef.current || promptRef.current.length > 0)
+      return false;
+    // Re-read the editor and the store at activation: render state may be a frame behind.
     const editor = composerEditorRef.current;
     const prediction = composerPrediction.readVisible();
     if (
@@ -650,5 +651,6 @@ export function useChatComposerCommands({
     onComposerMenuItemHighlighted,
     onPromptChange,
     onComposerCommandKey,
+    acceptComposerPrediction,
   };
 }

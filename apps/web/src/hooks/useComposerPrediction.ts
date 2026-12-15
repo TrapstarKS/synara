@@ -5,6 +5,7 @@
 // Layer: React hook
 // Exports: useComposerPrediction, ComposerPredictionController
 
+import { WS_METHODS, type ServerGenerateComposerPredictionResult } from "@synara/contracts";
 import {
   useCallback,
   useEffect,
@@ -23,7 +24,7 @@ import {
   type ComposerPredictionTarget,
   type VisibleComposerPrediction,
 } from "~/lib/composerPrediction";
-import { readNativeApi } from "~/nativeApi";
+import type { EnvironmentApi } from "~/lib/peers/environmentApi";
 
 export interface ComposerPredictionController {
   /** The prediction the composer shows right now, read at key time. */
@@ -49,13 +50,14 @@ export interface UseComposerPredictionResult {
 }
 
 export function useComposerPrediction(input: {
+  readonly environmentApi: EnvironmentApi;
   /** Null while predictions are off, the chat is not the main view's, or the turn is unsettled. */
   readonly target: ComposerPredictionTarget | null;
   /** The composer is empty, idle, and writable. */
   readonly canShow: boolean;
   readonly prompt: string;
 }): UseComposerPredictionResult {
-  const { target, canShow, prompt } = input;
+  const { environmentApi, target, canShow, prompt } = input;
   const key = target?.key ?? null;
   const threadId = target?.threadId ?? null;
   const turnId = target?.turnId ?? null;
@@ -105,8 +107,8 @@ export function useComposerPrediction(input: {
       // Another mount for the same key may have moved it on while the timer ran.
       const latest = composerPredictionStore.getState();
       if (latest.entries.get(key) !== scheduledFrom || latest.settledKeys.has(key)) return;
-      const api = readNativeApi();
-      if (!api) return;
+      const local = environmentApi.kind === "local" ? environmentApi.readNativeApi() : undefined;
+      if (environmentApi.kind === "local" && !local) return;
       const controller = new AbortController();
       const pending: ComposerPredictionEntry = {
         status: "pending",
@@ -117,11 +119,16 @@ export function useComposerPrediction(input: {
       // A result only lands if its request is still the live one for this key: a
       // chat/account/turn change, or turning the setting off, has already replaced it.
       const isCurrent = () => composerPredictionStore.getState().entries.get(key) === pending;
-      api.server
-        .generateComposerPrediction(
-          { threadId, expectedTurnId: turnId },
-          { signal: controller.signal },
-        )
+      const payload = { threadId, expectedTurnId: turnId };
+      const options = { signal: controller.signal };
+      const response = local
+        ? local.server.generateComposerPrediction(payload, options)
+        : environmentApi.request<ServerGenerateComposerPredictionResult>(
+            WS_METHODS.serverGenerateComposerPrediction,
+            payload,
+            options,
+          );
+      void response
         .then((result) => {
           if (!isCurrent()) return;
           composerPredictionStore
@@ -142,7 +149,7 @@ export function useComposerPrediction(input: {
     }
     const timer = setTimeout(start, request.delayMs);
     return () => clearTimeout(timer);
-  }, [canShow, key, threadId, turnId, entryStatus, unansweredAttempts]);
+  }, [environmentApi, canShow, key, threadId, turnId, entryStatus, unansweredAttempts]);
 
   // Leaving the chat, account, or turn (or turning predictions off) aborts and forgets an
   // unfinished request and the retry count of an unanswered one, so coming back asks

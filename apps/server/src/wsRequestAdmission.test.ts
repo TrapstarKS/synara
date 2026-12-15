@@ -1,4 +1,9 @@
-import { ORCHESTRATION_WS_METHODS, WS_METHODS, WsRpcError } from "@synara/contracts";
+import {
+  ORCHESTRATION_WS_METHODS,
+  WS_METHODS,
+  type WsPeerActor,
+  WsRpcError,
+} from "@synara/contracts";
 import { Deferred, Effect, Exit, Fiber, Layer, Logger, Schema } from "effect";
 import { Headers } from "effect/unstable/http";
 import { Rpc } from "effect/unstable/rpc";
@@ -27,7 +32,11 @@ const runAdmitted = (
   role: WsSessionRole,
   method: string,
   stream: boolean,
-  peer: { readonly peerId?: string; readonly grantedPeerIds?: readonly string[] } = {},
+  peer: {
+    readonly peerId?: string;
+    readonly peerActor?: WsPeerActor;
+    readonly grantedPeerIds?: readonly string[];
+  } = {},
   payload: unknown = {},
 ) =>
   Effect.runPromiseExit(
@@ -62,6 +71,7 @@ const runAdmitted = (
                       role,
                       attachmentPrincipal: { ownerKind: "session", ownerId: "peer-test" },
                       ...(peer.peerId ? { peerId: peer.peerId } : {}),
+                      peerActor: peer.peerActor,
                     }
                   : undefined,
               onClose: () => true,
@@ -236,7 +246,7 @@ describe("WsRequestAdmission", () => {
 
   describe("peer method admission", () => {
     const cases = [
-      ["ws unary", WS_METHODS.projectsReadFile, WS_METHODS.gitStatus, false],
+      ["ws unary", WS_METHODS.projectsWriteFile, WS_METHODS.projectsReadFile, false],
       ["ws stream", WS_METHODS.subscribeProjectDevServerEvents, WS_METHODS.gitStatus, true],
       [
         "orchestration unary",
@@ -262,6 +272,18 @@ describe("WsRequestAdmission", () => {
         expect(admitted).toEqual(Exit.succeed("handled"));
       },
     );
+
+    it("allows composer predictions only for a peer's attested human window", async () => {
+      const method = WS_METHODS.serverGenerateComposerPrediction;
+      const payload = { threadId: "thread", expectedTurnId: "turn", peerActor: "human" };
+      for (const peer of [{}, { peerActor: "agent" }] as const) {
+        const refused = await runAdmitted("peer", method, false, peer, payload);
+        expect(Exit.isFailure(refused)).toBe(true);
+        expect(JSON.stringify(refused)).toContain(PEER_METHOD_DENIED);
+      }
+      const admitted = await runAdmitted("peer", method, false, { peerActor: "human" });
+      expect(admitted).toEqual(Exit.succeed("handled"));
+    });
 
     const maintenanceMethods = [
       WS_METHODS.serverGetMaintenanceInventory,

@@ -1,4 +1,4 @@
-import { ThreadId, TurnId } from "@synara/contracts";
+import { EnvironmentId, ThreadId, TurnId, WS_METHODS } from "@synara/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const nativeApi = vi.hoisted(() => ({
@@ -17,6 +17,7 @@ import {
   composerPredictionStore,
   type ComposerPredictionTarget,
 } from "~/lib/composerPrediction";
+import { LOCAL_ENVIRONMENT_API, type EnvironmentApi } from "~/lib/peers/environmentApi";
 import { reactHookHarness } from "../test/reactHookHarness";
 import { useComposerPrediction } from "./useComposerPrediction";
 
@@ -38,6 +39,7 @@ function deferred<T>() {
 }
 
 interface HookInput {
+  environmentApi?: EnvironmentApi;
   target: ComposerPredictionTarget | null;
   canShow: boolean;
   prompt: string;
@@ -55,7 +57,7 @@ function mountHook(initial: HookInput) {
   const render = (next: Partial<HookInput> = {}) => {
     input = { ...input, ...next };
     reactHookHarness.beginRender();
-    return useComposerPrediction(input);
+    return useComposerPrediction({ environmentApi: LOCAL_ENVIRONMENT_API, ...input });
   };
   return { render, first: render() };
 }
@@ -67,6 +69,8 @@ describe("useComposerPrediction", () => {
     nativeApi.generateComposerPrediction.mockReset();
   });
   afterEach(() => {
+    reactHookHarness.unmount();
+    composerPredictionStore.setState(composerPredictionStore.getInitialState(), true);
     vi.useRealTimers();
   });
 
@@ -94,6 +98,43 @@ describe("useComposerPrediction", () => {
     });
     hook.render({ canShow: false });
     hook.render({ canShow: true });
+    expect(nativeApi.generateComposerPrediction).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks only the paired computer and ignores its late answer after leaving", async () => {
+    const response = deferred<{ suggestion: string }>();
+    const request = vi.fn().mockReturnValue(response.promise);
+    const peer = {
+      ...LOCAL_ENVIRONMENT_API,
+      kind: "peer",
+      environmentId: EnvironmentId.makeUnsafe("mac"),
+      request,
+    } satisfies EnvironmentApi;
+    const hook = mountHook({
+      environmentApi: peer,
+      target: target("turn-1", "mac-turn-1"),
+      canShow: true,
+      prompt: "",
+    });
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      WS_METHODS.serverGenerateComposerPrediction,
+      { threadId: THREAD, expectedTurnId: "turn-1" },
+      { signal: expect.any(AbortSignal) },
+    );
+    expect(nativeApi.generateComposerPrediction).not.toHaveBeenCalled();
+    nativeApi.generateComposerPrediction.mockResolvedValue({ suggestion: "Local draft" });
+    hook.render({ environmentApi: LOCAL_ENVIRONMENT_API, target: target("turn-1") });
+    expect(request.mock.calls[0]![2].signal.aborted).toBe(true);
+    response.resolve({ suggestion: "Old peer draft" });
+    await flush();
+    expect(entryOf("mac-turn-1")).toBeUndefined();
+    expect(hook.render().suggestion).toBe("Local draft");
+
+    request.mockResolvedValueOnce({ suggestion: "Fresh peer draft" });
+    hook.render({ environmentApi: peer, target: target("turn-1", "mac-turn-1") });
+    await flush();
+    expect(hook.render().suggestion).toBe("Fresh peer draft");
+    expect(entryOf()).toEqual({ status: "ready", suggestion: "Local draft" });
     expect(nativeApi.generateComposerPrediction).toHaveBeenCalledTimes(1);
   });
 

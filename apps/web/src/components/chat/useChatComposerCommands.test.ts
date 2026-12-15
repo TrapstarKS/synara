@@ -1,9 +1,8 @@
-// Tab or Right Arrow on a composer prediction: the Tab branch runs after the menus and before
-// prompt history and Enter, both re-read the editor at key time, and otherwise leave the key
-// alone. Enter never accepts.
+// Touch, Tab and Right Arrow re-read the editor at activation. Menus keep priority,
+// and Enter in the editor never accepts a prediction.
 
 import { ThreadId } from "@synara/contracts";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Module-level components in the import graph still need the real React exports.
 vi.mock("react", async (importOriginal) => ({
@@ -143,12 +142,46 @@ function setup(options: { menuOpen?: boolean; editorValue?: string; focused?: bo
   };
 }
 
-describe("useChatComposerCommands Tab on a composer prediction", () => {
-  beforeEach(() => {
-    reactHookHarness.reset();
-    vi.unstubAllGlobals();
+beforeEach(() => {
+  reactHookHarness.reset();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("useChatComposerCommands prediction button", () => {
+  it("inserts the shown suggestion once without sending, even from a blurred editor", () => {
+    const harness = setup({ focused: false });
+    const shown = { suggestion: SUGGESTION };
+
+    expect(harness.commands.acceptComposerPrediction(shown)).toBe(true);
+    expect(harness.commands.acceptComposerPrediction(shown)).toBe(false);
+    expect(harness.composerPrediction.accept).toHaveBeenCalledTimes(1);
+    expect(harness.setPrompt).toHaveBeenCalledWith(SUGGESTION);
+    expect(harness.setComposerCursor).toHaveBeenCalledWith(SUGGESTION.length);
+    expect(harness.onSend).not.toHaveBeenCalled();
   });
 
+  it("rejects a stale chip, an open menu, and drafts newer than the rendered suggestion", () => {
+    const pendingDraft = setup();
+    pendingDraft.promptRef.current = "new draft";
+    for (const [harness, suggestion] of [
+      [setup(), "Previous suggestion"],
+      [setup({ menuOpen: true }), SUGGESTION],
+      [setup({ editorValue: "typing" }), SUGGESTION],
+      [pendingDraft, SUGGESTION],
+    ] as const) {
+      expect(harness.commands.acceptComposerPrediction({ suggestion })).toBe(false);
+      expect(harness.composerPrediction.accept).not.toHaveBeenCalled();
+      expect(harness.setPrompt).not.toHaveBeenCalled();
+      expect(harness.handleForkTargetSelection).not.toHaveBeenCalled();
+      expect(harness.onSend).not.toHaveBeenCalled();
+    }
+  });
+});
+
+describe("useChatComposerCommands Tab on a composer prediction", () => {
   it("inserts the suggestion as an editable draft with the cursor at the end", () => {
     const harness = setup();
 
@@ -214,11 +247,6 @@ describe("useChatComposerCommands Tab on a composer prediction", () => {
 });
 
 describe("useChatComposerCommands Right Arrow on a composer prediction", () => {
-  beforeEach(() => {
-    reactHookHarness.reset();
-    vi.unstubAllGlobals();
-  });
-
   it("inserts the suggestion like Tab does", () => {
     const harness = setup();
 

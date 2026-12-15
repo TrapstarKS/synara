@@ -1,4 +1,4 @@
-// Accepting a multi-row composer prediction with Tab (or Right Arrow), in a composer that
+// Accepting a multi-row composer prediction by touch or keyboard, in a composer that
 // floats over a transcript following its end: the swap from ghost text to draft must not
 // pass through a collapsed composer, or the reader at the end is left short of it.
 
@@ -8,7 +8,7 @@ import type { LegendListRef } from "@legendapp/list/react";
 import { COMPOSER_PREDICTION_MAX_CHARS, ThreadId, TurnId } from "@synara/contracts";
 import { useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { page, userEvent } from "vitest/browser";
+import { cdp, page, userEvent } from "vitest/browser";
 import { cleanup, render } from "vitest-browser-react";
 
 import { collapseExpandedComposerCursor } from "../../composer-logic";
@@ -18,6 +18,7 @@ import {
   shouldAcceptComposerPrediction,
   type ComposerPredictionTarget,
 } from "../../lib/composerPrediction";
+import { LOCAL_ENVIRONMENT_API } from "../../lib/peers/environmentApi";
 import { ComposerPromptEditor, type ComposerPromptEditorHandle } from "../ComposerPromptEditor";
 import { composerTranscriptBottomInsetPx, useComposerOverlayHeight } from "./composerOverlay";
 import {
@@ -74,6 +75,7 @@ function AcceptHarness({ direction, width = 640 }: { direction: "ltr" | "rtl"; w
   const [prompt, setPrompt] = useState("");
   const [cursor, setCursor] = useState(0);
   const prediction = useComposerPrediction({
+    environmentApi: LOCAL_ENVIRONMENT_API,
     target: TARGET,
     canShow: prompt.length === 0,
     prompt,
@@ -96,8 +98,7 @@ function AcceptHarness({ direction, width = 640 }: { direction: "ltr" | "rtl"; w
   });
 
   // The chat's accept branch: accept on the editor's current state, write the full draft.
-  const onCommandKeyDown = (key: string, event: KeyboardEvent) => {
-    if (key !== "Tab" && key !== "ArrowRight") return false;
+  const accept = (event: KeyboardEvent | { suggestion: string }) => {
     const editor = editorRef.current;
     const visible = prediction.controller.readVisible();
     if (
@@ -152,7 +153,10 @@ function AcceptHarness({ direction, width = 640 }: { direction: "ltr" | "rtl"; w
                   setPrompt(nextValue);
                   setCursor(nextCursor);
                 }}
-                onCommandKeyDown={onCommandKeyDown}
+                onCommandKeyDown={(key, event) =>
+                  (key === "Tab" || key === "ArrowRight") && accept(event)
+                }
+                onAcceptPrediction={accept}
               />
             </div>
             {/* The row keeps its controls beside the editor; the block adds a footer row. */}
@@ -212,12 +216,84 @@ async function mountWithSuggestion(
   await waitForFrames();
 }
 
-describe("accepting a composer prediction with Tab", () => {
+describe("accepting a composer prediction", () => {
   beforeEach(async () => {
     await page.viewport(800, 600);
     composerPredictionStore.setState({ entries: new Map(), settledKeys: new Set() });
   });
-  afterEach(cleanup);
+  afterEach(async () => {
+    await cleanup();
+    composerPredictionStore.setState(composerPredictionStore.getInitialState(), true);
+  });
+
+  it("offers a touch action on phones while tapping the ghost text still focuses the editor", async () => {
+    await page.viewport(390, 720);
+    const suggestion = "Rerun that test.";
+    await mountWithSuggestion(suggestion, "ltr", 360);
+    const editor = document.querySelector<HTMLElement>('[data-testid="composer-editor"]')!;
+    const preview = editor.parentElement!;
+    expect(preview.querySelector("kbd")).toBeNull();
+    const action = page.getByRole("button", { name: `Use ${suggestion}` });
+    await expect.element(action).toHaveAttribute("type", "button");
+    await userEvent.click(preview, { position: { x: 8, y: 8 } });
+    expect(document.activeElement).toBe(editor);
+    expect(editor.textContent).toBe("");
+    await action.click();
+    await expect.poll(() => editor.textContent).toBe(suggestion);
+    expect(document.activeElement).toBe(editor);
+    await userEvent.keyboard("!");
+    await expect.poll(() => editor.textContent).toBe(`${suggestion}!`);
+  });
+
+  it("accepts a touch on the chip even with a wide viewport and an unfocused editor", async () => {
+    const protocol = cdp() as {
+      send(
+        method: "Emulation.setTouchEmulationEnabled",
+        params: { enabled: boolean },
+      ): Promise<void>;
+      send(
+        method: "Input.dispatchTouchEvent",
+        params: { type: "touchStart" | "touchEnd"; touchPoints: { x: number; y: number }[] },
+      ): Promise<void>;
+    };
+    await protocol.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+    try {
+      const suggestion = "Review that change.";
+      await mountWithSuggestion(suggestion);
+      const editor = document.querySelector<HTMLElement>('[data-testid="composer-editor"]')!;
+      expect(document.activeElement).not.toBe(editor);
+      const action = page.getByRole("button", { name: `Use ${suggestion}` }).element();
+      const preview = editor.parentElement!;
+      expect(preview.scrollHeight).toBe(preview.clientHeight);
+      const rect = action.getBoundingClientRect();
+      const point = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      await protocol.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+      await protocol.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await expect.poll(() => editor.textContent).toBe(suggestion);
+      expect(document.activeElement).toBe(editor);
+      expect(composerPredictionStore.getState().entries.get(TARGET.key)?.status).toBe("done");
+      await userEvent.keyboard("!");
+      await expect.poll(() => editor.textContent).toBe(`${suggestion}!`);
+    } finally {
+      await protocol.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+    }
+  });
+
+  it("does not insert a tapped suggestion during composition", async () => {
+    await page.viewport(390, 720);
+    const suggestion = "Rerun that test.";
+    await mountWithSuggestion(suggestion, "ltr", 360);
+    const editor = document.querySelector<HTMLElement>('[data-testid="composer-editor"]')!;
+    const button = page
+      .getByRole("button", { name: `Use ${suggestion}` })
+      .element() as HTMLButtonElement;
+    editor.focus();
+    editor.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    button.click();
+    await waitForFrames();
+    expect(composerPredictionStore.getState().entries.get(TARGET.key)?.status).toBe("ready");
+    editor.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+  });
 
   it("keeps a reader at the end exactly at the end when a multi-row suggestion is accepted", async () => {
     await mountWithSuggestion(LONG_SUGGESTION);

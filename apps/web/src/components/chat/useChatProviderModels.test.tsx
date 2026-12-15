@@ -80,6 +80,19 @@ function renderModels(client: QueryClient, picked?: string) {
 describe("paired thread model selection", () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it("only enables suggestions when the paired host advertises them", () => {
+    const client = new QueryClient();
+    try {
+      const key = ["peer-composer-catalog", peer];
+      client.setQueryData(key, catalog);
+      expect(renderModels(client).peerCatalog?.supportsComposerPredictions).toBe(false);
+      client.setQueryData(key, { ...catalog, supportsComposerPredictions: true });
+      expect(renderModels(client).peerCatalog?.supportsComposerPredictions).toBe(true);
+    } finally {
+      client.clear();
+    }
+  });
+
   it("uses the host accounts and refreshes only the selected host account over the relay", async () => {
     const client = new QueryClient();
     client.setQueryData(["peer-composer-catalog", peer], catalog);

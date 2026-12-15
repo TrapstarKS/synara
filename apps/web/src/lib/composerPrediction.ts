@@ -154,16 +154,14 @@ export function canShowComposerPrediction(input: {
 }
 
 /**
- * Tab or Right Arrow takes the suggestion only when, on the editor's current state, the
- * composer is focused and empty, the suggestion is still the ready one for the current key,
- * no modifier is held, and no IME composition is running. Anything else keeps the key's
- * normal behavior. The caller decides which keys may accept; Enter never does.
+ * Keyboard acceptance needs an unmodified key in the focused composer. The touch button
+ * can also start with the editor blurred, but must still match the text the user tapped.
+ * Both paths require an empty editor and a live suggestion for the current key.
  */
 export function shouldAcceptComposerPrediction(input: {
-  readonly event: Pick<
-    KeyboardEvent,
-    "shiftKey" | "altKey" | "ctrlKey" | "metaKey" | "isComposing" | "keyCode"
-  >;
+  readonly event:
+    | Pick<KeyboardEvent, "shiftKey" | "altKey" | "ctrlKey" | "metaKey" | "isComposing" | "keyCode">
+    | { readonly suggestion: string };
   readonly editorFocused: boolean;
   readonly snapshot: {
     readonly value: string;
@@ -173,9 +171,14 @@ export function shouldAcceptComposerPrediction(input: {
   readonly entry: ComposerPredictionEntry | undefined;
 }): boolean {
   const { event, prediction, snapshot } = input;
-  if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return false;
-  if (event.isComposing || event.keyCode === 229) return false;
-  if (!input.editorFocused || !snapshot || !prediction) return false;
+  if (!snapshot || !prediction) return false;
+  if ("suggestion" in event) {
+    if (event.suggestion !== prediction.suggestion) return false;
+  } else {
+    if (!input.editorFocused || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey)
+      return false;
+    if (event.isComposing || event.keyCode === 229) return false;
+  }
   if (snapshot.value.length > 0 || snapshot.terminalContextIds.length > 0) return false;
   return input.entry?.status === "ready" && input.entry.suggestion === prediction.suggestion;
 }

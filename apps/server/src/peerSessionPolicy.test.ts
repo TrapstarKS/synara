@@ -58,7 +58,7 @@ describe("peerSessionPolicy", () => {
     const allowed = [
       ...Object.values(WS_METHODS),
       ...Object.values(ORCHESTRATION_WS_METHODS),
-    ].filter(isPeerMethodAllowed);
+    ].filter((method) => isPeerMethodAllowed(method));
     expect(allowed.toSorted()).toEqual(
       [
         WS_METHODS.serverGetEnvironment,
@@ -652,12 +652,17 @@ describe("Mates policy (BOTN-D08)", () => {
     }
   });
 
-  it("puts exactly the Mates management methods in the human-only class, denied to a peer", () => {
+  it("keeps Mates management closed when enabling composer predictions for humans", () => {
     const humanOnly = [
       ...Object.values(WS_METHODS),
       ...Object.values(ORCHESTRATION_WS_METHODS),
     ].filter(isPeerHumanOnlyMethod);
-    expect(humanOnly.toSorted()).toEqual(MANAGEMENT.toSorted());
+    expect(humanOnly.toSorted()).toEqual(
+      [...MANAGEMENT, WS_METHODS.serverGenerateComposerPrediction].toSorted(),
+    );
+    expect(humanOnly.filter((method) => isPeerMethodAllowed(method, "human"))).toEqual([
+      WS_METHODS.serverGenerateComposerPrediction,
+    ]);
     for (const method of humanOnly) {
       expect(isPeerMethodAllowed(method), method).toBe(false);
       expect(isPeerMaintenanceMethod(method), method).toBe(false);

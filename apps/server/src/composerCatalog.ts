@@ -19,6 +19,7 @@ export function buildComposerCatalog(input: {
   readonly providers: ReadonlyArray<ServerProviderStatus>;
   readonly providerInstances: ProviderInstanceConfigMap;
   readonly orchestraMode: boolean;
+  readonly supportsComposerPredictions: boolean;
 }): ServerGetComposerCatalogResult {
   const providers = input.providers.map((status): ServerComposerCatalogProvider => {
     const accentColor = input.providerInstances[status.instanceId]?.accentColor;
@@ -35,5 +36,10 @@ export function buildComposerCatalog(input: {
       checkedAt: status.checkedAt,
     };
   });
-  return { providers, orchestraMode: input.orchestraMode, supportsAccountHandoff: true };
+  return {
+    providers,
+    orchestraMode: input.orchestraMode,
+    supportsAccountHandoff: true,
+    supportsComposerPredictions: input.supportsComposerPredictions,
+  };
 }

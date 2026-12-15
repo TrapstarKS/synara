@@ -22,9 +22,17 @@ describe("buildComposerCatalog", () => {
     expect(Schema.decodeUnknownSync(ServerGetComposerCatalogResult)(legacy)).toEqual(legacy);
   });
 
+  it("does not infer paired prediction support from account handoff on older hosts", () => {
+    const legacy = { providers: [], orchestraMode: true, supportsAccountHandoff: true };
+    expect(
+      Schema.decodeUnknownSync(ServerGetComposerCatalogResult)(legacy).supportsComposerPredictions,
+    ).toBeUndefined();
+  });
+
   it("keeps every account with its picker fields and drops identity, paths and update output", () => {
     const catalog = buildComposerCatalog({
       orchestraMode: true,
+      supportsComposerPredictions: true,
       providerInstances: {
         claude_alt: { driver: "claudeAgent", accentColor: "#ff8800" },
       } as never,
@@ -48,6 +56,7 @@ describe("buildComposerCatalog", () => {
     expect(catalog).toEqual({
       orchestraMode: true,
       supportsAccountHandoff: true,
+      supportsComposerPredictions: true,
       providers: [
         {
           instanceId: "claudeAgent",

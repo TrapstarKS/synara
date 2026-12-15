@@ -252,7 +252,7 @@ export const wsRequestAdmissionMiddlewareLayer = Layer.effect(
         );
       }
       // Checked before the stream branch so subscribe* methods are admitted here too.
-      if (session.role === "peer" && !isPeerMethodAllowed(options.rpc._tag)) {
+      if (session.role === "peer" && !isPeerMethodAllowed(options.rpc._tag, session.peerActor)) {
         return Effect.fail(new WsRpcError({ message: PEER_METHOD_DENIED }));
       }
       return admit(session);

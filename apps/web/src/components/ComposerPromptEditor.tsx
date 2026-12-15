@@ -541,11 +541,10 @@ interface ComposerPromptEditorProps {
   placeholder: string;
   /**
    * A predicted next message to show instead of the placeholder while the editor is empty:
-   * dimmed ghost text followed by a Tab key chip, wrapping up to three rows (the field grows
-   * to fit them) and ending with an ellipsis past them. It never enters the Lexical document
-   * or the draft; the owner decides what Tab does with it.
+   * the ghost stays outside the Lexical document until the owner accepts it as a draft.
    */
   prediction?: string | null | undefined;
+  onAcceptPrediction?: ((shown: { suggestion: string }) => boolean) | undefined;
   ariaLabel?: string | undefined;
   className?: string;
   /** One-line field for the single-row composer: one line tall, placeholder truncated. */
@@ -1033,6 +1032,7 @@ function ComposerPromptEditorInner({
   disabled,
   placeholder,
   prediction,
+  onAcceptPrediction,
   ariaLabel,
   className,
   singleLine,
@@ -1378,6 +1378,17 @@ function ComposerPromptEditorInner({
               terminalContexts.length > 0 ? null : prediction ? (
                 <ComposerPredictionGhost
                   suggestion={prediction}
+                  disabled={disabled || !isEditable || value.length > 0}
+                  onAccept={
+                    onAcceptPrediction
+                      ? () => {
+                          if (editor.isComposing()) return;
+                          if (onAcceptPrediction({ suggestion: prediction })) {
+                            editor.getRootElement()?.focus();
+                          }
+                        }
+                      : undefined
+                  }
                   className="col-start-1 row-start-1 self-start"
                 />
               ) : (
@@ -1431,6 +1442,7 @@ export const ComposerPromptEditor = forwardRef<
     disabled,
     placeholder,
     prediction,
+    onAcceptPrediction,
     ariaLabel,
     className,
     singleLine,
@@ -1478,6 +1490,7 @@ export const ComposerPromptEditor = forwardRef<
         disabled={disabled}
         placeholder={placeholder}
         prediction={prediction}
+        onAcceptPrediction={onAcceptPrediction}
         ariaLabel={ariaLabel}
         onRemoveTerminalContext={onRemoveTerminalContext}
         onChange={onChange}

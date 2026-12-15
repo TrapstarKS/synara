@@ -446,6 +446,7 @@ import {
   type ExternalCliSessionsDeps,
 } from "./wsOwnerOnly";
 import {
+  isPeerMethodAllowed,
   limitPeerSettleCommand,
   makePeerMateCardKindLookup,
   type PeerMateCardKindLookup,
@@ -3854,6 +3855,12 @@ const makeWsRpcHandlersLayer = () =>
                 providers,
                 providerInstances: settings.providerInstances,
                 orchestraMode: true,
+                supportsComposerPredictions:
+                  (yield* CurrentWsSessionRole) !== "peer" ||
+                  isPeerMethodAllowed(
+                    WS_METHODS.serverGenerateComposerPrediction,
+                    yield* CurrentWsPeerActor,
+                  ),
               });
             }),
             "Failed to load the composer catalog",

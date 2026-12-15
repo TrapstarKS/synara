@@ -2,7 +2,9 @@ import {
   ORCHESTRATION_WS_METHODS,
   ProjectId,
   WS_METHODS,
+  WS_PEER_ACTOR_HUMAN,
   type ClientOrchestrationCommand,
+  type WsPeerActor,
 } from "@synara/contracts";
 
 /**
@@ -21,8 +23,8 @@ export const PEER_PROJECTLESS_CHAT_PROJECT_ID = ProjectId.makeUnsafe("synara:pee
  * (computer.*, device.*, coordination.*, unknown names) is denied.
  * `maintenance` (UPD-04, D-110) is denied unless the companion holds a live
  * maintenance grant for the session's peer; admission checks it per call.
- * `human` (BOTN-D08) marks management a peer may only do for an attested human
- * actor (BOTN-D10). Until that attestation exists it is denied like `deny`.
+ * `human` requires an attested human actor and explicit admission for the method.
+ * Mates management (BOTN-D08) stays closed pending BOTN-D10.
  */
 export type PeerMethodAccess = "allow" | "deny" | "maintenance" | "human";
 
@@ -162,7 +164,8 @@ export const PEER_WS_METHOD_ACCESS = {
   // accounts. For a peer the server derives the folder and model from the thread and ignores
   // the request's cwd, provider options, codex home and model fields (owner decision, 2026-12-10).
   serverGenerateThreadRecap: "allow",
-  serverGenerateComposerPrediction: "deny",
+  // The host derives the conversation and account from the settled thread and turn IDs.
+  serverGenerateComposerPrediction: "human",
   serverGenerateAutomationIntent: "deny",
   serverUpsertKeybinding: "deny",
   serverEditKeybindings: "deny",
@@ -473,9 +476,14 @@ const peerAllowedMethods: ReadonlySet<string> = new Set([
   ...methodsWith(ORCHESTRATION_WS_METHODS, PEER_ORCHESTRATION_METHOD_ACCESS),
 ]);
 
-/** Default-deny: true only for methods D5 allows a `peer` session to call. */
-export function isPeerMethodAllowed(method: string): boolean {
-  return peerAllowedMethods.has(method);
+/** Only the connection's attested actor can grant access beyond the default peer policy. */
+export function isPeerMethodAllowed(method: string, actor?: WsPeerActor): boolean {
+  if (peerAllowedMethods.has(method)) return true;
+  return (
+    actor === WS_PEER_ACTOR_HUMAN &&
+    method === WS_METHODS.serverGenerateComposerPrediction &&
+    isPeerHumanOnlyMethod(method)
+  );
 }
 
 /** True for the `maintenance` class: allowed to a `peer` only with a live grant. */
@@ -483,10 +491,7 @@ export function isPeerMaintenanceMethod(method: string): boolean {
   return peerMaintenanceMethods.has(method);
 }
 
-/**
- * True for the `human` class (BOTN-D08): management a `peer` may do only for an attested human
- * actor (BOTN-D10). Admission denies these to every `peer` until that attestation exists.
- */
+/** A human-only classification by itself does not grant admission. */
 export function isPeerHumanOnlyMethod(method: string): boolean {
   return peerHumanOnlyMethods.has(method);
 }

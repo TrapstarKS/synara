@@ -48,6 +48,7 @@ export interface PeerComposerCatalog {
   readonly refreshModels: ProviderModelCatalog["refreshModels"];
   readonly customModelsByProvider: ProviderModelCatalog["customModelsByProvider"];
   readonly orchestraMode: boolean;
+  readonly supportsComposerPredictions: boolean;
   readonly providers: ServerProviderStatus[];
   readonly providerInstances: ProviderInstanceOption[];
   readonly modelOptionsByProvider: Record<ProviderKind, ReadonlyArray<ProviderModelOption>>;
@@ -296,6 +297,7 @@ export function usePeerComposerCatalog(
     customModelsByProvider: EMPTY_CUSTOM_MODELS,
     refreshModels,
     orchestraMode: catalog.orchestraMode,
+    supportsComposerPredictions: catalog.supportsComposerPredictions === true,
     providers,
     providerInstances,
     ...models,

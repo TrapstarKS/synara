@@ -937,6 +937,8 @@ export const ServerGetComposerCatalogResult = Schema.Struct({
   orchestraMode: Schema.Boolean,
   /** Older hosts silently drop the account handoff flag on peer commands. */
   supportsAccountHandoff: Schema.optional(Schema.Boolean),
+  /** Older hosts may advertise local predictions while denying them to paired computers. */
+  supportsComposerPredictions: Schema.optional(Schema.Boolean),
 });
 export type ServerGetComposerCatalogResult = typeof ServerGetComposerCatalogResult.Type;
 
