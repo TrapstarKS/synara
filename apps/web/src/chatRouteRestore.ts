@@ -185,3 +185,21 @@ export function shouldHoldMissingThreadRouteFallback(input: {
 }): boolean {
   return !input.routeThreadExists && !input.hasKnownServerThreads && input.recoveryState !== "done";
 }
+
+// A nonempty hydrated shell is authoritative. An empty one may still be
+// catching up with projections. Only the fenced recovery can prove it empty.
+export function resolveStartupThreadPresence(input: {
+  route: LastThreadRoute | null;
+  localEnvironmentId: string | null;
+  threadsHydrated: boolean;
+  threadIds: readonly string[];
+  hasDraft: boolean;
+  verifiedEmpty: boolean;
+}): "present" | "missing" | "pending" | "unrelated" {
+  const route = input.route;
+  if (!route || (route.environmentId && route.environmentId !== input.localEnvironmentId))
+    return "unrelated";
+  if (!input.threadsHydrated) return "pending";
+  if (input.hasDraft || input.threadIds.includes(route.threadId)) return "present";
+  return input.threadIds.length > 0 || input.verifiedEmpty ? "missing" : "pending";
+}

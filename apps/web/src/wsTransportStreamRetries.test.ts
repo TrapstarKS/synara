@@ -51,7 +51,7 @@ const EXPECTED_CLEARED: Record<StreamRetryReset, readonly StreamRetryField[]> = 
   streamEvent: ["capacity", "duplicate", "threadBootstrap", "resnapshot"],
   streamFailure: ["completion"],
   stop: [...COUNTERS, ...TIMERS],
-  stopKeepingAdmission: ["completion", "admissionTimer", "completionTimer"],
+  stopKeepingAdmission: ["admissionTimer", "completionTimer"],
 };
 
 const RESETS = Object.keys(EXPECTED_CLEARED) as StreamRetryReset[];

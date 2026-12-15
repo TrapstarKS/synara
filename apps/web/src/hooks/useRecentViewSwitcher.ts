@@ -6,7 +6,7 @@
 import { ThreadId } from "@synara/contracts";
 import type { ResolvedTerminalVisualIdentity } from "@synara/shared/terminalThreads";
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 
 import { useComposerDraftStore } from "../composerDraftStore";
 import { usePinnedThreadsStore } from "../pinnedThreadsStore";
@@ -57,7 +57,10 @@ export function useRecentViewSwitcher(input: UseRecentViewSwitcherInput) {
   const pathname = useCommittedPathname();
   const routeThreadId = useParams({
     strict: false,
-    select: (params) => (params.threadId ? ThreadId.makeUnsafe(params.threadId) : null),
+    // Computer routes have their own peer stream. Never lease or remember a
+    // peer's thread id as a local one, even if both computers have that id.
+    select: (params) =>
+      params.threadId && !params.environmentId ? ThreadId.makeUnsafe(params.threadId) : null,
   });
   const routeSearch = useSearch({ strict: false }) as Record<string, unknown>;
   const [recentSwitcherState, setRecentSwitcherState] = useState<RecentViewSwitcherState | null>(
@@ -74,20 +77,27 @@ export function useRecentViewSwitcher(input: UseRecentViewSwitcherInput) {
   const terminalStateByThreadId = useTerminalStateStore((state) => state.terminalStateByThreadId);
   const openChatThreadPage = useTerminalStateStore((state) => state.openChatThreadPage);
   const openTerminalThreadPage = useTerminalStateStore((state) => state.openTerminalThreadPage);
-  const threadsHydrated = useStore((state) => state.threadsHydrated);
+  const canPruneThreads = useStore(
+    (state) => state.threadsHydrated && Boolean(state.threadIds?.length),
+  );
   const routeSplitViewId =
     typeof routeSearch.splitViewId === "string" ? routeSearch.splitViewId : undefined;
   const settingsSection = typeof routeSearch.section === "string" ? routeSearch.section : undefined;
-  const currentRecentView = deriveCurrentRecentView({
-    pathname,
-    routeThreadId,
-    activeThreadId: routeThreadId ? (input.activeContextThreadId ?? routeThreadId) : null,
-    splitViewId: routeSplitViewId,
-    settingsSection,
-  });
-  const currentRecentViewKey = currentRecentView ? recentViewKey(currentRecentView) : null;
-  const recentThreadIds = recentViews.flatMap((view) =>
-    view.kind === "thread" ? [view.threadId] : [],
+  const activeThreadId = routeThreadId ? (input.activeContextThreadId ?? routeThreadId) : null;
+  const currentRecentView = useMemo(
+    () =>
+      deriveCurrentRecentView({
+        pathname,
+        routeThreadId,
+        activeThreadId,
+        splitViewId: routeSplitViewId,
+        settingsSection,
+      }),
+    [pathname, routeThreadId, activeThreadId, routeSplitViewId, settingsSection],
+  );
+  const recentThreadIds = useMemo(
+    () => recentViews.flatMap((view) => (view.kind === "thread" ? [view.threadId] : [])),
+    [recentViews],
   );
   const switcherOpen = recentSwitcherState !== null;
   let recentViewEntries: RecentViewDisplayEntry[] = EMPTY_RECENT_VIEW_ENTRIES;
@@ -210,21 +220,25 @@ export function useRecentViewSwitcher(input: UseRecentViewSwitcherInput) {
   useEffect(() => {
     if (!currentRecentView) return;
     recordRecentView(currentRecentView);
-  }, [currentRecentView, currentRecentViewKey, recordRecentView]);
+  }, [currentRecentView, recordRecentView]);
 
+  // Re-renders must not continuously renew the same prewarm leases.
+  const prewarmRecentViews = useEffectEvent(prewarmThreadDetails);
   useEffect(() => {
-    prewarmThreadDetails(recentThreadIds);
-  }, [prewarmThreadDetails, recentThreadIds]);
+    prewarmRecentViews(recentThreadIds);
+  }, [recentThreadIds]);
 
   // Reads the latest availability without re-running the one-shot prune effect.
   const pruneUnavailableRecentViews = useEffectEvent(() => {
     pruneRecentViewsStore(buildRecentViewAvailability());
   });
   useEffect(() => {
-    if (!threadsHydrated || didHydrationPruneRef.current) return;
+    // The first shell can be empty during projection recovery. Do not erase
+    // the entire MRU while route validation is still pending.
+    if (!canPruneThreads || didHydrationPruneRef.current) return;
     didHydrationPruneRef.current = true;
     pruneUnavailableRecentViews();
-  }, [threadsHydrated]);
+  }, [canPruneThreads]);
 
   const activateRecentView = (view: RecentView) => {
     switch (view.kind) {

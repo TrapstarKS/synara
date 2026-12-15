@@ -5,6 +5,7 @@ import {
   markRouteEnvironmentUnavailable,
   resetUnavailableRouteEnvironments,
   resolveComputerThreadRouteTarget,
+  resolveStartupThreadPresence,
   resolveRemoteThreadRestore,
   resolveRestorableThreadRoute,
   resolveThreadRouteRecoveryState,
@@ -264,5 +265,38 @@ describe("remote (environment, thread) routes", () => {
       "pending",
     );
     expect(resolveComputerThreadRouteTarget({ ...base, fallbackDelayElapsed: true })).toBe("peer");
+  });
+});
+
+describe("startup thread presence", () => {
+  const base = {
+    route: { threadId: "shared" },
+    localEnvironmentId: "local",
+    threadsHydrated: true,
+    threadIds: ["other"],
+    hasDraft: false,
+    verifiedEmpty: false,
+  };
+  it("waits for hydration and proof of an empty shell", () => {
+    expect(resolveStartupThreadPresence({ ...base, threadsHydrated: false })).toBe("pending");
+    expect(resolveStartupThreadPresence({ ...base, threadIds: [] })).toBe("pending");
+    expect(resolveStartupThreadPresence({ ...base, threadIds: [], verifiedEmpty: true })).toBe(
+      "missing",
+    );
+    expect(resolveStartupThreadPresence(base)).toBe("missing");
+  });
+  it("keeps local drafts and existing threads even when their detail has not arrived", () => {
+    expect(resolveStartupThreadPresence({ ...base, threadIds: [], hasDraft: true })).toBe(
+      "present",
+    );
+    expect(resolveStartupThreadPresence({ ...base, threadIds: ["shared"] })).toBe("present");
+  });
+  it("never judges a peer with local data", () => {
+    expect(
+      resolveStartupThreadPresence({ ...base, route: { ...base.route, environmentId: "peer" } }),
+    ).toBe("unrelated");
+    expect(
+      resolveStartupThreadPresence({ ...base, route: { ...base.route, environmentId: "local" } }),
+    ).toBe("missing");
   });
 });

@@ -219,6 +219,7 @@ interface WsTransportInternals {
   runScheduledRecovery(episodeRef: string): void;
   reconnect(): Promise<unknown>;
   openReconnectSession(): Promise<unknown>;
+  resetStartupPrefetch(): void;
   getClient(): Promise<unknown>;
   startStream<T>(
     client: unknown,
@@ -3041,6 +3042,43 @@ describe("WsTransport", () => {
     }
   });
 
+  it("bounds short-lived thread leases without reconnecting the workspace and permits manual retry", async () => {
+    vi.useFakeTimers();
+    bindWindowTimersToCurrentGlobals();
+    try {
+      const { transport, internals } = makeBareTransport();
+      const threadId = "restored";
+      const failure = vi.fn();
+      transport.onThreadStreamFailure(failure);
+      const subscribe = vi.fn(() => Stream.empty);
+      const client = { [ORCHESTRATION_WS_METHODS.subscribeThread]: subscribe };
+      Object.assign(internals, { getClient: async () => client });
+      await transport.request(ORCHESTRATION_WS_METHODS.subscribeThread, { threadId });
+      let attempts = 1;
+      for (const delay of [100, 200, 400, 800, 1600, 3200]) {
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(subscribe).toHaveBeenCalledTimes(attempts);
+        await vi.advanceTimersByTimeAsync(1);
+        attempts += 1;
+        expect(subscribe).toHaveBeenCalledTimes(attempts);
+      }
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(subscribe).toHaveBeenCalledTimes(attempts);
+      expect(internals.reconnect).not.toHaveBeenCalled();
+      expect(failure).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ threadId, code: "THREAD_STREAM_CLOSED" }),
+      );
+      await transport.request(ORCHESTRATION_WS_METHODS.subscribeThread, { threadId });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(subscribe).toHaveBeenCalledTimes(attempts + 2);
+      await transport.request(ORCHESTRATION_WS_METHODS.unsubscribeThread, { threadId });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(subscribe).toHaveBeenCalledTimes(attempts + 2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("cancels a pending normal-completion restart when the stream is unsubscribed", async () => {
     vi.useFakeTimers();
     bindWindowTimersToCurrentGlobals();
@@ -3657,6 +3695,19 @@ describe("WsTransport", () => {
       vi.useRealTimers();
     }
   });
+
+  it.each([true, false])(
+    "restores a prefetched thread across reconnect only if claimed (%s)",
+    async (claimed) => {
+      const { transport, internals, startStream } = makePrefetchTransport();
+      const threadId = "thread-prefetch-reconnect";
+      transport.prefetchStartupStreams(threadId);
+      await waitUntil(() => expect(startStream).toHaveBeenCalledTimes(2));
+      if (claimed) await transport.request(ORCHESTRATION_WS_METHODS.subscribeThread, { threadId });
+      internals.resetStartupPrefetch();
+      expect(internals.threadSubscriptions.has(threadId)).toBe(claimed);
+    },
+  );
 
   it("stops a prefetched thread stream that the app never subscribes to", async () => {
     const { transport, internals, startStream } = makePrefetchTransport();

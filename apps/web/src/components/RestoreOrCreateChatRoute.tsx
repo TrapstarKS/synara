@@ -7,22 +7,27 @@
 // Depends on: sidebar UI persistence plus caller-supplied restore/fresh-chat policy.
 
 import { ThreadId } from "@synara/contracts";
-import { useNavigate } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useNavigate, type HistoryState } from "@tanstack/react-router";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { SplashScreen } from "./SplashScreen";
 import {
   type EmptyRouteRestoreRecoveryState,
   type LastThreadRoute,
+  resolveStartupThreadPresence,
   shouldHoldRememberedRouteFallback,
   shouldStartRememberedRouteRecovery,
 } from "../chatRouteRestore";
 import { readSidebarUiState } from "./Sidebar.uiState";
 import {
+  forgetMissingThreadRoute,
   refreshEmptyRouteRestoreSnapshot,
   waitForEmptyRouteRestoreFallbackDelay,
 } from "../chatRouteRecovery";
 import type { StartContainerChatResult } from "../lib/startContainerChat";
+import { useComposerDraftStore } from "../composerDraftStore";
+import { readLocalEnvironmentId } from "../lib/peers/environmentRegistry";
+import { useWorkspacePathsStore } from "../workspacePathsStore";
 import { readNativeApi } from "../nativeApi";
 import { useSplitViewStore } from "../splitViewStore";
 import { EMPTY_THREAD_IDS, useStore } from "../store";
@@ -40,7 +45,9 @@ export type RestoreRouteResolver = (input: RestoreRouteResolverInput) => LastThr
 export function RestoreOrCreateChatRoute({
   resolveRestoreRoute,
   createFreshChat,
+  startupThread,
 }: {
+  readonly startupThread?: HistoryState["synaraStartupThread"];
   // Surface-specific policy for picking the thread route to restore (e.g. the last-visited route
   // for home chats, the latest group thread or draft for Groups). The remembered-route recovery
   // below still keys off the total thread count, which is shared across surfaces.
@@ -52,13 +59,18 @@ export function RestoreOrCreateChatRoute({
   const threadIds = useStore((state) => state.threadIds ?? EMPTY_THREAD_IDS);
   const splitViewsHydrated = useSplitViewStore((state) => state.hasHydrated);
   const splitViewsById = useSplitViewStore((state) => state.splitViewsById);
-  const splitViewIds = Object.keys(splitViewsById).filter(
-    (splitViewId) => splitViewsById[splitViewId],
+  const splitViewIds = useMemo(
+    () => Object.keys(splitViewsById).filter((splitViewId) => splitViewsById[splitViewId]),
+    [splitViewsById],
   );
-  const [attempt, setAttempt] = useState(0);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const homeDir = useWorkspacePathsStore((state) => state.homeDir);
+  const [failure, setFailure] = useState<{ message: string; homeDir: typeof homeDir } | null>(null);
+  // A failed draft creation must not retrigger itself on every render. A
+  // late server welcome supplies the home directory and can unblock startup.
+  const errorMessage = failure?.homeDir === homeDir ? (failure?.message ?? null) : null;
   const [emptyRestoreRecoveryState, setEmptyRestoreRecoveryState] =
     useState<EmptyRouteRestoreRecoveryState>("idle");
+  const verifiedEmpty = useRef(false);
   const mountedRef = useRef(true);
   const emptyRestoreRecoveryRunRef = useRef(0);
   // One fresh-chat creation at a time per mount: a dep change mid-create re-runs the effect,
@@ -66,6 +78,7 @@ export function RestoreOrCreateChatRoute({
   const createFreshChatInFlightRef = useRef(false);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
       mountedRef.current = false;
     };
@@ -89,7 +102,32 @@ export function RestoreOrCreateChatRoute({
       return;
     }
 
-    const lastThreadRoute = readSidebarUiState().lastThreadRoute;
+    const lastThreadRoute: LastThreadRoute | null =
+      startupThread ?? readSidebarUiState().lastThreadRoute;
+    const localEnvironmentId = readLocalEnvironmentId();
+    const threadId = lastThreadRoute ? ThreadId.makeUnsafe(lastThreadRoute.threadId) : null;
+    const presence = resolveStartupThreadPresence({
+      route: lastThreadRoute,
+      localEnvironmentId,
+      threadsHydrated,
+      threadIds,
+      hasDraft: Boolean(
+        threadId && useComposerDraftStore.getState().draftThreadsByThreadId[threadId],
+      ),
+      verifiedEmpty: verifiedEmpty.current,
+    });
+    if (startupThread && threadId && presence === "present") {
+      void navigate({
+        to: "/$threadId",
+        params: { threadId },
+        replace: true,
+        search: startupThread.search,
+      });
+      return;
+    }
+    if (threadId && presence === "missing") {
+      forgetMissingThreadRoute(threadId, localEnvironmentId);
+    }
     const needsRecovery = shouldStartRememberedRouteRecovery({
       lastThreadRoute,
       availableThreadCount: threadIds.length,
@@ -100,11 +138,11 @@ export function RestoreOrCreateChatRoute({
       availableThreadCount: threadIds.length,
       recoveryState: emptyRestoreRecoveryState,
     });
-    if (!needsRecovery && !holdsFallback && errorMessage === null) {
+    if (!startupThread && !needsRecovery && !holdsFallback) {
       const restorableRoute = resolveRestoreRoute({
         availableSplitViewIds: new Set(splitViewIds),
       });
-      if (restorableRoute) {
+      if (restorableRoute && !restorableRoute.environmentId) {
         void navigate({
           to: "/$threadId",
           params: { threadId: ThreadId.makeUnsafe(restorableRoute.threadId) },
@@ -126,7 +164,6 @@ export function RestoreOrCreateChatRoute({
       if (cancelled) {
         return;
       }
-      setErrorMessage(null);
       if (needsRecovery) {
         const recoveryRun = (emptyRestoreRecoveryRunRef.current += 1);
         setEmptyRestoreRecoveryState("pending");
@@ -136,6 +173,7 @@ export function RestoreOrCreateChatRoute({
         );
         if (result !== "verified-empty") await fallbackDelay;
         if (mountedRef.current && emptyRestoreRecoveryRunRef.current === recoveryRun) {
+          verifiedEmpty.current = result === "verified-empty";
           setEmptyRestoreRecoveryState("done");
         }
         return;
@@ -145,9 +183,11 @@ export function RestoreOrCreateChatRoute({
         return;
       }
 
-      const restorableRoute = resolveRestoreRoute({
-        availableSplitViewIds: new Set(splitViewIds),
-      });
+      const restorableRoute = startupThread
+        ? null
+        : resolveRestoreRoute({
+            availableSplitViewIds: new Set(splitViewIds),
+          });
       if (restorableRoute) {
         if (cancelled) {
           return;
@@ -174,7 +214,7 @@ export function RestoreOrCreateChatRoute({
         return;
       }
 
-      if (cancelled || createFreshChatInFlightRef.current) {
+      if (cancelled || errorMessage !== null || createFreshChatInFlightRef.current) {
         return;
       }
       createFreshChatInFlightRef.current = true;
@@ -183,17 +223,17 @@ export function RestoreOrCreateChatRoute({
       const result: StartContainerChatResult = await createFreshChat().finally(() => {
         createFreshChatInFlightRef.current = false;
       });
-      if (cancelled || result.ok) {
+      if (!mountedRef.current || result.ok) {
         return;
       }
-      setErrorMessage(result.error);
+      setFailure({ message: result.error, homeDir });
     })();
 
     return () => {
       cancelled = true;
     };
   }, [
-    attempt,
+    homeDir,
     createFreshChat,
     emptyRestoreRecoveryState,
     errorMessage,
@@ -201,14 +241,15 @@ export function RestoreOrCreateChatRoute({
     resolveRestoreRoute,
     splitViewIds,
     splitViewsHydrated,
-    threadIds.length,
+    startupThread,
+    threadIds,
     threadsHydrated,
   ]);
 
   return (
     <SplashScreen
       errorMessage={errorMessage}
-      onRetry={errorMessage ? () => setAttempt((value) => value + 1) : null}
+      onRetry={errorMessage ? () => setFailure(null) : null}
     />
   );
 }

@@ -13,6 +13,24 @@ const SIDEBAR_UI_STATE_STORAGE_KEY = "synara:sidebar-ui:v1";
 // Same-tab readers (the Inbox) hear the sidebar's own writes; "storage" events only
 // reach other tabs.
 const sameTabWriteListeners = new Set<() => void>();
+const routeResetListeners = new Set<(state: SidebarUiState) => void>();
+
+/** A mounted sidebar must adopt the cleanup or its next write restores the stale id. */
+export function clearMissingSidebarThreadRoute(
+  threadId: string,
+  localEnvironmentId: string | null,
+): void {
+  const state = readSidebarUiState();
+  const route = state.lastThreadRoute;
+  if (
+    route?.threadId !== threadId ||
+    (route.environmentId && route.environmentId !== localEnvironmentId)
+  )
+    return;
+  const next = { ...state, lastThreadRoute: null };
+  persistSidebarUiState(next);
+  for (const listener of routeResetListeners) listener(next);
+}
 
 export type SidebarUiState = {
   chatSectionExpanded: boolean;
@@ -125,7 +143,8 @@ export function readSidebarUiState(): SidebarUiState {
     const lastThreadRoute =
       parsed.lastThreadRoute &&
       typeof parsed.lastThreadRoute.threadId === "string" &&
-      parsed.lastThreadRoute.threadId.length > 0
+      parsed.lastThreadRoute.threadId.trim().length > 0 &&
+      parsed.lastThreadRoute.threadId === parsed.lastThreadRoute.threadId.trim()
         ? {
             threadId: parsed.lastThreadRoute.threadId,
             ...(typeof parsed.lastThreadRoute.splitViewId === "string" &&
@@ -198,7 +217,11 @@ export function subscribeSidebarUiState(listener: (state: SidebarUiState) => voi
     listener(readSidebarUiState());
   };
   window.addEventListener("storage", handleStorage);
-  return () => window.removeEventListener("storage", handleStorage);
+  routeResetListeners.add(listener);
+  return () => {
+    routeResetListeners.delete(listener);
+    window.removeEventListener("storage", handleStorage);
+  };
 }
 
 let snapshotRaw: string | null | undefined;

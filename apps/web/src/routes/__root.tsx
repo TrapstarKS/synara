@@ -1444,7 +1444,10 @@ function EventRouter() {
   const canvasWorkId = useParams({ strict: false, select: (params) => params.workId ?? null });
   const routeThreadId = useParams({
     strict: false,
-    select: (params) => (params.threadId ? ThreadId.makeUnsafe(params.threadId) : null),
+    // Computer routes have their own peer stream. Never lease or remember a
+    // peer's thread id as a local one, even if both computers have that id.
+    select: (params) =>
+      params.threadId && !params.environmentId ? ThreadId.makeUnsafe(params.threadId) : null,
   });
   const routeSearch = useDiffRouteSearch();
   const activeSplitView = useSplitViewStore(
@@ -1510,25 +1513,16 @@ function EventRouter() {
   const retainedThreadIds = useRetainedThreadDetailIds();
   const threadsHydrated = useStore((store) => store.threadsHydrated);
   const serverThreadIdSet = useMemo(() => new Set(serverThreadIds), [serverThreadIds]);
-  // Pipeline the remembered landing thread's detail subscription alongside
-  // `subscribeShell` when cold-booting onto `/`. Keeping the speculative lease
-  // alive once hydrated (if the thread exists in the shell snapshot) avoids a
-  // drop/resubscribe flicker in the single tick before `RestoreOrCreateChatRoute`
-  // navigates to `/$threadId`.
+  // Open the detail lease in the shell hydration tick only after confirming
+  // that the local thread exists. A peer id can collide with a local id.
   const speculativeRestoredThreadId = useMemo(() => {
-    if (pathname !== "/" || hostThreadIds.length > 0) {
-      return null;
-    }
-    const rememberedThreadId = readSidebarUiState().lastThreadRoute?.threadId?.trim();
-    if (!rememberedThreadId) {
-      return null;
-    }
-    const threadId = ThreadId.makeUnsafe(rememberedThreadId);
-    if (threadsHydrated && !serverThreadIdSet.has(threadId)) {
-      return null;
-    }
-    return threadId;
-  }, [hostThreadIds.length, pathname, serverThreadIdSet, threadsHydrated]);
+    if (!threadsHydrated || pathname !== "/" || hostThreadIds.length > 0) return null;
+    const initial = router.state.location.state.synaraStartupThread;
+    const remembered = initial ?? readSidebarUiState().lastThreadRoute;
+    if (!remembered || ("environmentId" in remembered && remembered.environmentId)) return null;
+    const threadId = ThreadId.makeUnsafe(remembered.threadId);
+    return serverThreadIdSet.has(threadId) ? threadId : null;
+  }, [hostThreadIds.length, pathname, router, serverThreadIdSet, threadsHydrated]);
   const effectiveVisibleThreadIds = useMemo(
     () =>
       speculativeRestoredThreadId
@@ -2142,46 +2136,46 @@ function EventRouter() {
       }),
     );
 
-    // Counts successful socket opens so the first welcome can tell whether the
-    // mount-time bootstrap already subscribed on the connection that sent it.
-    // Requests issued while connecting land on the next open, hence `+ 1`.
-    let transportOpenCount = 0;
+    const beginShellGeneration = () => {
+      shellSubscriptionGeneration += 1;
+      shellSnapshotSequence = -1;
+      pendingShellEvents = [];
+      if (shellSnapshotFallbackTimer !== null) {
+        window.clearTimeout(shellSnapshotFallbackTimer);
+      }
+      scheduleShellSnapshotFallback(shellSubscriptionGeneration);
+      return shellSubscriptionGeneration;
+    };
+
+    // WsTransport restores its desired streams once per socket. Reset the
+    // renderer fences before their snapshots arrive, without taking the same
+    // leases away from the transport again when its welcome follows.
+    let hasOpened = false;
     let transportOpen = false;
+    let awaitingConnectionWelcome = true;
     const unsubTransportOpenCount = addWsTransportStateListener(
       (state) => {
         if (state === "open" && !transportOpen) {
-          transportOpenCount += 1;
-          // Boot hydrates from subscribeConfig. A reconnect must replace any
-          // config left in React Query from the previous socket.
-          if (transportOpenCount > 1) {
+          awaitingConnectionWelcome = true;
+          if (hasOpened) {
+            beginShellGeneration();
+            for (const id of threadStates.subscribedThreadIds()) beginThreadSubscription(id);
             void refreshServerConfigAfterTransportOpen(queryClient).catch(() => undefined);
           }
+          hasOpened = true;
         }
         transportOpen = state === "open";
       },
       { replayCurrent: true },
     );
-    const currentTransportConnection = () =>
-      transportOpen ? transportOpenCount : transportOpenCount + 1;
-    let scopedSubscriptionConnection: number | null = null;
-    let awaitingInitialWelcome = true;
 
     let scopedSubscriptionRefresh: Promise<void> | null = null;
     const ensureScopedSubscriptions = () => {
       if (scopedSubscriptionRefresh) {
         return scopedSubscriptionRefresh;
       }
-      scopedSubscriptionConnection = currentTransportConnection();
-      shellSubscriptionGeneration += 1;
-      const generation = shellSubscriptionGeneration;
-      if (shellSnapshotFallbackTimer !== null) {
-        window.clearTimeout(shellSnapshotFallbackTimer);
-        shellSnapshotFallbackTimer = null;
-      }
-      scheduleShellSnapshotFallback(generation);
+      const generation = beginShellGeneration();
       const refresh = (async () => {
-        shellSnapshotSequence = -1;
-        pendingShellEvents = [];
         // Pipeline shell and active-thread subscriptions concurrently so the
         // initial transcript streams alongside the sidebar snapshot instead of
         // waiting an extra round trip.
@@ -2898,7 +2892,7 @@ function EventRouter() {
         // When cold-booting onto `/`, kick off the remembered-thread route
         // transition in the same tick as shell+thread hydration so React mounts
         // Sidebar and ChatView in one commit instead of rendering `/` first.
-        if (pathnameRef.current === "/") {
+        if (pathnameRef.current === "/" && !router.state.location.state.synaraStartupThread) {
           const rawSearch = window.location.hash.includes("?")
             ? window.location.hash.slice(window.location.hash.indexOf("?"))
             : window.location.search;
@@ -3383,13 +3377,10 @@ function EventRouter() {
           studioWorkspaceRoot: payload.studioWorkspaceRoot,
           groupsWorkspaceRoot: payload.groupsWorkspaceRoot,
         });
-        // The first welcome of the connection the mount-time bootstrap already
-        // subscribed on carries nothing new. Resubscribing would interrupt the open
-        // chat's snapshot and load it twice; later welcomes still resynchronize.
-        const coveredByBootstrap =
-          awaitingInitialWelcome && scopedSubscriptionConnection === currentTransportConnection();
-        awaitingInitialWelcome = false;
-        if (coveredByBootstrap) {
+        // Later welcomes on the same open connection still request a full resync.
+        const coveredByTransport = awaitingConnectionWelcome;
+        awaitingConnectionWelcome = false;
+        if (coveredByTransport) {
           await scopedSubscriptionRefresh;
         } else {
           await ensureScopedSubscriptions();
@@ -3403,7 +3394,7 @@ function EventRouter() {
         }
         setProjectExpanded(payload.bootstrapProjectId, true);
 
-        if (pathnameRef.current !== "/") {
+        if (pathnameRef.current !== "/" || router.state.location.state.synaraStartupThread) {
           return;
         }
         if (handledBootstrapThreadIdRef.current === payload.bootstrapThreadId) {

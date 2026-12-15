@@ -17,7 +17,6 @@ import {
   bootstrapExecutionContext,
   prefetchLocalStartupStreams,
 } from "./lib/hosts/connectionClients";
-import { readSidebarUiState } from "./components/Sidebar.uiState";
 import { deactivateHost } from "./lib/hosts/activeHost";
 import { bootstrapSignedOutScreen } from "./authSignedOut";
 import { bootstrapPairingSession } from "./pairingBootstrap";
@@ -58,21 +57,6 @@ function preloadBootAssets(): void {
     }
   }
   head.append(fragment);
-}
-
-// The thread the app will open first: the remembered one when booting onto `/` (the app
-// restores it) or onto that thread's own route. Mirrors `speculativeRestoredThreadId`.
-function readStartupThreadId(): string | null {
-  const remembered = readSidebarUiState().lastThreadRoute?.threadId?.trim();
-  if (!remembered) return null;
-  // The desktop app uses hash history: no hash yet is the root route.
-  const usesHashHistory = !/^https?:$/.test(window.location.protocol);
-  const path = usesHashHistory
-    ? window.location.hash.startsWith("#/")
-      ? window.location.hash.slice(1).split("?")[0]
-      : "/"
-    : window.location.pathname;
-  return path === "/" || path === `/${remembered}` ? remembered : null;
 }
 
 if (!bootstrapSignedOutScreen()) {
@@ -130,7 +114,8 @@ if (!bootstrapSignedOutScreen()) {
               );
               clearLegacyActiveHost();
             } else {
-              prefetchLocalStartupStreams(readStartupThreadId());
+              // A persisted id is not proof of a live thread. Pipeline the shell only.
+              prefetchLocalStartupStreams(null);
             }
           }
           return migrateLocalComposerImageBlobs();

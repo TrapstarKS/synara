@@ -61,14 +61,14 @@ export function isStreamRetryTimerField(field: StreamRetryField): field is Strea
  * - admission: explicit (re)subscribe, reconnect, trip and dispose. Clears the
  *   in-place restart timer and the six admission/in-place counters, never the
  *   completion state (that has its own reset).
- * - completion: explicit (re)subscribe, reconnect, trip and dispose. Clears only
+ * - completion: explicit (re)subscribe, trip and dispose. Clears only
  *   the unexpected-completion timer and counter.
  * - streamStart: a stream (re)starts; only pending timers are cancelled.
  * - streamEvent: a stream delivered an item; the four admission counters reset.
  *   The overflow and file-watch budgets renew only after a stable lifetime.
  * - streamFailure: a stream failed; the completion backoff restarts.
  * - stop / stopKeepingAdmission: stopStream with and without
- *   `resetCapacityRetry: false` (a restart that keeps its admission backoff).
+ *   `resetCapacityRetry: false` (a restart that keeps its admission and completion backoff).
  */
 export const STREAM_RETRY_RESETS = {
   admission: {
@@ -144,7 +144,7 @@ export const STREAM_RETRY_RESETS = {
     resnapshot: false,
     projectFileWatch: false,
     overflow: false,
-    completion: true,
+    completion: false,
     admissionTimer: true,
     completionTimer: true,
   },

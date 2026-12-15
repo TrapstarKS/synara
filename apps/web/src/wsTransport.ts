@@ -969,6 +969,7 @@ const DEFAULT_STREAM_CAPACITY_RETRY_MS = 1_000;
 const MAX_STREAM_CAPACITY_RETRY_MS = 10_000;
 const INITIAL_UNEXPECTED_STREAM_COMPLETION_RETRY_MS = 100;
 const MAX_UNEXPECTED_STREAM_COMPLETION_RETRY_MS = 5_000;
+const MAX_THREAD_COMPLETION_RETRIES = 6;
 const STABLE_STREAM_LIFETIME_MS = 10_000;
 const PROJECT_FILE_WATCH_FAILED_ERROR_CODE = "PROJECT_FILE_WATCH_FAILED";
 const INITIAL_PROJECT_FILE_WATCH_RETRY_MS = 500;
@@ -2609,7 +2610,11 @@ export class WsTransport {
     this.sessionVersion += 1;
     const oldResources = this.takeCurrentRuntime();
     this.resetAllStreamCapacityRetries();
-    this.resetAllStreamCompletionRetries();
+    // Cancel callbacks owned by the detached socket. Keep completion counts
+    // so another short-lived session cannot restart the delay at 100 ms.
+    for (const key of this.streamCompletionRetryTimers.keys()) {
+      this.clearStreamCompletionRetryTimer(key);
+    }
     this.resetStartupPrefetch();
     for (const cleanup of this.streamCleanups.values()) cleanup();
     this.streamCleanups.clear();
@@ -2701,7 +2706,7 @@ export class WsTransport {
     resetAllStreamRetries((field) => this.streamRetryMap(field), "completion", clearWindowTimeout);
   }
 
-  private scheduleUnexpectedStreamCompletionReconnect(
+  private scheduleUnexpectedStreamRecovery(
     key: string,
     streamSessionVersion: number,
     streamStartedAt: number,
@@ -2719,8 +2724,19 @@ export class WsTransport {
         ? 0
         : (this.streamCompletionRetries.get(key) ?? 0);
     const attempt = previousAttempt + 1;
-    this.streamCompletionRetries.set(key, attempt);
     this.clearStreamCompletionRetryTimer(key);
+    const threadId = threadIdFromStreamKey(key);
+    if (threadId !== null && previousAttempt >= MAX_THREAD_COMPLETION_RETRIES) {
+      if (this.threadSubscriptions.has(threadId)) {
+        this.emitThreadStreamFailure({
+          threadId,
+          code: "THREAD_STREAM_CLOSED",
+          error: new Error("Thread stream repeatedly closed before it stabilized."),
+        });
+      }
+      return;
+    }
+    this.streamCompletionRetries.set(key, attempt);
 
     const timeoutId = window.setTimeout(() => {
       if (this.streamCompletionRetryTimers.get(key) !== timeoutId) return;
@@ -2730,6 +2746,13 @@ export class WsTransport {
         this.sessionVersion !== streamSessionVersion ||
         this.streamCleanups.has(key)
       ) {
+        return;
+      }
+
+      // Replacing a thread lease ends just that stream successfully. Do not
+      // tear down a healthy shell or re-open every other thread with it.
+      if (threadId !== null) {
+        if (this.threadSubscriptions.has(threadId)) restart();
         return;
       }
 
@@ -3279,6 +3302,16 @@ export class WsTransport {
   private resetStartupPrefetch(): void {
     this.clearPrefetchTimers();
     this.shellPrefetch = null;
+    const prefetch = this.threadPrefetch;
+    if (
+      prefetch &&
+      !prefetch.claimed &&
+      this.threadSubscriptions.get(prefetch.threadId) === prefetch.input
+    ) {
+      // Its expiry timer is about to go away. Only a claimed lease may
+      // survive into the next session's restore loop.
+      this.threadSubscriptions.delete(prefetch.threadId);
+    }
     this.dropThreadPrefetch();
   }
 
@@ -3561,7 +3594,7 @@ export class WsTransport {
             return;
           }
           if (Exit.isSuccess(exit) && restart) {
-            this.scheduleUnexpectedStreamCompletionReconnect(
+            this.scheduleUnexpectedStreamRecovery(
               key,
               streamSessionVersion,
               streamStartedAt,

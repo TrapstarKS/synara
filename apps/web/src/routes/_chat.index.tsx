@@ -6,7 +6,7 @@
 // Depends on: the shared restore/create route surface plus the home-chat new-chat handler.
 
 import { SpaceId, type ProjectId } from "@synara/contracts";
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, useLocation, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 
 import { MATES_ON } from "../betaFeatures";
@@ -43,9 +43,10 @@ function ChatIndexRouteView() {
   const { handleNewChat } = useHandleNewChat();
   const landingSpaceKey = Route.useSearch({ select: (search) => search.space });
   const navigate = useNavigate();
+  const startupThread = useLocation({ select: (location) => location.state.synaraStartupThread });
   // Read once: the Mates page the window was on when it closed (a Space landing is not a launch).
   const [matesPage] = useState(() =>
-    MATES_ON && landingSpaceKey === undefined ? readMatesPageMemory() : null,
+    MATES_ON && !startupThread && landingSpaceKey === undefined ? readMatesPageMemory() : null,
   );
   useEffect(() => {
     if (matesPage) void navigate({ to: "/mates", search: matesPage, replace: true });
@@ -125,6 +126,7 @@ function ChatIndexRouteView() {
 
   return (
     <RestoreOrCreateChatRoute
+      startupThread={startupThread}
       resolveRestoreRoute={resolveRestoreRoute}
       createFreshChat={createFreshChat}
     />

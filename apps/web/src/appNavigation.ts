@@ -15,11 +15,13 @@ import {
 import { useEffect, useState } from "react";
 
 import { isElectron } from "./env";
+import type { DiffRouteSearch } from "./diffRouteSearch";
 
 type RouterHistory = ReturnType<typeof createBrowserHistory>;
 type HistorySubscriberEvent = Parameters<Parameters<RouterHistory["subscribe"]>[0]>[0];
 type HistorySubscriberAction = HistorySubscriberEvent["action"];
 
+export const LAST_ROUTE_KEY = "last-route:v1";
 const HISTORY_STATE_INDEX_KEY = "__TSR_index";
 
 function createAppHistory(): RouterHistory {
@@ -45,8 +47,9 @@ function createAppHistory(): RouterHistory {
       history.location,
       history.location.state.synaraExecution,
       scope,
-      executionSessionStorage.getItem("last-route:v1"),
+      executionSessionStorage.getItem(LAST_ROUTE_KEY),
     ),
+    { synaraInitialEntry: true },
   );
   history.flush();
   history.subscribe(() => {
@@ -54,7 +57,11 @@ function createAppHistory(): RouterHistory {
       history.replace("/");
       return;
     }
-    executionSessionStorage.setItem("last-route:v1", history.location.href);
+    // A pending restore lives on "/" until the first shell snapshot arrives.
+    // Do not replace the remembered URL with that temporary landing.
+    if (!history.location.state.synaraStartupThread) {
+      executionSessionStorage.setItem(LAST_ROUTE_KEY, history.location.href);
+    }
   });
   return history;
 }
@@ -177,5 +184,7 @@ export function useAppNavigationState(): AppNavigationState {
 declare module "@tanstack/react-router" {
   interface HistoryState {
     synaraExecution?: string;
+    synaraInitialEntry?: boolean;
+    synaraStartupThread?: { threadId: string; search: DiffRouteSearch };
   }
 }

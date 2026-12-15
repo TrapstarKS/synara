@@ -3,7 +3,7 @@
 // Layer: Route container
 
 import { type ProjectId, ThreadId } from "@synara/contracts";
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 
 import {
@@ -237,5 +237,19 @@ function ChatThreadRouteContent() {
 
 export const Route = createFileRoute("/_chat/$threadId")({
   validateSearch: (search) => parseDiffRouteSearch(search),
+  beforeLoad: ({ location, params, search }) => {
+    // Only the initial history entry (including a desktop hash or scoped
+    // session restore) waits at home. Normal in-app navigation is unchanged.
+    if (location.state.synaraInitialEntry) {
+      if (!params.threadId.trim() || params.threadId.trim() !== params.threadId) {
+        throw redirect({ to: "/", replace: true });
+      }
+      throw redirect({
+        to: "/",
+        replace: true,
+        state: { synaraStartupThread: { threadId: params.threadId, search } },
+      });
+    }
+  },
   component: ChatThreadRouteView,
 });

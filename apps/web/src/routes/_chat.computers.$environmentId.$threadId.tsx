@@ -9,7 +9,7 @@
 // Depends on: the environment registry (peers), the per-environment API provider and peer
 //             subscriptions, and the chat route restore policy.
 
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, useLocation, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 
 import {
@@ -33,6 +33,7 @@ import { useStore } from "../store";
 function ComputerThreadRouteView() {
   const { environmentId, threadId } = Route.useParams();
   const navigate = useNavigate();
+  const initialEntry = useLocation({ select: (location) => location.state.synaraInitialEntry });
   const peers = useEnvironmentRegistry((state) => state.peers);
   const registeredLocalEnvironmentId = useEnvironmentRegistry(
     (state) => state.local?.environmentId ?? null,
@@ -67,7 +68,12 @@ function ComputerThreadRouteView() {
 
   useEffect(() => {
     if (target === "local-thread") {
-      void navigate({ to: "/$threadId", params: { threadId }, replace: true });
+      void navigate({
+        to: "/$threadId",
+        params: { threadId },
+        replace: true,
+        ...(initialEntry ? { state: { synaraInitialEntry: true } } : {}),
+      });
       return;
     }
     if (target === "fallback-local") {
@@ -75,7 +81,7 @@ function ComputerThreadRouteView() {
       markRouteEnvironmentUnavailable(environmentId);
       void navigate({ to: "/", replace: true });
     }
-  }, [environmentId, navigate, target, threadId]);
+  }, [environmentId, initialEntry, navigate, target, threadId]);
 
   if (target !== "peer") return <SplashScreen />;
   return (

@@ -1,5 +1,6 @@
 import { markPendingTurnDispatch, clearPendingTurnDispatch } from "../pendingTurnDispatch";
 import "../index.css";
+import { emitWsTransportState } from "../wsTransportEvents";
 
 import {
   ApprovalRequestId,
@@ -560,15 +561,20 @@ function useFakePollingClock() {
 async function mountApp(options?: {
   routeThreadId?: ThreadId;
   initialPath?: string;
+  restoreInitialEntry?: boolean;
   waitForThreadId?: ThreadId | null;
   requireSyncedThread?: boolean;
 }): Promise<{ router: ReturnType<typeof getRouter>; cleanup: () => Promise<void> }> {
   const host = createFullscreenTestHost();
 
   const routeThreadId = options?.routeThreadId ?? THREAD_ID;
-  const router = getRouter(
-    createMemoryHistory({ initialEntries: [options?.initialPath ?? `/${routeThreadId}`] }),
-  );
+  const history = createMemoryHistory({
+    initialEntries: [options?.initialPath ?? `/${routeThreadId}`],
+  });
+  if (options?.restoreInitialEntry) {
+    history.replace(history.location.href, { synaraInitialEntry: true });
+  }
+  const router = getRouter(history);
   const screen = await render(<RouterProvider router={router} />, { container: host });
 
   try {
@@ -1180,6 +1186,52 @@ describe("EventRouter scoped orchestration sync", () => {
       // The first welcome must not restart the open chat's stream: that would
       // interrupt its snapshot and load the whole transcript a second time.
       await new Promise((resolve) => window.setTimeout(resolve, 200));
+      expect(subscribeThreadRequestCountById.get(THREAD_ID)).toBe(1);
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("validates a restored URL before opening the saved thread once", async () => {
+    const mounted = await mountApp({ restoreInitialEntry: true });
+    try {
+      await vi.waitFor(() => expect(mounted.router.state.location.pathname).toBe(`/${THREAD_ID}`));
+      expect(subscribeThreadRequestCountById.get(THREAD_ID)).toBe(1);
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("never leases a deleted thread from a restored URL", async () => {
+    const gone = ThreadId.makeUnsafe("deleted-on-another-device");
+    const mounted = await mountApp({
+      routeThreadId: gone,
+      waitForThreadId: null,
+      restoreInitialEntry: true,
+    });
+    try {
+      await vi.waitFor(() => expect(mounted.router.state.location.pathname).not.toBe(`/${gone}`));
+      expect(subscribeThreadRequestCountById.has(gone)).toBe(false);
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("leaves restored subscriptions alone on the first welcome of a new socket", async () => {
+    const mounted = await mountApp();
+    try {
+      emitWsTransportState("connecting");
+      emitWsTransportState("open");
+      sendServerWelcomePush();
+      sendThreadEventPush(resumedThreadEvent());
+      await vi.waitFor(() =>
+        expect(
+          getThreadFromState(useStore.getState(), THREAD_ID)?.messages.some(
+            (message) => message.text === "Resumed from the applied cursor",
+          ),
+        ).toBe(true),
+      );
+      expect(subscribeShellRequestCount).toBe(1);
       expect(subscribeThreadRequestCountById.get(THREAD_ID)).toBe(1);
     } finally {
       await mounted.cleanup();

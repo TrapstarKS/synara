@@ -166,6 +166,17 @@ describe("Sidebar.uiState", () => {
     });
   });
 
+  it.each([" ", " invalid", "invalid "])("ignores an invalid restored thread id %j", (threadId) => {
+    window.localStorage.setItem(
+      "synara:sidebar-ui:v1",
+      JSON.stringify({ lastThreadRoute: { threadId }, activityViewEnabled: true }),
+    );
+    expect(readSidebarUiState()).toMatchObject({
+      lastThreadRoute: null,
+      activityViewEnabled: true,
+    });
+  });
+
   it("round-trips the environment of a remembered peer thread route", () => {
     persistSidebarUiState({
       ...readSidebarUiState(),
