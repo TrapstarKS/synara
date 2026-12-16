@@ -14,6 +14,7 @@ export function useArtifactPage(
   const { data: config } = useQuery(serverConfigQueryOptions());
   const access = config?.artifacts;
   const granted = access?.access === "granted";
+  const canEdit = access?.canEdit ?? granted;
   const scope = access?.scope ?? "";
   const local = site.format === "website";
   const target = { threadId, artifactId, revision: site.visualId };
@@ -27,12 +28,12 @@ export function useArtifactPage(
     queryFn: async () => {
       const result = await ensureNativeApi().orchestration.artifact({
         ...target,
-        action: granted ? "preview" : "export",
+        action: canEdit ? "preview" : "export",
       });
       if (!result.html) throw new Error("Missing artifact");
       return { html: result.html, title: result.title };
     },
-    enabled: enabled && !local && (granted || !!access?.signedIn),
+    enabled: enabled && !local && (canEdit || !!access?.signedIn),
     // The scope key already isolates accounts and revisions; keep rendered HTML warm across scrolls instead of refetching and retranspiling.
     gcTime: 5 * 60_000,
     staleTime: Infinity,
@@ -44,6 +45,7 @@ export function useArtifactPage(
     title: local ? site.title : (managed.data?.title ?? site.title),
     local,
     granted,
+    canEdit,
     scope,
     signedIn: granted || !!access?.signedIn,
     ready: !!access,

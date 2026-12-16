@@ -353,10 +353,15 @@ Select **Comment on an element**, click the part you want to change, and choose
 
 The agent creates a private draft using `synara_write_artifact`. It can read the
 current revision with `synara_read_artifact` and supply that revision when editing.
-Drafts belong to the chat, account, workspace and execution host. Use a single
-self-contained HTML file with inline CSS and scripts, or JSX defining `App` with
-the supplied React runtime. External assets, packages and network requests are
-blocked. The draft limit is 256 KiB including JSON escaping.
+Drafts belong to the chat, workspace and execution host. The fork’s desktop
+build with local features enabled supports creating, converting, editing and
+commenting on private drafts without Alto. Signed-out drafts stay in the local
+profile and are visible again when you sign out. Each signed-in account has
+its own separate drafts. Publishing always requires a signed-in Alto account.
+
+Use a single self-contained HTML file with inline CSS and scripts, or JSX
+defining `App` with the supplied React runtime. External assets, packages and
+network requests are blocked. The draft limit is 256 KiB including JSON escaping.
 
 **Share → Publish page** uploads the displayed revision to the
 [account service](../apps/api/README.md#artifact-publications). Hosted links use
@@ -385,9 +390,9 @@ WebSockets and form submissions are unavailable. A live server is never
 published. To share a result, ask for a self-contained website in chat.
 
 If Alto expires, signed-in creators can still open and export their local copy
-and revoke a link. Editing an Artifact, commenting and publishing require Alto.
-Public hosting pauses after the renewal grace period and resumes when the
-account regains access, unless the creator revoked the link.
+and revoke a link. Outside the fork’s local desktop build, editing and commenting
+require Alto. Public hosting pauses after the renewal grace period and resumes
+when the account regains access, unless the creator revoked the link.
 
 ### Inline visuals
 

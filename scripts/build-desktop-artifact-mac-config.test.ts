@@ -56,13 +56,13 @@ describe("createDesktopPlatformBuildConfig", () => {
     assert.deepStrictEqual(linux.linux?.desktop, { entry: { StartupWMClass: "synara-remote" } });
   });
 
-  it("keeps app-authored Chinese permission descriptions out of Stable bundles", () => {
+  it("includes all supported permission descriptions in every macOS bundle", () => {
     for (const flavor of SYNARA_PACKAGED_DESKTOP_FLAVORS) {
       const config = createDesktopPlatformBuildConfig({ platform: "mac", target: "dir", flavor });
       const folders = config.extraFiles?.map((entry) => entry.to);
       assert.ok(folders?.includes("Resources/en.lproj"));
       assert.ok(folders?.includes("Resources/es.lproj"));
-      assert.equal(folders?.includes("Resources/zh-Hans.lproj"), flavor !== "production");
+      assert.ok(folders?.includes("Resources/zh-Hans.lproj"));
     }
   });
 
@@ -238,6 +238,7 @@ describe("createDesktopPlatformBuildConfig", () => {
         to: MAC_ICON_ASSETS_CAR_BUNDLE_PATH,
       },
       { from: "apps/desktop/resources/localizations/en.lproj", to: "Resources/en.lproj" },
+      { from: "apps/desktop/resources/localizations/zh-Hans.lproj", to: "Resources/zh-Hans.lproj" },
       { from: "apps/desktop/resources/localizations/es.lproj", to: "Resources/es.lproj" },
     ]);
     assert.equal(MAC_ICON_ASSETS_CAR_STAGE_PATH, "apps/desktop/resources/Assets.car");

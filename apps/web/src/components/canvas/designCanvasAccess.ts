@@ -4,7 +4,7 @@ import { serverConfigQueryOptions } from "~/lib/serverReactQuery";
 
 export type DesignCanvasAccessState = "granted" | "locked" | "pending";
 
-/** The server enforces Pro; this only picks what to show, and missing access reads as locked. */
+/** The execution host decides access. Missing access reads as locked. */
 export function designCanvasAccessFromConfig(
   config: Pick<ServerConfig, "designCanvas"> | undefined,
 ): DesignCanvasAccessState {

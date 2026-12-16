@@ -10,12 +10,9 @@ afterEach(() => {
   setLanguagePreference("system");
 });
 
-it.each([
-  ["synara:", "en", ["en", "es"]],
-  ["synara-beta:", "zh-CN", ["en", "zh-CN", "es"]],
-] as const)(
-  "enforces the hosting desktop locale gate at bootstrap and later changes (%s)",
-  async (protocol, expected, choices) => {
+it.each(["synara:", "synara-remote:"])(
+  "restores Chinese at bootstrap and supports live language changes (%s)",
+  async (protocol) => {
     vi.stubEnv("DEV", false);
     const events = new EventTarget();
     const setNativePreference = vi.fn(async () => {});
@@ -43,26 +40,21 @@ it.each([
     const decoded = Schema.decodeUnknownSync(AppSettingsSchema)(JSON.parse(raw));
     const dispose = runtime.initializeI18n();
     try {
-      expect(runtime.getFormatLocale()).toBe(expected);
-      expect(setNativePreference).toHaveBeenLastCalledWith(
-        protocol === "synara:" ? "system" : "zh-CN",
-      );
-      expect(picker.UI_LOCALES).toEqual(choices);
+      expect(runtime.getFormatLocale()).toBe("zh-CN");
+      expect(setNativePreference).toHaveBeenLastCalledWith("zh-CN");
+      expect(picker.UI_LOCALES).toEqual(["en", "zh-CN", "es"]);
       expect(decoded).toMatchObject(stored);
-      expect(picker.resolveLanguagePreference(decoded.language)).toBe(
-        protocol === "synara:" ? "system" : "zh-CN",
-      );
-      expect(picker.AVAILABLE_LANGUAGE_PREFERENCES).toEqual(["system", ...choices]);
+      expect(picker.resolveLanguagePreference(decoded.language)).toBe("zh-CN");
+      expect(picker.AVAILABLE_LANGUAGE_PREFERENCES).toEqual(["system", "en", "zh-CN", "es"]);
       runtime.setLanguagePreference("zh-CN");
-      expect(runtime.getFormatLocale()).toBe(expected);
+      expect(runtime.getFormatLocale()).toBe("zh-CN");
       expect(localStorage.getItem(APP_SETTINGS_STORAGE_KEY)).toBe(raw);
-      vi.stubGlobal("navigator", { languages: ["zh-CN", "es-MX"] });
+      vi.stubGlobal("navigator", { languages: ["es-MX", "zh-CN"] });
       events.dispatchEvent(new Event("languagechange"));
-      expect(runtime.getFormatLocale()).toBe(protocol === "synara:" ? "es" : "zh-CN");
-      expect(setNativePreference).toHaveBeenLastCalledWith(
-        protocol === "synara:" ? "system" : "zh-CN",
-      );
-      if (protocol === "synara:") expect(setNativePreference).not.toHaveBeenCalledWith("zh-CN");
+      expect(runtime.getFormatLocale()).toBe("zh-CN");
+      expect(setNativePreference).toHaveBeenLastCalledWith("zh-CN");
+      runtime.setLanguagePreference("system");
+      expect(runtime.getFormatLocale()).toBe("es");
       runtime.setLanguagePreference("en");
       expect(runtime.t("workspace:toast_settings")).toBe("Settings");
       runtime.setLanguagePreference("es");

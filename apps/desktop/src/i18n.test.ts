@@ -9,15 +9,15 @@ import {
 afterEach(() => initializeDesktopI18n("system", () => "en-US"));
 
 describe("native interface language", () => {
-  it("blocks restored, requested and System Chinese in Stable while Beta can activate it", () => {
+  it("supports restored, requested and System Chinese in Stable and Remote", () => {
     initializeDesktopI18n("zh-CN", () => ["zh-CN", "es-MX"], "production");
-    expect(t("desktop:settings")).toBe("Ajustes...");
+    expect(t("desktop:settings")).toBe("设置…");
     setDesktopLanguagePreference("system");
-    expect(t("desktop:settings")).toBe("Ajustes...");
+    expect(t("desktop:settings")).toBe("设置…");
     setDesktopLanguagePreference("en");
     expect(t("desktop:settings")).toBe("Settings...");
     setDesktopLanguagePreference("zh-CN");
-    expect(t("desktop:settings")).toBe("Ajustes...");
+    expect(t("desktop:settings")).toBe("设置…");
     setDesktopLanguagePreference("es");
     expect(t("desktop:settings")).toBe("Ajustes...");
     initializeDesktopI18n("zh-CN", () => "en-US", "remote");

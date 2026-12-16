@@ -468,7 +468,6 @@ export const makeChatRecapService = (options?: {
 export const ChatRecapServiceLive = Layer.effect(
   ChatRecapService,
   Effect.gen(function* () {
-    // Alto everywhere but Canary and Dev (Mates in the fork use mates.enabled instead).
     const service = yield* makeChatRecapService({
       access: Effect.suspend(() =>
         requiresServerAltoForChatRecaps()

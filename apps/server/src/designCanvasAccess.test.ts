@@ -79,6 +79,21 @@ describe("design canvas access", () => {
       ).toBe(false);
   });
 
+  it("allows local desktop design without changing account access or other hosts", () => {
+    vi.stubEnv(SYNARA_DESKTOP_BUNDLE_ID_ENV, SYNARA_PRODUCTION_BUNDLE_ID);
+    vi.stubEnv(DESIGN_CANVAS_OPT_IN_ENV, "");
+    vi.stubEnv("SYNARA_LOCAL_DESKTOP_FEATURES", "1");
+    vi.stubEnv("SYNARA_MODE", "web");
+    expect(isDesignCanvasEnabled()).toBe(false);
+    vi.stubEnv("SYNARA_MODE", "desktop");
+    expect(designCanvasAccess()).toEqual({ access: "granted" });
+    vi.stubEnv(SYNARA_DESKTOP_BUNDLE_ID_ENV, SYNARA_REMOTE_BUNDLE_ID);
+    expect(isDesignCanvasEnabled()).toBe(false);
+    vi.stubEnv(SYNARA_DESKTOP_BUNDLE_ID_ENV, SYNARA_PRODUCTION_BUNDLE_ID);
+    vi.stubEnv("SYNARA_LOCAL_DESKTOP_FEATURES", "0");
+    expect(isDesignCanvasEnabled()).toBe(false);
+  });
+
   it("is locked with nothing registered, and follows Synara Pro on Stable and Remote", () => {
     vi.stubEnv(DESIGN_CANVAS_OPT_IN_ENV, "");
     expect(isDesignCanvasEnabled()).toBe(false);

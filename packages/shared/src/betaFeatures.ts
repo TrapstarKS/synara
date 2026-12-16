@@ -38,29 +38,15 @@ export const NATIVE_EDITOR_BETA_FEATURE = "native-editor";
  */
 export const MATES_BETA_FEATURE = "mates";
 
-/**
- * Notch island (all builds, macOS): agent status at the MacBook notch (or a
- * top-center pill on other displays), drawn by the AppSnap helper's
- * `--island` mode. Desktop main is the gate; the island itself needs Synara Alto.
- */
+// The macOS island is available to every flavor. Builds with billing check the account.
 export const NOTCH_ISLAND_BETA_FEATURE = "notch-island";
 
-/**
- * Canvas (Stable and Beta): the design canvas destination, its chat cards and side pane, the
- * `canvas.*` RPCs, the `synara_*canvas*` agent tools and the per-turn canvas context. Not a
- * flavor gate: the server unlocks it per signed-in account with Synara Pro (see
- * `apps/server/src/designCanvasAccess.ts`).
- */
+// The execution host decides Canvas access in designCanvasAccess.ts.
 export const DESIGN_CANVAS_BETA_FEATURE = "design-canvas";
 
 export const SSH_HOSTS_BETA_FEATURE = "ssh-hosts";
 
-/**
- * Inbox chat recaps (Stable and Beta, with a Beta label): the short AI recap the server writes
- * when a chat's turn ends, its `inbox_chat_recaps` table, the `inbox.recaps.*` RPCs and the Inbox
- * chat where they arrive as messages. Not Beta-only: the server requires Synara Alto on every
- * host but Canary and Dev (requiresServerAltoForChatRecaps in apps/server/src/mates/matesGate.ts).
- */
+// Local chat recaps and account-saved Inbox history have separate gates.
 export const CHAT_RECAPS_BETA_FEATURE = "chat-recaps";
 
 export const QUICK_CHAT_BETA_FEATURE = "quick-chat";
@@ -72,7 +58,6 @@ export const CHINESE_UI_BETA_FEATURE = "chinese-ui";
 export const BETA_ONLY_FEATURES: readonly BetaOnlyFeature[] = [
   "accountProfileSync",
   ACCOUNT_INBOX_BETA_FEATURE,
-  CHINESE_UI_BETA_FEATURE,
 ];
 
 export function isBetaFeatureEnabled(

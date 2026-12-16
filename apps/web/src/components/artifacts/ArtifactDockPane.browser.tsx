@@ -98,12 +98,12 @@ afterEach(() => {
   useComposerDraftStore.setState(useComposerDraftStore.getInitialState(), true);
   vi.restoreAllMocks();
 });
-async function mount(granted = true, signedIn = granted) {
+async function mount(granted = true, signedIn = granted, canEdit?: boolean) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
   client.setQueryData(["server", "config"], {
-    artifacts: { access: granted ? "granted" : "locked", signedIn, ownerScope },
+    artifacts: { access: granted ? "granted" : "locked", signedIn, canEdit, ownerScope },
   });
   return render(
     <QueryClientProvider client={client}>
@@ -435,6 +435,18 @@ it("converts in place and shows published status only after Publish page", async
   await page.getByRole("button", { name: "Revoke link" }).click();
   await expect.element(page.getByText("Artifact · Private")).toBeVisible();
 });
+it("previews and comments on signed-out desktop drafts without contacting hosting", async () => {
+  await mount(false, false, true);
+  await expect.element(page.getByRole("button", { name: "Comment on an element" })).toBeVisible();
+  expect(page.getByRole("button", { name: "Share" }).query()).toBeNull();
+  expect(rpc).toHaveBeenCalledExactlyOnceWith({
+    threadId,
+    artifactId,
+    revision,
+    action: "preview",
+  });
+});
+
 it("allows export after expiry while disabling commenting and publication", async () => {
   await mount(false, true);
   await expect.element(page.getByRole("button", { name: "Export HTML" })).toBeVisible();

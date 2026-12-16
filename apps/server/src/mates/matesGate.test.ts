@@ -10,13 +10,14 @@ import {
   type ProEntitlementSource,
 } from "../proEntitlementRegistry";
 
-const state = vi.hoisted(() => ({ flavor: "production" as string, groups: true }));
+const state = vi.hoisted(() => ({ flavor: "production" as string, groups: true, local: false }));
 
 vi.mock("../betaFeatureGate", () => ({
   get SERVER_DESKTOP_FLAVOR() {
     return state.flavor;
   },
   isServerBetaFeatureEnabled: () => true,
+  isLocalDesktopBuild: () => state.local,
 }));
 
 vi.mock("../projectAgent/groupsBetaGate", () => ({
@@ -192,12 +193,22 @@ function fakeMonitor(initial: ProEntitlement) {
   };
 }
 
-describe("chat recaps keep the upstream Alto rule", () => {
+describe("chat recap access", () => {
   beforeEach(() => {
     state.flavor = "production";
   });
   afterEach(() => {
     registerProEntitlement(undefined);
+  });
+
+  it("allows local desktop recaps without granting account access", () => {
+    try {
+      state.local = true;
+      expect(requiresServerAltoForChatRecaps()).toBe(false);
+      expect(proRegistry.currentProEntitlement().pro).toBe(false);
+    } finally {
+      state.local = false;
+    }
   });
 
   it.each(["canary", "development"])("leaves chat recaps free on the %s flavor", (flavor) => {

@@ -1,14 +1,14 @@
 # Synara Design
 
 Canvas is a design surface where coding agents create and revise static HTML designs
-that the user edits beside the chat. It ships in Stable and Beta as Synara Design, part of
-Synara Alto (Pro): see [Access: Synara Alto (Pro)](#access-synara-alto-pro). Canvas state is stored per app data home, so
-Beta data never reaches Stable.
+that the user edits beside the chat. This fork includes it locally in its desktop packages.
+Each app data home stores its own designs.
 
 ## Access: Synara Alto (Pro)
 
-The server decides, per execution host, from the account signed in on that host
-(`apps/server/src/designCanvasAccess.ts`). Synara Design is unlocked when either:
+The execution host decides access in `apps/server/src/designCanvasAccess.ts`. Any of the following enables Synara Design.
+
+- The packaged Stable desktop runs without a configured Stable account service. It enables local tools for its own server. This grants no account or publication rights.
 
 - the account has Synara Alto (Pro): its background
   `/api/v1/billing/status?view=entitlement` check skips plan prices and answers `available: true` and `access: "granted"`, or

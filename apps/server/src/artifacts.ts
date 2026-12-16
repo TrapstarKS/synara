@@ -11,6 +11,7 @@ import {
 } from "@synara/contracts";
 import { Schema } from "effect";
 import type { AccountSession } from "./accountSession";
+import { isLocalDesktopBuild } from "./betaFeatureGate";
 import { readInlineVisual } from "./inlineVisualStore";
 import { currentAccountIdentity, currentProEntitlement } from "./proEntitlementRegistry";
 
@@ -41,30 +42,52 @@ export function ownedArtifactActivity(activity: OrchestrationThreadActivity, own
     : undefined;
 }
 
+// Local drafts live in the current profile's attachments directory, separate from
+// every account namespace. This owner never identifies a device or cloud session.
+const LOCAL_DRAFT_OWNER = createHash("sha256").update("synara:local-artifact-drafts").digest("hex");
 let lastScope: { owner: string | null; access: ServerArtifactAccess } | undefined;
-export function artifactAccess(): ServerArtifactAccess {
-  const owner = artifactOwner();
-  const access = owner && currentProEntitlement().pro ? "granted" : "locked";
-  if (!lastScope || lastScope.owner !== owner || lastScope.access.access !== access) {
+function currentArtifactScope() {
+  const accountOwner = artifactOwner();
+  const local = isLocalDesktopBuild();
+  const owner = accountOwner ?? (local ? LOCAL_DRAFT_OWNER : null);
+  const access = accountOwner && currentProEntitlement().pro ? "granted" : "locked";
+  const canEdit = local || access === "granted";
+  if (
+    !lastScope ||
+    lastScope.owner !== owner ||
+    lastScope.access.access !== access ||
+    lastScope.access.canEdit !== canEdit
+  ) {
     lastScope = {
       owner,
       access: {
         access,
-        signedIn: !!owner,
+        canEdit,
+        signedIn: !!accountOwner,
         scope: randomUUID(),
         ...(owner ? { ownerScope: artifactOwnerScope(owner) } : {}),
       },
     };
   }
-  return lastScope.access;
+  return lastScope;
 }
 
-export function requireArtifactOwner(expected?: string, allowLocalCopy = false): string {
-  const owner = artifactOwner();
+export function artifactAccess(): ServerArtifactAccess {
+  return currentArtifactScope().access;
+}
+
+type ArtifactPermission = "edit" | "export" | "publish";
+
+export function requireArtifactOwner(
+  expected?: string,
+  permission: ArtifactPermission = "edit",
+): string {
+  const { owner, access } = currentArtifactScope();
   if (
     !owner ||
     (expected && owner !== expected) ||
-    (!allowLocalCopy && !currentProEntitlement().pro)
+    (permission === "edit" && !access.canEdit) ||
+    (permission === "publish" && access.access !== "granted")
   ) {
     throw new WsRpcError({ message: ARTIFACT_PRO_MESSAGE, code: "PRO_REQUIRED", retryable: false });
   }
@@ -78,7 +101,7 @@ export async function readArtifact(
   revision: string,
   owner: string,
   expectedSha256: string,
-  allowLocalCopy = false,
+  permission: ArtifactPermission = "edit",
 ) {
   const stored = await readInlineVisual({
     attachmentsDir,
@@ -86,7 +109,7 @@ export async function readArtifact(
     visualId: revision,
     artifactOwner: owner,
   });
-  requireArtifactOwner(owner, allowLocalCopy);
+  requireArtifactOwner(owner, permission);
   if (!stored || createHash("sha256").update(stored).digest("hex") !== expectedSha256)
     throw new Error("Artifact revision unavailable.");
   const draft: unknown = JSON.parse(stored);
@@ -102,14 +125,14 @@ export async function handleArtifactRequest(
   activities: () => Promise<readonly OrchestrationThreadActivity[]>,
 ): Promise<ArtifactResult> {
   const identity = currentAccountIdentity();
-  if (!identity) throw new WsRpcError({ message: ARTIFACT_PRO_MESSAGE, code: "PRO_REQUIRED" });
   const { artifactId, action } = input;
   if (action === "status" || action === "revoke") {
+    if (!identity) throw new WsRpcError({ message: ARTIFACT_PRO_MESSAGE, code: "PRO_REQUIRED" });
     return account.artifactShare({ action, artifactId }, identity);
   }
   if (action === "convert") throw new Error("Conversion requires a local website.");
-  const localCopy = action === "export";
-  const owner = requireArtifactOwner(undefined, localCopy);
+  const permission = action === "preview" ? "edit" : action;
+  const owner = requireArtifactOwner(undefined, permission);
   const ownerScope = artifactOwnerScope(owner);
   const recorded = (await activities())
     .map((activity) => ownedArtifactActivity(activity, ownerScope))
@@ -124,12 +147,13 @@ export async function handleArtifactRequest(
     input.revision,
     owner,
     recorded.sha256,
-    localCopy,
+    permission,
   );
   const { renderArtifact } = await import("./artifactRenderer");
   const html = await renderArtifact(draft);
-  requireArtifactOwner(owner, localCopy);
+  requireArtifactOwner(owner, permission);
   if (action === "preview" || action === "export") return { html, title: draft.title };
+  if (!identity) throw new WsRpcError({ message: ARTIFACT_PRO_MESSAGE, code: "PRO_REQUIRED" });
   if (action !== "publish" || input.expectedPublicationUrl === undefined)
     throw new Error("Missing publication state.");
   return account.artifactShare(

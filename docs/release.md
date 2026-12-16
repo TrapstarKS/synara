@@ -72,11 +72,14 @@ identity at runtime; on packaged builds the embedded value wins over the env var
 list of features that ship in pre-release builds but not in Stable (the
 historical name is kept). `isBetaFeatureEnabled` turns a listed feature off only
 for the `production` desktop flavor; Remote, Cua, Canary, development, and
-non-desktop hosts keep it. In this fork the list holds `accountProfileSync`,
-`accountInbox` (account-saved Inbox history) and `chinese-ui`, so they stay off in
+non-desktop hosts keep it. In this fork the list keeps `accountProfileSync` and
+`accountInbox` (account-saved Inbox history) off in Stable. Simplified Chinese ships in
 Stable. Mates keep their Beta label in Stable and run only where the server's
-`mates.enabled` setting is on (on by default, `false` turns it off, no Alto). Inbox chat recaps keep their
-Beta label and Alto requirement in Stable. SSH Hosts are also
+`mates.enabled` setting is on (on by default, `false` turns it off, no Alto). On the fork’s packaged Stable desktop without a configured Stable account service,
+Canvas, local Artifacts and Inbox chat recaps work without billing. Recaps use the configured
+generation provider and may consume quota. Settings → Chats controls generation. The Mac
+Notch island defaults to on in builds without billing. Publishing to a hosted account still
+requires permission from that service. SSH Hosts are also
 labeled Beta in Stable, with the same local-only setup and SSH authentication.
 Remote does not ship the SSH runtime.
 

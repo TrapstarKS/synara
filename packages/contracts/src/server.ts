@@ -231,6 +231,8 @@ export const ServerDesignCanvasAccess = Schema.Struct({
 export type ServerDesignCanvasAccess = typeof ServerDesignCanvasAccess.Type;
 
 export const ServerArtifactAccess = Schema.Struct({
+  // Private drafts can be editable without permission to publish them.
+  canEdit: Schema.optional(Schema.Boolean),
   ownerScope: Schema.optional(Schema.String),
   canManage: Schema.optional(Schema.Boolean),
   signedIn: Schema.optional(Schema.Boolean),

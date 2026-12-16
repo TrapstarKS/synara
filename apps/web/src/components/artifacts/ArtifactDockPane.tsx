@@ -66,10 +66,10 @@ function ArtifactDocument({
   const [commenting, setCommenting] = useState(false);
   const [generation, setGeneration] = useState(0);
   const page = useArtifactPage(threadId, artifactId, site);
-  const { target, preview, local, granted, signedIn, title } = page;
+  const { target, preview, local, canEdit, signedIn, title } = page;
   const html = preview.data;
-  const editable = granted && !local;
-  const locked = !local && !signedIn;
+  const editable = canEdit && !local;
+  const locked = !local && !canEdit && !signedIn;
   return (
     <>
       <DockPaneHeader
@@ -132,7 +132,7 @@ function ArtifactDocument({
         <PanelStateMessage fill="flex">{t("workspace:artifactDesktop")}</PanelStateMessage>
       ) : html ? (
         <>
-          {!local && !granted && (
+          {!local && !canEdit && (
             <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-1 text-ui-xs text-muted-foreground">
               {t("workspace:artifactReadOnly")}
               <Button size="xs" variant="ghost" onClick={openPlan}>

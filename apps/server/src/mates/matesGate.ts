@@ -5,8 +5,7 @@
 //          server start),
 //          on every flavor, desktop or headless. No Synara Alto, no Account API, no usage
 //          telemetry: the Mates gate never reads the shared Pro decision.
-//          Inbox chat recaps keep the upstream rule unchanged: Alto everywhere but the Canary and
-//          Dev flavors, through the shared Pro decision (proEntitlement.ts).
+//          Local desktop builds generate chat recaps with the configured provider.
 // Layer: Runtime gate
 // Exports: MATES_UNAVAILABLE_MESSAGE, MATES_SUBSCRIPTION_REQUIRED_MESSAGE, isServerMatesEnabled,
 //          syncServerMatesSetting, requiresServerAlto, requiresServerAltoForChatRecaps,
@@ -15,7 +14,7 @@
 import type { ServerSettings } from "@synara/contracts";
 import { Effect } from "effect";
 
-import { SERVER_DESKTOP_FLAVOR } from "../betaFeatureGate";
+import { isLocalDesktopBuild, SERVER_DESKTOP_FLAVOR } from "../betaFeatureGate";
 import { isServerGroupsEnabled } from "../projectAgent/groupsBetaGate";
 import {
   type ProEntitlementReason,
@@ -74,9 +73,8 @@ export const requiresServerAlto = (): boolean => false;
  */
 const ALTO_FREE_FLAVORS: ReadonlySet<string> = new Set(["canary", "development"]);
 
-/** Whether this host enforces Alto for Inbox chat recaps; fails closed for unknown hosts. */
 export const requiresServerAltoForChatRecaps = (): boolean =>
-  !ALTO_FREE_FLAVORS.has(SERVER_DESKTOP_FLAVOR);
+  !isLocalDesktopBuild() && !ALTO_FREE_FLAVORS.has(SERVER_DESKTOP_FLAVOR);
 
 const ALTO_SETTLE_TIMEOUT_MS = 10_000;
 

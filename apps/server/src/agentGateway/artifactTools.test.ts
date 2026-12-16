@@ -2,6 +2,10 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { EventId, ThreadId, TurnId, type OrchestrationThreadActivity } from "@synara/contracts";
+import {
+  SYNARA_DESKTOP_BUNDLE_ID_ENV,
+  SYNARA_PRODUCTION_BUNDLE_ID,
+} from "@synara/shared/desktopIdentity";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { artifactAccess, artifactOwner, handleArtifactRequest } from "../artifacts";
@@ -25,17 +29,20 @@ let pro: boolean;
 let userId: string;
 beforeEach(async () => {
   attachmentsDir = await mkdtemp(path.join(tmpdir(), "artifact-tools-"));
+  vi.stubEnv("SYNARA_LOCAL_DESKTOP_FEATURES", undefined);
   pro = true;
   userId = "creator";
   registerProEntitlement({
     current: () => ({ pro, reason: pro ? "pro" : "not-subscribed", validUntil: null }),
-    identity: () => ({ userId, apiIssuer: "https://example.test", organizationId: null }),
+    identity: () =>
+      userId ? { userId, apiIssuer: "https://example.test", organizationId: null } : null,
     refresh: async () => {},
     observe: () => {},
     signedOut: () => {},
   });
 });
 afterEach(async () => {
+  vi.unstubAllEnvs();
   registerProEntitlement(undefined);
   await rm(attachmentsDir, { recursive: true, force: true });
 });
@@ -122,6 +129,98 @@ function fixture() {
     write: write!,
   };
 }
+
+describe("local desktop artifact editing", () => {
+  beforeEach(() => {
+    vi.stubEnv("SYNARA_MODE", "desktop");
+    vi.stubEnv(SYNARA_DESKTOP_BUNDLE_ID_ENV, SYNARA_PRODUCTION_BUNDLE_ID);
+    vi.stubEnv("SYNARA_LOCAL_DESKTOP_FEATURES", "1");
+    pro = false;
+  });
+
+  it("keeps signed-out drafts in the current profile and away from accounts and hosting", async () => {
+    userId = "";
+    const f = fixture();
+    const scope = artifactAccess();
+    expect(scope).toMatchObject({ signedIn: false, canEdit: true, access: "locked" });
+    expect(artifactOwner()).toBeNull();
+    expect(f.write.unavailable?.()).toBeNull();
+    expect(f.read.unavailable?.()).toBeNull();
+    const first = await f.create();
+    const target = { ...first, threadId, action: "preview" as const };
+    const account = { artifactShare: vi.fn() };
+    const preview = () => handleArtifactRequest(target, attachmentsDir, account, f.getActivities);
+    expect((await preview()).html).toBe(f.draft.source);
+    await expect(
+      handleArtifactRequest(target, path.join(attachmentsDir, "other"), account, f.getActivities),
+    ).rejects.toThrow();
+    for (const action of ["status", "revoke", "publish"] as const) {
+      await expect(
+        handleArtifactRequest(
+          { ...target, action, expectedPublicationUrl: null },
+          attachmentsDir,
+          account,
+          f.getActivities,
+        ),
+      ).rejects.toMatchObject({ code: "PRO_REQUIRED" });
+    }
+    userId = "creator";
+    pro = true;
+    expect(artifactAccess().ownerScope).not.toBe(scope.ownerScope);
+    await expect(preview()).rejects.toThrow();
+    const accountDraft = await f.create();
+    expect(accountDraft.revision).not.toBe(first.revision);
+    userId = "";
+    pro = false;
+    expect(artifactAccess().scope).not.toBe(scope.scope);
+    expect((await preview()).html).toBe(f.draft.source);
+    await expect(
+      handleArtifactRequest(
+        { ...target, ...accountDraft },
+        attachmentsDir,
+        account,
+        f.getActivities,
+      ),
+    ).rejects.toThrow();
+    expect(account.artifactShare).not.toHaveBeenCalled();
+  });
+
+  it("allows conversion and revision without Alto, rechecking hosting access during publication", async () => {
+    const f = fixture();
+    expect(artifactAccess()).toMatchObject({ signedIn: true, canEdit: true, access: "locked" });
+    const local = await f.website();
+    const converted = await Effect.runPromise(convertLocalWebsite(f.inputs, local));
+    const edit = {
+      ...f.draft,
+      artifactId: local.artifactId,
+      ...converted,
+      source: "<h1>Updated</h1>",
+    };
+    expect((await f.save(edit)).isError).not.toBe(true);
+    const result = await Effect.runPromise(
+      f.read.handler({ artifactId: local.artifactId }, f.context),
+    );
+    expect(JSON.parse(resultText(result)).source).toBe(edit.source);
+    const publish = {
+      ...local,
+      ...converted,
+      action: "publish" as const,
+      expectedPublicationUrl: null,
+    };
+    const account = { artifactShare: vi.fn() };
+    await expect(
+      handleArtifactRequest(publish, attachmentsDir, account, f.getActivities),
+    ).rejects.toMatchObject({ code: "PRO_REQUIRED" });
+    pro = true;
+    await expect(
+      handleArtifactRequest(publish, attachmentsDir, account, () => {
+        pro = false;
+        return f.getActivities();
+      }),
+    ).rejects.toMatchObject({ code: "PRO_REQUIRED" });
+    expect(account.artifactShare).not.toHaveBeenCalled();
+  });
+});
 
 describe("private artifact revisions", () => {
   it("binds artifact permissions to the verified device, account and current scope", async () => {

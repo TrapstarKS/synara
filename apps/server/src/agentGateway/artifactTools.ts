@@ -12,14 +12,13 @@ import {
 import { Effect, Schema, Semaphore } from "effect";
 import {
   ARTIFACT_PRO_MESSAGE,
-  artifactOwner,
+  artifactAccess,
   artifactOwnerScope,
   ownedArtifactActivity,
   readArtifact,
   requireArtifactOwner,
 } from "../artifacts";
 import { readInlineVisual, writeInlineVisual } from "../inlineVisualStore";
-import { currentProEntitlement } from "../proEntitlementRegistry";
 import { stableGatewayDigest } from "./creationUtils";
 import type { VisualInputs } from "./visualInputs";
 import { mcpToolResultError, mcpToolResultJson } from "./protocol";
@@ -32,9 +31,7 @@ import {
 } from "./toolRuntime";
 
 const unavailable = () =>
-  currentProEntitlement().pro && artifactOwner()
-    ? null
-    : new GatewayToolError("pro_required", ARTIFACT_PRO_MESSAGE);
+  artifactAccess().canEdit ? null : new GatewayToolError("pro_required", ARTIFACT_PRO_MESSAGE);
 const isVisual = Schema.is(InlineVisualActivityPayload);
 const artifactIdProperty = {
   type: "string",

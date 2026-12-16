@@ -5036,6 +5036,9 @@ function backendEnv(): NodeJS.ProcessEnv {
     ...(cuaHostEndpoint ? { [CUA_HOST_SOCKET_ENV]: cuaHostEndpoint } : {}),
     [SYNARA_DESKTOP_BUNDLE_ID_ENV]: desktopIdentity.bundleId,
     SYNARA_MODE: "desktop",
+    // Keep local tools separate from subscriptions and hosted account capabilities.
+    SYNARA_LOCAL_DESKTOP_FEATURES:
+      app.isPackaged && desktopFlavor === "production" && !stableAccountUrl ? "1" : "0",
     SYNARA_NO_BROWSER: "1",
     SYNARA_PORT: String(backendPort),
     SYNARA_HOME: BASE_DIR,

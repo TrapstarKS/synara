@@ -1,7 +1,3 @@
-// FILE: betaFeatureGate.test.ts
-// Purpose: Verify the server host's shared feature policy: the fork keeps Chinese UI and saved
-//          Inbox recaps off Stable, and Canvas follows Synara Pro on every flavor, adding no
-//          turn context without it. UI locale has no server mutation RPC.
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -30,16 +26,13 @@ afterEach(async () => {
   );
 });
 
-it.each([
-  [SYNARA_PRODUCTION_BUNDLE_ID, false],
-  [SYNARA_REMOTE_BUNDLE_ID, true],
-] as const)(
-  "uses the host bundle identity for Chinese UI feature availability (%s)",
-  async (bundleId, enabled) => {
+it.each([SYNARA_PRODUCTION_BUNDLE_ID, SYNARA_REMOTE_BUNDLE_ID])(
+  "enables Chinese UI on the host (%s)",
+  async (bundleId) => {
     vi.stubEnv(SYNARA_DESKTOP_BUNDLE_ID_ENV, bundleId);
     vi.resetModules();
     const { isServerBetaFeatureEnabled } = await import("./betaFeatureGate");
-    expect(isServerBetaFeatureEnabled(CHINESE_UI_BETA_FEATURE)).toBe(enabled);
+    expect(isServerBetaFeatureEnabled(CHINESE_UI_BETA_FEATURE)).toBe(true);
   },
 );
 
