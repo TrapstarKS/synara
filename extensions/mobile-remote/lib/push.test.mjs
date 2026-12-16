@@ -294,3 +294,53 @@ test("thread read elsewhere drops its queued alerts and closes shown ones on tha
   push.close("thread-a");
   assert.equal(store.state.outbox.length, 2, "a second read sends no extra close");
 });
+
+test("Mates and Synara use independent subscriptions, delivery state and retries", async (t) => {
+  const store = fixture();
+  const phone = store.state.devices[0];
+  const endpoint = "https://web.push.apple.com/mates";
+  phone.matesPush = { subscription: subscription(endpoint) };
+  store.state.devices.push({ ...device(), id: "legacy" });
+  const sent = [];
+  const push = createPush(store, "https://synara.example", {
+    now: () => NOW,
+    sendNotification: async (target, payload) => {
+      sent.push([target.endpoint, JSON.parse(payload).tag]);
+      if (target.endpoint === endpoint) throw { statusCode: 410 };
+    },
+  });
+  t.after(() => push.stop());
+  push.enqueue(event("reply", "mates"));
+  push.enqueue(event("reply", "mates"));
+  push.enqueue(event("task"), phone.id);
+  await wait(() => store.state.outbox.length === 0);
+  assert.deepEqual(sent, [
+    [endpoint, "reply"],
+    [phone.subscription.endpoint, "task"],
+  ]);
+  assert.equal(phone.matesPush.subscription, undefined);
+  assert.equal(phone.matesPush.pushError, "Push service: 410");
+  assert.equal(phone.pushError, undefined);
+  assert.ok(phone.lastPushAt);
+  assert.equal(phone.matesPush.lastPushAt, undefined);
+  push.enqueue(event("next", "mates"));
+  assert.equal(store.state.outbox.length, 0);
+});
+
+test("the durable Mates queue resumes only on the Mates endpoint", async (t) => {
+  const store = fixture([queued("reply", "mates"), queued("task")]);
+  const phone = store.state.devices[0];
+  delete phone.subscription;
+  phone.matesPush = { subscription: subscription("https://web.push.apple.com/mates") };
+  const sent = [];
+  const push = createPush(store, "https://synara.example", {
+    now: () => NOW,
+    sendNotification: async (target, payload) =>
+      sent.push([target.endpoint, JSON.parse(payload).tag]),
+  });
+  t.after(() => push.stop());
+  await wait(() => store.state.outbox.length === 0);
+  assert.deepEqual(sent, [[phone.matesPush.subscription.endpoint, "reply"]]);
+  assert.ok(phone.matesPush.lastPushAt);
+  assert.equal(phone.lastPushAt, undefined);
+});

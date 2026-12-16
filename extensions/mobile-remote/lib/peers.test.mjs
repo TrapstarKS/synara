@@ -233,3 +233,30 @@ test("bindPeerEnvironment records on first contact, then compares", () => {
   assert.equal(peer.environmentId, "env-remote");
   assert.equal(bindPeerEnvironment(peer, 42), null);
 });
+
+test("a relayed Mates alert opens only its own computer and conversation", () => {
+  const peer = { id: "p1", name: "Windows" };
+  const id = "mates:" + "b".repeat(64);
+  const alert = {
+    kind: "mates",
+    id,
+    mateId: "m:1",
+    url: "/mobile",
+    title: "private",
+    body: "secret",
+  };
+  const relay = (fields) => peerEvent(peer, JSON.stringify({ ...alert, ...fields }));
+  assert.deepEqual(relay(), {
+    kind: "mates",
+    id: "p1:" + id,
+    mateId: "m:1",
+    url: "/mates/host/p1?to=%2Fmates%3Fmate%3Dm%253A1",
+    title: "Windows · Mates",
+    body: "Nova mensagem.",
+  });
+  assert.equal(relay({ mateId: null }).url, "/mates/host/p1?to=%2Fmates");
+  for (const mateId of ["a&task=other", 123, "/mobile", "", undefined]) {
+    assert.equal(relay({ mateId }), null);
+  }
+  assert.equal(relay({ id: "private" }), null);
+});

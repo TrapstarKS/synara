@@ -1,0 +1,20 @@
+{
+  "id": "/mates",
+  "name": "Mates",
+  "short_name": "Mates",
+  "description": "Converse com os Mates dos seus computadores e receba avisos de novas respostas.",
+  "start_url": "/mates/launch",
+  "scope": "/mates",
+  "display": "standalone",
+  "background_color": "#101010",
+  "theme_color": "#101010",
+  "icons": [
+    { "src": "/mates/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    {
+      "src": "/mates/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

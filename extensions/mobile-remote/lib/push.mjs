@@ -6,6 +6,11 @@ const MAX_OUTBOX = 512;
 const MAX_ENQUEUED_EVENT_IDS = 1000;
 const MAX_SHOWN = 1000;
 
+function pushTarget(device, kind) {
+  if (kind === "mates") return device.matesPush;
+  return kind === "test" || kind === "close" || device.preferences?.[kind] ? device : undefined;
+}
+
 export function createPush(store, publicOrigin, dependencies = {}) {
   const { state, save } = store;
   const now = dependencies.now ?? Date.now;
@@ -35,12 +40,9 @@ export function createPush(store, publicOrigin, dependencies = {}) {
     urgentStreak = 0;
   function deviceFor(item) {
     const device = state.devices.find((entry) => entry.id === item.deviceId);
-    return device?.subscription &&
-      device.expiresAt > now() &&
-      item.expiresAt > now() &&
-      (item.kind === "test" || item.kind === "close" || device.preferences[item.kind])
-      ? device
-      : undefined;
+    if (!(device?.expiresAt > now() && item.expiresAt > now())) return;
+    const target = pushTarget(device, item.kind);
+    return target?.subscription ? target : undefined;
   }
   function remove(item) {
     state.outbox = state.outbox.filter((entry) => entry !== item);
@@ -143,10 +145,9 @@ export function createPush(store, publicOrigin, dependencies = {}) {
     if (state.enqueuedEventIds.includes(enqueueId)) return;
     for (const device of state.devices) {
       if (
-        !device.subscription ||
+        !pushTarget(device, event.kind)?.subscription ||
         device.expiresAt <= now() ||
-        (onlyDevice && onlyDevice !== device.id) ||
-        (event.kind !== "test" && !device.preferences[event.kind])
+        (onlyDevice && onlyDevice !== device.id)
       )
         continue;
       const id = `${device.id}:${event.id}`;

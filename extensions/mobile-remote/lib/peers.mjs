@@ -81,6 +81,26 @@ export function hostUrl(id, to) {
   return `/mobile/host/${encodeURIComponent(id)}?to=${encodeURIComponent(safeTarget(to))}`;
 }
 
+export function matesHostUrl(id, to) {
+  return `/mates/host/${encodeURIComponent(id)}?to=${encodeURIComponent(safeTarget(to))}`;
+}
+
+const identifierPattern = /^[\w.:-]{1,256}$/;
+
+export function mateReplyAlert(id, mateId) {
+  if (!/^mates:[a-f0-9]{64}$/.test(id)) return null;
+  if (mateId !== null && (typeof mateId !== "string" || !identifierPattern.test(mateId)))
+    return null;
+  return {
+    kind: "mates",
+    id,
+    mateId,
+    title: "Mates",
+    body: "Nova mensagem.",
+    url: mateId === null ? "/mates" : `/mates?mate=${encodeURIComponent(mateId)}`,
+  };
+}
+
 const text = (value, max) => (typeof value === "string" ? value.slice(0, max) : undefined);
 
 /** Validates a relayed peer alert and rewrites it to switch host on open. */
@@ -90,6 +110,16 @@ export function peerEvent(peer, raw) {
     event = JSON.parse(raw);
   } catch {
     return null;
+  }
+  if (event?.kind === "mates" && typeof event.id === "string") {
+    const alert = mateReplyAlert(event.id, event.mateId);
+    if (!alert) return null;
+    return {
+      ...alert,
+      id: `${peer.id}:${alert.id}`,
+      title: `${peer.name} · ${alert.title}`,
+      url: matesHostUrl(peer.id, alert.url),
+    };
   }
   if (!event || !kinds.has(event.kind) || typeof event.id !== "string" || event.id.length > 512)
     return null;
@@ -144,8 +174,6 @@ export function mayAutoPair(origin, { peers, tombstones }) {
   return !peers.some((peer) => originKey(peer.origin) === key) && !findTombstone(tombstones, key);
 }
 
-const environmentIdPattern = /^[\w.:-]{1,256}$/;
-
 /**
  * Binds a paired computer to the environmentId its Synara reported (S16): recorded on
  * first contact (an optional state.json field, still version 1), compared afterwards.
@@ -153,7 +181,7 @@ const environmentIdPattern = /^[\w.:-]{1,256}$/;
  * Returns `null` for a malformed id, leaving the peer untouched.
  */
 export function bindPeerEnvironment(peer, environmentId) {
-  if (typeof environmentId !== "string" || !environmentIdPattern.test(environmentId)) return null;
+  if (typeof environmentId !== "string" || !identifierPattern.test(environmentId)) return null;
   if (typeof peer.environmentId !== "string") {
     peer.environmentId = environmentId;
     return "recorded";

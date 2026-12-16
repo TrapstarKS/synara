@@ -21,6 +21,25 @@ Web Push is the same approach used by Colmeia. The companion sends encrypted not
 
 On the desktop, threads on a paired computer alert from the main window, using its Synara notification settings. The main window subscribes to each online peer's shell through the [desktop bridge](#desktop-bridge-between-computers); a completed thread or a pending question alerts once, at most three system alerts per peer every 30 seconds, and clicking it opens `/computers/<environmentId>/<threadId>` in the main window. There is no separate remote window; phone notifications continue through Web Push.
 
+## Mates on the iPhone Home Screen
+
+Update both computers and the [hub](VPS.md#open-the-pwa). Enable Mates and check the
+[desktop bridge](#desktop-bridge-between-computers) in both directions. Open Mates → All
+on either computer to see both teams. Messages and permissions stay on the computer that
+owns the mate.
+
+1. In Safari on iOS 16.4 or later, open `https://<your-hub>/mates/install` and choose
+   **Share → Add to Home Screen**. Keep the original Synara icon if you use both apps.
+2. Launch **Mates** from its icon. If asked, paste a fresh phone pairing link issued by the
+   same hub into the installed app. A link consumed in Safari cannot be reused.
+3. Enable notifications, allow the iOS prompt and send a test. Tap **Abrir Mates**.
+   To change alerts later, open the Mates list with the back arrow and tap the bell.
+
+The Mates app has a separate service worker and push subscription. Turning off its alerts
+leaves Synara alerts unchanged. A new unread reply can trigger a generic alert without
+message text. Tapping it opens the source computer and mate. Initial history, silent
+replies and messages missed while a computer was disconnected do not trigger alerts.
+
 ## VPS hub without Tailscale on the phone
 
 The [VPS setup and operator guide](VPS.md) covers HTTPS, outbound Chisel tunnels,

@@ -16,6 +16,7 @@ test("preferences entry waits for the native header, adopts its classes, and sur
       body: {},
       createElement: () => link,
       querySelector: (selector) => {
+        if (selector === 'link[rel="manifest"]') return null;
         if (selector === "[data-synara-computer-picker]") return null;
         assert.equal(selector, '[data-slot="sidebar-trigger"]');
         return trigger;
@@ -51,6 +52,23 @@ test("preferences entry waits for the native header, adopts its classes, and sur
   notify();
   assert.equal(inserts, 2);
   assert.equal(link.className, trigger.className);
+});
+
+test("Mates installs with its own identity, launch path, scope and icons", () => {
+  const manifest = JSON.parse(
+    readFileSync(new URL("../public/mates.webmanifest", import.meta.url), "utf8"),
+  );
+  assert.equal(manifest.id, "/mates");
+  assert.equal(manifest.start_url, "/mates/launch");
+  assert.equal(manifest.scope, "/mates");
+  assert.equal(manifest.display, "standalone");
+  for (const size of [192, 512]) {
+    const entry = manifest.icons.find((icon) => icon.sizes === `${size}x${size}`);
+    assert.equal(entry.src, `/mates/icon-${size}.png`);
+    const png = readFileSync(new URL(`../public/mates-${size}.png`, import.meta.url));
+    assert.equal(png.readUInt32BE(16), size);
+    assert.equal(png.readUInt32BE(20), size);
+  }
 });
 
 test("desktop public window links the header entry to the computer picker", () => {

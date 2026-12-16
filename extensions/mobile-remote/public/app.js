@@ -1,4 +1,46 @@
 const $ = (id) => document.getElementById(id);
+const mates = location.pathname === "/mates" || location.pathname?.startsWith("/mates/");
+const appName = mates ? "Mates" : "Synara";
+const scope = mates ? "/mates" : "/";
+const worker = mates ? "/mates/sw.js" : "/mobile/sw.js";
+const registerWorker = () => navigator.serviceWorker.register(worker, { scope });
+// getRegistration("/mates") can return Synara's root worker until the narrower scope is active.
+async function appRegistration() {
+  const registration = await navigator.serviceWorker.getRegistration(scope);
+  if (mates && registration?.scope !== location.origin + scope) return;
+  return registration;
+}
+function showMatesSetup() {
+  document.querySelector(".brand").textContent = appName;
+  document.querySelector(".logo").classList.add("mates-logo");
+  document.querySelector("h1").textContent = "Mates";
+  $("intro").textContent = "Os Mates dos seus computadores em um só lugar.";
+  $("alerts-help").textContent =
+    "Receba um aviso quando um Mate responder. Toque para abrir a conversa. O texto da mensagem fica privado.";
+  $("install-ios").textContent =
+    "No Safari, toque em Compartilhar → Adicionar à Tela de Início. Abra pelo ícone do Mates e ative as notificações.";
+  $("install-android").textContent =
+    "No menu do navegador, escolha Adicionar à tela inicial. Depois, abra pelo ícone do Mates.";
+  $("install-app").textContent = "Instalar Mates";
+  $("install-mates").hidden = true;
+  $("preferences").hidden = true;
+  $("all-conversations").hidden = true;
+  $("logout").hidden = true;
+  const back = document.querySelector(".back");
+  back.href = scope;
+  back.setAttribute("aria-label", "Voltar ao Mates");
+  const open = document.querySelector("#paired > .open-conversations");
+  open.firstChild.textContent = "Abrir Mates ";
+  open.href = scope;
+  $("paired").addEventListener("click", (event) => {
+    if (event.target.closest("a[href]")) {
+      try {
+        localStorage.setItem("mates:opened", "1");
+      } catch {}
+    }
+  });
+}
+if (mates) showMatesSetup();
 let status;
 let statusRequest;
 let refreshGeneration = 0;
@@ -30,14 +72,14 @@ window.addEventListener("appinstalled", () => {
 const code = new URLSearchParams(location.hash.slice(1)).get("pair");
 if (code) {
   $("code").value = code;
-  history.replaceState(null, "", "/mobile");
+  history.replaceState(null, "", mates ? "/mates/install" : "/mobile");
 }
 const message = (value) => {
   $("message").textContent = value;
 };
 async function api(path, value, signal) {
   const response = await fetch(
-    "/mobile/api/" + path,
+    "/mobile/api/" + path + (mates && path !== "pair" ? "?app=mates" : ""),
     value === undefined
       ? { signal, cache: "no-store" }
       : {
@@ -82,7 +124,7 @@ const outbox = {
   remove: (commandId) => outboxRequest("readwrite", (store) => store.delete(commandId)),
   clear: () => outboxRequest("readwrite", (store) => store.clear()),
 };
-const outboxAvailable = typeof indexedDB !== "undefined";
+const outboxAvailable = !mates && typeof indexedDB !== "undefined";
 const currentHost = () => status?.host ?? lastHost ?? "local";
 let lastHost;
 try {
@@ -242,8 +284,7 @@ function renderHosts() {
       const link = document.createElement("a");
       link.className = entry.id === status.host ? "button" : "button secondary";
       // Selecting an offline computer would strand the phone on a reconnect screen.
-      if (entry.online || entry.id === status.host)
-        link.href = "/mobile/host/" + encodeURIComponent(entry.id) + "?to=/";
+      if (entry.online || entry.id === status.host) link.href = hostLink(entry.id);
       else link.setAttribute("aria-disabled", "true");
       if (entry.id === status.host) link.setAttribute("aria-current", "true");
       link.textContent =
@@ -251,6 +292,23 @@ function renderHosts() {
       return link;
     }),
   );
+}
+function hostLink(id) {
+  return (mates ? "/mates/host/" : "/mobile/host/") + encodeURIComponent(id) + "?to=" + scope;
+}
+function prepareMatesLaunch(launch = false) {
+  const online = status.hosts.filter((host) => host.online);
+  const current = online.find((host) => host.id === status.host);
+  const target = current ? scope : online[0] && hostLink(online[0].id);
+  const open = document.querySelector("#paired > .open-conversations");
+  const back = document.querySelector(".back");
+  open.hidden = back.hidden = !target;
+  if (!target) return;
+  open.href = back.href = target;
+  if (location.pathname !== "/mates/launch" || !launch) return;
+  try {
+    if (status.subscribed || localStorage.getItem("mates:opened")) location.replace(target);
+  } catch {}
 }
 async function refresh({ availabilityOnly = false } = {}) {
   if (availabilityOnly && statusRequest) return;
@@ -265,6 +323,11 @@ async function refresh({ availabilityOnly = false } = {}) {
     clearTimeout(timeout);
     if (statusRequest !== request || request.controller.signal.aborted) return;
     status = nextStatus;
+    if (mates && status.paired && status.app !== "mates") {
+      $("pair").hidden = $("paired").hidden = true;
+      message("Atualize o hub do Synara para ativar o Mates.");
+      return;
+    }
     if (status.hub) {
       $("connection-help").textContent = "Mantenha o computador ligado, com o Synara aberto.";
       $("device-help").textContent =
@@ -287,13 +350,15 @@ async function refresh({ availabilityOnly = false } = {}) {
         ? "Computador conectado"
         : "Computador indisponível";
     if (!status.paired) {
+      if (mates) document.querySelector(".back").hidden = true;
       initialized = false;
       refreshGeneration += 1;
       // A disconnected or revoked device must not keep messages for a computer it lost.
       if (outboxAvailable) await outbox.clear().then(renderOutbox);
       return;
     }
-    if (status.host && status.host !== lastHost) {
+    if (mates) prepareMatesLaunch();
+    if (!mates && status.host && status.host !== lastHost) {
       lastHost = status.host;
       try {
         localStorage.setItem("synara-mobile-host-v1", status.host);
@@ -305,8 +370,9 @@ async function refresh({ availabilityOnly = false } = {}) {
     // Availability polling must not reset unsaved preferences or renew push endpoints.
     if (availabilityOnly && initialized) return;
     $("device-name").textContent = status.name;
-    for (const key of Object.keys(status.preferences))
+    for (const key of Object.keys(mates ? {} : status.preferences))
       $("preferences").elements[key].checked = status.preferences[key];
+    const firstVisit = !initialized;
     initialized = true;
     let browserSubscription = null;
     if (
@@ -314,7 +380,7 @@ async function refresh({ availabilityOnly = false } = {}) {
       "Notification" in window &&
       Notification.permission === "granted"
     ) {
-      const registration = await navigator.serviceWorker.getRegistration("/");
+      const registration = await appRegistration();
       browserSubscription = await registration?.pushManager?.getSubscription();
       if (generation !== refreshGeneration || request.controller.signal.aborted) return;
       // Reconcile a rotated endpoint without asking for permission outside a tap.
@@ -323,6 +389,7 @@ async function refresh({ availabilityOnly = false } = {}) {
     }
     if (generation !== refreshGeneration || request.controller.signal.aborted) return;
     const active = status.subscribed && Boolean(browserSubscription);
+    if (mates && firstVisit && (!status.subscribed || active)) prepareMatesLaunch(true);
     $("push-state").textContent = active
       ? "Ativadas"
       : status.subscribed
@@ -419,7 +486,7 @@ action(
 );
 action("enable", async () => {
   if (ios && !standalone)
-    throw new Error("Adicione o Synara à Tela de Início e abra pelo ícone antes de ativar.");
+    throw new Error(`Adicione o ${appName} à Tela de Início e abra pelo ícone antes de ativar.`);
   if (!("Notification" in window) || !("PushManager" in window))
     throw new Error(
       "Use Chrome ou Samsung Internet atualizado no Android, ou o app da Tela de Início no iOS 16.4 ou mais recente.",
@@ -428,10 +495,10 @@ action("enable", async () => {
   const permission = await Notification.requestPermission();
   if (permission !== "granted")
     throw new Error(
-      "Permita notificações do Synara nas configurações do aparelho ou navegador e tente novamente.",
+      `Permita notificações do ${appName} nas configurações do aparelho ou navegador e tente novamente.`,
     );
-  await navigator.serviceWorker.register("/mobile/sw.js", { scope: "/" });
-  const registration = await navigator.serviceWorker.ready;
+  const registration = await registerWorker();
+  await navigator.serviceWorker.ready;
   const raw = atob(status.publicKey.replace(/-/g, "+").replace(/_/g, "/"));
   const applicationServerKey = Uint8Array.from(raw, (c) => c.charCodeAt(0));
   let existing = await registration.pushManager.getSubscription();
@@ -459,7 +526,7 @@ action("disable", async () => {
   await api("unsubscribe", {});
   // Server opt-out is authoritative even if browser cleanup fails offline.
   try {
-    const registration = await navigator.serviceWorker.getRegistration("/");
+    const registration = await appRegistration();
     const subscription = await registration?.pushManager.getSubscription();
     await subscription?.unsubscribe();
   } catch {}
@@ -503,8 +570,7 @@ action(
 );
 action("outbox-retry", () => flushOutbox({ retryFailed: true }));
 void renderOutbox().catch(() => {});
-if ("serviceWorker" in navigator)
-  navigator.serviceWorker.register("/mobile/sw.js", { scope: "/" }).catch(() => {});
+if ("serviceWorker" in navigator) registerWorker().catch(() => {});
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) pauseAvailability();
   else void refreshAvailability();

@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import WebSocket from "ws";
+import { superviseBridgeLink } from "./bridge.mjs";
+import { mateReplyAlert } from "./peers.mjs";
 import {
   hasLiveBackgroundTasks,
   notificationCopy,
@@ -388,11 +390,105 @@ export function createShellMonitor({
   };
 }
 
+export function createMateMonitor(onEvent) {
+  const replies = new Map();
+  let initialized = false;
+  function update(mate) {
+    if (!text(mate?.id) || !text(mate.threadId) || !["main", "mate"].includes(mate.kind)) return;
+    // lastSpokeAt excludes user messages, streaming fragments and SILENT replies.
+    if (mate.lastSpokeAt !== null && !date(mate.lastSpokeAt)) return;
+    const spoke = mate.lastSpokeAt === null ? -Infinity : Date.parse(mate.lastSpokeAt);
+    const previous = replies.get(mate.id);
+    if (!previous && replies.size >= MAX_THREADS) return;
+    if (previous?.thread === mate.threadId) {
+      if (spoke <= previous.spoke) return;
+      if (initialized && !(date(mate.readAt) && Date.parse(mate.readAt) >= spoke)) {
+        const id = "mates:" + hash(JSON.stringify([mate.id, mate.threadId, spoke]));
+        const alert = mateReplyAlert(id, mate.kind === "main" ? null : mate.id);
+        if (alert) onEvent(alert);
+      }
+    }
+    replies.set(mate.id, { thread: mate.threadId, spoke });
+  }
+  return (value) => {
+    if (value?.type === "snapshot" && Array.isArray(value.snapshot?.mates)) {
+      initialized = false;
+      replies.clear();
+      for (const mate of value.snapshot.mates) update(mate);
+      initialized = true;
+    } else if (!initialized) {
+      throw new Incompatible("Expected a Mates snapshot.");
+    } else if (value?.type === "mate-upserted") update(value.mate);
+    else if (value?.type === "mate-removed") replies.delete(value.mateId);
+  };
+}
+
+// An unsupported or disabled Mates RPC must never interrupt the shell subscription.
+function watchMateReplies(url, onEvent) {
+  let socket;
+  const link = superviseBridgeLink({
+    backoff: { baseMs: 5000, capMs: 300000 },
+    connect(session) {
+      const accept = createMateMonitor(onEvent);
+      const ws = new WebSocket(url, { handshakeTimeout: 5000, maxPayload: 16 * 1024 * 1024 });
+      socket = ws;
+      const timeout = setTimeout(() => ws.terminate(), 20000);
+      ws.on("error", () => ws.terminate());
+      ws.on("close", () => {
+        clearTimeout(timeout);
+        session.closed();
+      });
+      ws.on("open", () => {
+        ws.send(
+          JSON.stringify({
+            _tag: "Request",
+            id: "1",
+            tag: "mates.subscribe",
+            payload: {},
+            headers: [],
+          }),
+        );
+      });
+      ws.on("message", (raw) => {
+        if (ws !== socket || ws.readyState !== WebSocket.OPEN) return;
+        try {
+          const frame = JSON.parse(raw.toString());
+          if (frame?._tag === "Pong") return session.heard();
+          if (
+            frame?._tag !== "Chunk" ||
+            frame.requestId !== "1" ||
+            !Array.isArray(frame.values) ||
+            !frame.values.length ||
+            frame.values.length > 1000
+          )
+            return ws.terminate();
+          for (const value of frame.values) accept(value);
+          clearTimeout(timeout);
+          session.opened();
+          session.heard();
+          ws.send(JSON.stringify({ _tag: "Ack", requestId: "1" }));
+        } catch {
+          ws.terminate();
+        }
+      });
+      return {
+        ping: () => ws.send(JSON.stringify({ _tag: "Ping" })),
+        terminate: () => ws.terminate(),
+      };
+    },
+  });
+  return () => {
+    link.stop();
+    socket?.terminate();
+  };
+}
+
 export function watchSynara({
   upstream,
   resolveUpstream,
   scope,
   onDisconnect = () => {},
+  wantsMates = () => false,
   onEvent,
   onSeen,
   onStatus = () => {},
@@ -421,6 +517,15 @@ export function watchSynara({
     retry,
     heartbeat,
     attempt = 0;
+  let stopMates;
+  const refreshMates = () => {
+    if (!stopped && socket?.readyState === WebSocket.OPEN && wantsMates()) {
+      stopMates ??= watchMateReplies(notificationUrl, onEvent);
+    } else {
+      stopMates?.();
+      stopMates = undefined;
+    }
+  };
   const status = (state, message) => {
     try {
       onStatus({ state, ...(message ? { message } : {}) });
@@ -459,6 +564,7 @@ export function watchSynara({
   const clearHeartbeat = () => {
     clearInterval(heartbeat);
     heartbeat = undefined;
+    refreshMates();
   };
   const schedule = () => {
     if (stopped || retry) return;
@@ -475,9 +581,9 @@ export function watchSynara({
   const failClosed = () => {
     if (stopped) return;
     clearTimeout(retry);
-    clearHeartbeat();
     const current = socket;
     socket = undefined;
+    clearHeartbeat();
     current?.terminate();
     try {
       onDisconnect();
@@ -552,7 +658,9 @@ export function watchSynara({
             headers: [],
           }),
         );
+        refreshMates();
         heartbeat = setInterval(() => {
+          refreshMates();
           if (!pong || !snapshotReceived) {
             ws.terminate();
             return;
@@ -647,5 +755,5 @@ export function watchSynara({
     status("stopped");
   };
   // Callers keep using the return value as the stop function.
-  return Object.assign(stop, { threads: () => monitor.threads() });
+  return Object.assign(stop, { threads: () => monitor.threads(), refreshMates });
 }

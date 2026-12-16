@@ -393,6 +393,45 @@ test(
     const proxiedHtml = await proxied.text();
     assert.match(proxiedHtml, /mobile\/manifest.webmanifest/);
     assert.match(proxiedHtml, /name="synara-mobile-remote" content="true"/);
+    await t.test("Mates installs in its own scope and opens only a paired desktop", async () => {
+      const manifest = await (await fetch(base + "/mates/manifest.webmanifest")).json();
+      assert.equal(manifest.id, "/mates");
+      assert.equal(manifest.scope, "/mates");
+      assert.equal(manifest.start_url, "/mates/launch");
+      for (const icon of manifest.icons) {
+        const response = await fetch(base + icon.src);
+        assert.equal(response.headers.get("content-type"), "image/png");
+        const png = Buffer.from(await response.arrayBuffer());
+        assert.equal(icon.sizes, png.readUInt32BE(16) + "x" + png.readUInt32BE(20));
+      }
+      const worker = await fetch(base + "/mates/sw.js");
+      assert.equal(worker.headers.get("service-worker-allowed"), "/mates");
+      assert.equal(
+        (await fetch(base + "/mobile/sw.js")).headers.get("service-worker-allowed"),
+        "/",
+      );
+      for (const path of [manifest.start_url, "/mates/install", "/mates"]) {
+        const page = await fetch(base + path, { headers: { Cookie: cookie } });
+        assert.equal(page.status, 200);
+        const html = await page.text();
+        assert.match(html, /href="\/mates\/manifest.webmanifest"/);
+        assert.match(html, /href="\/mates\/icon-192.png"/);
+        assert.doesNotMatch(html, /\/mobile\/manifest.webmanifest/);
+      }
+      const hop = async (to, headers = { Cookie: cookie }) =>
+        fetch(base + "/mates/host/local?to=" + encodeURIComponent(to), {
+          headers,
+          redirect: "manual",
+        });
+      assert.equal((await hop("/mates", {})).headers.get("location"), "/mates/install");
+      assert.equal((await hop("/mates?mate=one")).headers.get("location"), "/mates?mate=one");
+      assert.equal((await hop("//example.org")).headers.get("location"), "/mates");
+      assert.equal((await hop("/other")).headers.get("location"), "/mates");
+      assert.equal(
+        (await hop("/mates", { Cookie: cookie, "sec-fetch-site": "cross-site" })).status,
+        403,
+      );
+    });
     await t.test("HTML responses carry CSP", async () => {
       const pages = [proxied, await fetch(base + "/mobile", { headers: { Cookie: cookie } })];
       for (const page of pages) {
@@ -927,7 +966,7 @@ test(
   },
 );
 
-test("threads endpoint aggregates peers", { timeout: 20_000 }, async (t) => {
+test("threads and Mates alerts use paired peer sessions", { timeout: 20_000 }, async (t) => {
   const directory = createPrivateFixtureDirectory("synara-mobile-threads-");
   const peerToken = "peer-device-fixture";
   const peerRequests = [];
@@ -1013,9 +1052,24 @@ test("threads endpoint aggregates peers", { timeout: 20_000 }, async (t) => {
     { mode: 0o600 },
   );
   const origin = "https://mobile.test:8443";
+  const hook = join(directory, "push-hook.mjs");
+  await writeFile(
+    hook,
+    `
+    import webpush from ${JSON.stringify(import.meta.resolve("web-push"))};
+    import { appendFileSync } from "node:fs";
+    webpush.sendNotification = async (sub, payload) => {
+      appendFileSync(new URL("./sent.jsonl", import.meta.url), JSON.stringify({endpoint: sub.endpoint, payload: JSON.parse(payload)}) + "\\n");
+    };
+  `,
+  );
   const child = spawn(
     process.execPath,
-    [fileURLToPath(new URL("../server.mjs", import.meta.url))],
+    [
+      "--import",
+      pathToFileURL(hook).href,
+      fileURLToPath(new URL("../server.mjs", import.meta.url)),
+    ],
     {
       env: {
         ...process.env,
@@ -1090,6 +1144,64 @@ test("threads endpoint aggregates peers", { timeout: 20_000 }, async (t) => {
   assert.deepEqual(
     (await scoped.json()).threads.map((thread) => thread.id),
     ["t-local"],
+  );
+
+  await t.test(
+    "Mates subscribes peers on demand and delivers once to its own endpoint",
+    async () => {
+      const headers = {
+        Cookie: `synara-mobile=${token}`,
+        Origin: origin,
+        "Content-Type": "application/json",
+      };
+      const api = (path, data) =>
+        fetch(new URL(path, url), {
+          headers,
+          ...(data ? { method: "POST", body: JSON.stringify(data) } : {}),
+        });
+      const status = async (query = "") => (await api("status" + query)).json();
+      const keys = { p256dh: "A".repeat(87), auth: "A".repeat(22) };
+      const synara = { endpoint: "https://web.push.apple.com/synara", keys };
+      const mates = { endpoint: "https://web.push.apple.com/mates", keys };
+      const [events] = peerSockets.clients;
+      assert.equal((await api("subscribe", synara)).status, 200);
+      assert.equal((await api("subscribe?app=mates", synara)).status, 409);
+      assert.equal((await api("test?app=mates", {})).status, 409);
+      const subscribed = once(events, "message");
+      assert.equal((await api("subscribe?app=mates", mates)).status, 200);
+      assert.equal(String((await subscribed)[0]), "mates.subscribe");
+      const current = await status("?app=mates");
+      assert.equal(current.app, "mates");
+      assert.equal(current.subscribed, true);
+      assert.equal((await api("subscribe", mates)).status, 409);
+      const frame = JSON.stringify({
+        id: "mates:" + "c".repeat(64),
+        kind: "mates",
+        mateId: "m1",
+        body: "secret",
+        url: "/mobile",
+      });
+      events.send(frame);
+      events.send(frame);
+      for (let i = 0; i < 100 && !(await status("?app=mates")).lastPushAt; i++)
+        await new Promise((r) => setTimeout(r, 10));
+      assert.ok((await status("?app=mates")).lastPushAt);
+      assert.equal((await status()).lastPushAt, undefined);
+      const sent = (await readFile(join(directory, "sent.jsonl"), "utf8")).trim().split("\n");
+      assert.equal(sent.length, 1);
+      assert.ok(!sent[0].includes("secret"));
+      const { endpoint, payload } = JSON.parse(sent[0]);
+      assert.equal(endpoint, mates.endpoint);
+      assert.equal(payload.url, "/mates/host/peer-1?to=%2Fmates%3Fmate%3Dm1");
+      const open = await fetch(new URL(payload.url, url), { headers, redirect: "manual" });
+      assert.equal(open.headers.get("location"), "/mates?mate=m1");
+      assert.match(open.headers.get("set-cookie"), /^synara-host=peer-1;/);
+      const unsubscribed = once(events, "message");
+      assert.equal((await api("unsubscribe?app=mates", {})).status, 200);
+      assert.equal(String((await unsubscribed)[0]), "mates.unsubscribe");
+      assert.equal((await status("?app=mates")).subscribed, false);
+      assert.equal((await status()).subscribed, true);
+    },
   );
 });
 test(

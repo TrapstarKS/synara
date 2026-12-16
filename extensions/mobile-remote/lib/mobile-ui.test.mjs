@@ -17,6 +17,8 @@ async function uiScenario({
   indexedDB,
   WebSocket,
   search = "",
+  pathname = "/mobile",
+  registrationScope = "/",
   fetchOverride,
 }) {
   const elements = new Map();
@@ -42,6 +44,8 @@ async function uiScenario({
         hidden: false,
         disabled: false,
         value: "",
+        firstChild: {},
+        classList: { add() {} },
         replaceChildren(...children) {
           this.children = children;
         },
@@ -59,6 +63,7 @@ async function uiScenario({
     document: {
       hidden: false,
       getElementById: element,
+      querySelector: element,
       createElement: () => ({
         setAttribute() {},
         append(...children) {
@@ -82,7 +87,17 @@ async function uiScenario({
     Uint8Array,
     AbortController,
     matchMedia: () => ({ matches: standalone }),
-    location: { hash: "", search, origin: "https://mobile.test", protocol: "https:" },
+    location: {
+      hash: "",
+      search,
+      pathname,
+      origin: "https://mobile.test",
+      protocol: "https:",
+      replace: (path) => {
+        context.redirect = path;
+      },
+    },
+    localStorage: { getItem: () => null, setItem() {} },
     ...(indexedDB ? { indexedDB } : {}),
     ...(WebSocket ? { WebSocket } : {}),
     crypto: { randomUUID: () => `id-${++nextTimer}` },
@@ -92,6 +107,7 @@ async function uiScenario({
       serviceWorker: {
         register: async () => ({}),
         getRegistration: async () => ({
+          scope: "https://mobile.test" + registrationScope,
           pushManager: {
             getSubscription: async () => (subscriptionReader ? subscriptionReader() : subscription),
           },
@@ -109,11 +125,11 @@ async function uiScenario({
         const response = await fetchOverride(url, options);
         if (response) return response;
       }
-      if (url.endsWith("/subscribe")) {
+      if (url.split("?")[0].endsWith("/subscribe")) {
         writes.push(JSON.parse(options.body));
         if (subscribeResponse) await subscribeResponse();
       }
-      if (url.endsWith("/status")) {
+      if (url.split("?")[0].endsWith("/status")) {
         reads.push(options);
         const value = statusReader ? await statusReader(options) : structuredClone(remoteStatus);
         return { ok: true, json: async () => value };
@@ -161,6 +177,78 @@ async function uiScenario({
     },
   };
 }
+
+test("Mates only reconciles its own subscription and falls back to an online computer", async () => {
+  const requests = [];
+  const input = {
+    pathname: "/mates/launch",
+    subscribed: true,
+    subscription: { toJSON: () => ({ endpoint: "https://web.push.apple.com/app" }) },
+    initialStatus: {
+      app: "mates",
+      hub: true,
+      host: "mac",
+      hosts: [
+        { id: "mac", name: "Mac", online: false },
+        { id: "pc", name: "PC", online: true },
+      ],
+    },
+    fetchOverride: async (url) => {
+      requests.push(url);
+    },
+  };
+  const root = await uiScenario(input);
+  assert.deepEqual(requests, ["/mobile/api/status?app=mates"]);
+  assert.equal(root.writes.length, 0);
+  assert.equal(root.context.redirect, undefined);
+  const own = await uiScenario({ ...input, registrationScope: "/mates" });
+  assert.equal(own.context.redirect, "/mates/host/pc?to=/mates");
+  assert.equal(own.writes.length, 1);
+  assert.equal(requests.at(-1), "/mobile/api/subscribe?app=mates");
+  assert.equal(own.elements.get("preferences").hidden, true);
+  const legacy = await uiScenario({ ...input, initialStatus: {}, registrationScope: "/mates" });
+  assert.equal(legacy.writes.length, 0);
+  assert.equal(legacy.elements.get("paired").hidden, true);
+});
+
+test("Mates push cannot open another origin or reuse Synara's active window", async () => {
+  const handlers = {};
+  const opened = [];
+  const context = vm.createContext({
+    URL,
+    self: {
+      location: { pathname: "/mates/sw.js", origin: "https://mobile.test" },
+      addEventListener: (name, handler) => {
+        handlers[name] = handler;
+      },
+      clients: {
+        matchAll: async (options) => {
+          assert.ok(!options.includeUncontrolled);
+          return [];
+        },
+        openWindow: async (path) => opened.push(path),
+      },
+    },
+  });
+  vm.runInContext(readFileSync(new URL("../public/sw.js", import.meta.url), "utf8"), context);
+  const target = "/mates/host/pc?to=%2Fmates%3Fmate%3Done";
+  for (const url of [
+    target,
+    "/mobile",
+    "https://mobile.test//evil.example/path",
+    "https://evil.example/",
+  ]) {
+    let work;
+    handlers.notificationclick({
+      notification: { data: { url }, close() {} },
+      waitUntil(p) {
+        work = p;
+      },
+    });
+    await work;
+  }
+  assert.deepEqual(opened, [target, "/mates/install", "/mates/install", "/mates/install"]);
+});
 
 test("an open computer selector recovers without rewriting preferences or resubscribing", async () => {
   const hosts = [

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { WebSocketServer } from "ws";
-import { createShellMonitor, watchSynara } from "./synara-events.mjs";
+import { createMateMonitor, createShellMonitor, watchSynara } from "./synara-events.mjs";
 
 const time = "2026-09-07T15:00:00.000Z";
 const thread = (state = "running", extra = {}) => ({
@@ -637,4 +637,115 @@ test("thread-seen signal reaches onSeen, cancels a pending completion and leaves
   assert.equal(saves.length, savesBefore);
   await new Promise((r) => realSetTimeout(r, 120));
   assert.equal(events.length, 0);
+});
+
+const mate = (lastSpokeAt, extra = {}) => ({
+  id: "m-1",
+  threadId: "chat-1",
+  kind: "mate",
+  lastSpokeAt,
+  instructions: "private",
+  name: "private",
+  ...extra,
+});
+const mateSnapshot = (...mates) => ({ type: "snapshot", snapshot: { mates } });
+const mateUpdate = (...args) => ({ type: "mate-upserted", mate: mate(...args) });
+
+test("Mates ignores history, self activity, old and read replies, and unrelated events", () => {
+  const events = [];
+  const accept = createMateMonitor((event) => events.push(event));
+  const t1 = "2026-09-07T15:01:00Z";
+  const t2 = "2026-09-07T15:02:00Z";
+  const t3 = "2026-09-07T15:03:00Z";
+  assert.throws(() => accept(mateUpdate(time)));
+  accept(mateSnapshot(mate(time)));
+  accept(mateUpdate(time, { status: "working", updatedAt: t1 }));
+  accept(mateUpdate(undefined));
+  accept(mateUpdate("invalid"));
+  accept({ type: "task-upserted", task: { state: "completed" } });
+  accept(mateUpdate(t1, { readAt: t1 }));
+  accept(mateUpdate(time));
+  accept(mateUpdate(t1));
+  assert.deepEqual(events, []);
+  accept(mateUpdate(t2));
+  accept(mateUpdate(t2, { status: "idle" }));
+  accept(mateUpdate(null));
+  accept(mateUpdate(t2));
+  assert.equal(events.length, 1);
+  assert.match(events[0].id, /^mates:[a-f0-9]{64}$/);
+  assert.equal(events[0].url, "/mates?mate=m-1");
+  assert.ok(!JSON.stringify(events).includes("private"));
+  accept(mateSnapshot(mate(t3)));
+  accept(mateUpdate(t3));
+  accept({ type: "mate-removed", mateId: "m-1" });
+  accept(mateUpdate(t3));
+  accept(mateUpdate(t3, { threadId: "new" }));
+  assert.equal(events.length, 1);
+  accept(mateSnapshot(mate(null, { kind: "main" })));
+  accept(mateUpdate(time, { kind: "main" }));
+  assert.equal(events[1].url, "/mates");
+});
+
+test("Mates listens on demand, acknowledges chunks, and cannot close the shell on RPC failure", async (t) => {
+  const server = createServer((_req, res) =>
+    res.end(
+      JSON.stringify({
+        protocolEpoch: 1,
+        negotiatedRevision: 3,
+        serverInstanceId: "fixture",
+        capabilities: ["orchestration.cursor-safe-streams", "rpc.typed-errors"],
+      }),
+    ),
+  );
+  const sockets = new WebSocketServer({ server });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const requests = [];
+  const acks = [];
+  let shell;
+  const events = [];
+  let enabled = false;
+  sockets.on("connection", (ws) => {
+    let method;
+    ws.on("message", (raw) => {
+      const frame = JSON.parse(raw);
+      if (frame._tag === "Request") {
+        method = frame.tag;
+        requests.push(method);
+        if (method === "orchestration.subscribeShell") shell = ws;
+        const values = ws === shell ? [snapshot()] : [mateSnapshot(mate(null)), mateUpdate(time)];
+        ws.send(JSON.stringify({ _tag: "Chunk", requestId: frame.id, values }));
+      } else if (frame._tag === "Ack") {
+        acks.push(method);
+        if (ws !== shell) ws.send(JSON.stringify({ _tag: "Exit", requestId: "1" }));
+      }
+    });
+  });
+  const stop = watchSynara({
+    upstream: `http://127.0.0.1:${server.address().port}`,
+    wantsMates: () => enabled,
+    onEvent: (event) => events.push(event),
+  });
+  t.after(() => {
+    stop();
+    for (const client of sockets.clients) client.terminate();
+    sockets.close();
+    server.close();
+  });
+  await wait(() => acks.length === 1);
+  assert.deepEqual(requests, ["orchestration.subscribeShell"]);
+  enabled = true;
+  stop.refreshMates();
+  stop.refreshMates();
+  await wait(() => acks.length === 2 && sockets.clients.size === 1);
+  assert.deepEqual(acks, ["orchestration.subscribeShell", "mates.subscribe"]);
+  assert.deepEqual(
+    events.map((event) => event.kind),
+    ["mates"],
+  );
+  assert.ok(sockets.clients.has(shell));
+  enabled = false;
+  stop.refreshMates();
+  shell.send(JSON.stringify({ _tag: "Chunk", requestId: "1", values: [snapshot()] }));
+  await wait(() => acks.length === 3);
+  assert.equal(acks[2], "orchestration.subscribeShell");
 });

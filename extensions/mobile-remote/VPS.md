@@ -187,6 +187,14 @@ never signs a browser in. Browser state remains on the public hub origin when
 switching computers. Push notifications are sent by the hub; alerts created
 while a peer link is down are not replayed.
 
+To offer the [separate Mates app](README.md#mates-on-the-iphone-home-screen), update
+the hub server and its `public` assets together, then update each desktop companion.
+Back up the existing application and private state first. Keep the service environment,
+state directory, device pairings and tunnel credentials unchanged. After restarting the
+hub, check that `/mates/install` serves the Mates manifest, both computers reconnect
+and a test notification opens in the correct app. A desktop update alone cannot
+publish these routes on a self-hosted hub.
+
 ## Desktop bridge through the hub (opt-in)
 
 The computer-to-computer bridge dials the tailnet first. It uses this hub only

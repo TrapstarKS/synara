@@ -13,7 +13,12 @@
     "--color-border-focus",
   ];
   const root = document.documentElement;
-  if (location.pathname === "/mobile" || location.pathname.startsWith("/mobile/")) {
+  if (
+    location.pathname === "/mobile" ||
+    location.pathname.startsWith("/mobile/") ||
+    location.pathname === "/mates/install" ||
+    location.pathname === "/mates/launch"
+  ) {
     try {
       const saved = JSON.parse(localStorage.getItem(key));
       if (!saved || saved.version !== 1) return;

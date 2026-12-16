@@ -23,6 +23,7 @@ import {
   hostCookieName,
   bridgeCookieName,
   hostUrl,
+  matesHostUrl,
   addTombstone,
   bindPeerEnvironment,
   clearTombstone,
@@ -174,12 +175,16 @@ save();
 const push = createPush(store, publicUrl.origin);
 let monitor = { state: hub.enabled ? "hub" : "connecting" };
 const eventClients = new Set();
+const mateEventClients = new Set();
+const hasMateSubscription = () =>
+  state.devices.some((device) => device.matesPush?.subscription && device.expiresAt > Date.now());
 const stopMonitor = hub.enabled
   ? () => {}
   : watchSynara({
       resolveUpstream: () => upstreamResolver.resolve(),
       scope: configuredUpstream ? new URL(configuredUpstream).origin : "synara-desktop",
       onDisconnect: () => upstreamResolver.invalidate(),
+      wantsMates: () => mateEventClients.size > 0 || hasMateSubscription(),
       checkpoint: state.checkpoint,
       saveCheckpoint(checkpoint) {
         state.checkpoint = checkpoint;
@@ -187,9 +192,12 @@ const stopMonitor = hub.enabled
       },
       onEvent: (event) => {
         // With peers configured, a local alert must also switch the phone back here.
-        push.enqueue(state.peers.length ? { ...event, url: hostUrl("local", event.url) } : event);
+        const switchHost = event.kind === "mates" ? matesHostUrl : hostUrl;
+        push.enqueue(
+          state.peers.length ? { ...event, url: switchHost("local", event.url) } : event,
+        );
         const message = JSON.stringify(event);
-        for (const client of eventClients)
+        for (const client of event.kind === "mates" ? mateEventClients : eventClients)
           if (client.readyState === WebSocket.OPEN) client.send(message);
       },
       onSeen: (threadId) => push.close(threadId),
@@ -362,6 +370,12 @@ function limited(req) {
 const attempts = new Map();
 const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
 const assetMap = {
+  "/mates/install": ["index.html", "text/html; charset=utf-8"],
+  "/mates/launch": ["index.html", "text/html; charset=utf-8"],
+  "/mates/manifest.webmanifest": ["mates.webmanifest", "application/manifest+json"],
+  "/mates/icon-192.png": ["mates-192.png", "image/png"],
+  "/mates/icon-512.png": ["mates-512.png", "image/png"],
+  "/mates/sw.js": ["sw.js", "text/javascript"],
   "/mobile": ["index.html", "text/html; charset=utf-8"],
   "/mobile/": ["index.html", "text/html; charset=utf-8"],
   "/mobile/computers": ["computers.html", "text/html; charset=utf-8"],
@@ -379,6 +393,13 @@ const assetMap = {
   "/mobile/apple-touch-icon.png": ["apple-touch-icon.png", "image/png"],
   "/mobile/sw.js": ["sw.js", "text/javascript"],
 };
+function matesHead(html) {
+  return html
+    .replace(/<title>[^<]*<\/title>/, "<title>Mates</title>")
+    .replace("/mobile/manifest.webmanifest", "/mates/manifest.webmanifest")
+    .replaceAll(/href="\/(?:mobile\/)?apple-touch-icon.png"/g, 'href="/mates/icon-192.png"')
+    .replace("</head>", '<meta name="apple-mobile-web-app-title" content="Mates"></head>');
+}
 function proxyHeaders(req, target) {
   const upstream = new URL(target.origin);
   const headers = {
@@ -803,7 +824,7 @@ async function proxy(req, res) {
         delete headers["content-encoding"];
         delete headers.etag;
         res.writeHead(response.statusCode, headers);
-        res.end(html);
+        res.end(requestUrl.pathname === "/mates" ? matesHead(html) : html);
       });
       response.on("error", () => {
         if (!res.headersSent) json(res, 502, { error: "Synara connection interrupted" });
@@ -845,10 +866,18 @@ const server = http.createServer(async (req, res) => {
           "Content-Type": type,
           "Cache-Control": "no-store",
           "x-content-type-options": "nosniff",
-          ...(file === "sw.js" ? { "Service-Worker-Allowed": "/" } : {}),
+          ...(file === "sw.js"
+            ? { "Service-Worker-Allowed": url.pathname === "/mates/sw.js" ? "/mates" : "/" }
+            : {}),
         }),
       );
-      return res.end(req.method === "HEAD" ? undefined : readFileSync(join(root, "public", file)));
+      if (req.method === "HEAD") return res.end();
+      const asset = readFileSync(join(root, "public", file));
+      return res.end(
+        file === "index.html" && url.pathname.startsWith("/mates/")
+          ? matesHead(asset.toString())
+          : asset,
+      );
     }
     // These fixed assets are public. Origin enforcement applies to data and actions.
     if (req.headers.origin && !safeOrigin(req)) return json(res, 403, { error: "Invalid origin" });
@@ -1021,8 +1050,11 @@ const server = http.createServer(async (req, res) => {
       threads.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
       return json(res, 200, { threads });
     }
+    const matesApp = url.searchParams.get("app") === "mates";
+    const pushSettings = matesApp ? device?.matesPush : device;
     if (url.pathname === "/mobile/api/status" && req.method === "GET") {
       const connection = {
+        ...(matesApp ? { app: "mates" } : {}),
         hub: hub.enabled,
         computerOrigin: publicUrl.origin,
         hasRemoteComputers: hub.enabled || Boolean(vpsConnection) || state.peers.length > 0,
@@ -1036,11 +1068,11 @@ const server = http.createServer(async (req, res) => {
               paired: true,
               name: device.name,
               preferences: device.preferences,
-              subscribed: Boolean(device.subscription),
+              subscribed: Boolean(pushSettings?.subscription),
               publicKey: push.publicKey,
               monitor,
-              lastPushAt: device.lastPushAt,
-              pushError: device.pushError,
+              lastPushAt: pushSettings?.lastPushAt,
+              pushError: pushSettings?.pushError,
               ...connection,
               host: selectedPeer(req)?.id ?? (hub.enabled ? null : "local"),
               hosts: [
@@ -1073,12 +1105,16 @@ const server = http.createServer(async (req, res) => {
         !url.pathname.startsWith("/api/") &&
         !url.pathname.startsWith("/mobile/api/")
       ) {
-        res.writeHead(302, { Location: "/mobile", "Cache-Control": "no-store" });
+        const mates = url.pathname === "/mates" || url.pathname.startsWith("/mates/host/");
+        res.writeHead(302, {
+          Location: mates ? "/mates/install" : "/mobile",
+          "Cache-Control": "no-store",
+        });
         return res.end();
       }
       return json(res, 401, { error: "Conecte este aparelho primeiro." });
     }
-    const hostMatch = /^\/mobile\/host\/([\w-]{1,64})$/.exec(url.pathname);
+    const hostMatch = /^\/(?:mobile|mates)\/host\/([\w-]{1,64})$/.exec(url.pathname);
     if (hostMatch && req.method === "GET") {
       // The host cookie steers every later request, so only this origin (or a
       // typed URL / notification open) may switch it. Old clients omit the header.
@@ -1086,59 +1122,71 @@ const server = http.createServer(async (req, res) => {
       if (site && site !== "same-origin" && site !== "none")
         return json(res, 403, { error: "Invalid origin" });
       const id = hostMatch[1];
+      const mates = url.pathname.startsWith("/mates/");
       if (
         (id === "local" && hub.enabled) ||
         (id !== "local" && !state.peers.some((peer) => peer.id === id))
       )
         return pageRequest(req)
-          ? redirect(res, "/mobile")
+          ? redirect(res, mates ? "/mates/install" : "/mobile")
           : json(res, 404, { error: "Computador não encontrado." });
+      const target = safeTarget(url.searchParams.get("to"));
       res.writeHead(302, {
-        Location: safeTarget(url.searchParams.get("to")),
+        Location: mates && !/^\/mates(?:\?|$)/.test(target) ? "/mates" : target,
         "Cache-Control": "no-store",
         "Set-Cookie": `${hostCookieName}=${id}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${id === "local" ? 0 : 400 * 86400}`,
       });
       return res.end();
     }
     if (url.pathname === "/mobile/api/preferences" && req.method === "POST") {
+      if (matesApp) return json(res, 400, { error: "Invalid notification preferences" });
       device.preferences = validatePreferences(await body(req));
       save();
       return json(res, 200, { ok: true });
     }
     if (url.pathname === "/mobile/api/subscribe" && req.method === "POST") {
       const subscription = validateSubscription(await body(req));
+      const target = matesApp ? (device.matesPush ?? {}) : device;
       if (
-        state.devices.some(
-          (other) =>
-            other.id !== device.id && other.subscription?.endpoint === subscription.endpoint,
+        state.devices.some((other) =>
+          [other, other.matesPush].some(
+            (app) => app !== target && app?.subscription?.endpoint === subscription.endpoint,
+          ),
         )
       ) {
         return json(res, 409, {
           error: "Esta inscrição pertence a outro pareamento. Desconecte-o primeiro.",
         });
       }
-      device.subscription = subscription;
-      delete device.pushError;
+      target.subscription = subscription;
+      delete target.pushError;
+      if (matesApp) device.matesPush = target;
       save();
+      if (matesApp) refreshMateSubscriptions();
       return json(res, 200, { ok: true });
     }
     if (url.pathname === "/mobile/api/unsubscribe" && req.method === "POST") {
-      delete device.subscription;
+      delete pushSettings?.subscription;
+      state.outbox = state.outbox.filter(
+        (item) => item.deviceId !== device.id || (item.kind === "mates") !== matesApp,
+      );
       save();
+      if (matesApp) refreshMateSubscriptions();
       return json(res, 200, { ok: true });
     }
     if (url.pathname === "/mobile/api/test" && req.method === "POST") {
-      if (!device.subscription) return json(res, 409, { error: "Ative as notificações primeiro." });
-      if (Date.now() - (device.lastTestAt ?? 0) < 10_000)
+      if (!pushSettings?.subscription)
+        return json(res, 409, { error: "Ative as notificações primeiro." });
+      if (Date.now() - (pushSettings.lastTestAt ?? 0) < 10_000)
         return json(res, 429, { error: "Espere alguns segundos." });
-      device.lastTestAt = Date.now();
+      pushSettings.lastTestAt = Date.now();
       push.enqueue(
         {
           id: randomUUID(),
-          kind: "test",
-          title: "Synara conectado",
+          kind: matesApp ? "mates" : "test",
+          title: matesApp ? "Mates conectado" : "Synara conectado",
           body: "As notificações deste iPhone estão prontas.",
-          url: "/mobile",
+          url: matesApp ? "/mates/install" : "/mobile",
         },
         device.id,
       );
@@ -1148,6 +1196,7 @@ const server = http.createServer(async (req, res) => {
       state.devices = state.devices.filter((entry) => entry.id !== device.id);
       state.outbox = state.outbox.filter((entry) => entry.deviceId !== device.id);
       save();
+      refreshMateSubscriptions();
       for (const ws of sockets.get(device.id) ?? []) ws.close(1008, "Device disconnected");
       return json(res, 200, { ok: true }, { "Set-Cookie": cookie("", 0) });
     }
@@ -1224,9 +1273,17 @@ server.on("upgrade", async (req, socket, head) => {
       set.add(client);
       sockets.set(device.id, set);
       eventClients.add(client);
+      client.on("message", (data) => {
+        if (data.length > 32 || client.readyState !== WebSocket.OPEN) return;
+        if (String(data) === "mates.subscribe") mateEventClients.add(client);
+        else if (String(data) === "mates.unsubscribe") mateEventClients.delete(client);
+        else return;
+        stopMonitor.refreshMates?.();
+      });
       client.on("error", () => client.terminate());
       client.on("close", () => {
         eventClients.delete(client);
+        if (mateEventClients.delete(client)) stopMonitor.refreshMates?.();
         set.delete(client);
         if (!set.size) sockets.delete(device.id);
       });
@@ -1566,6 +1623,16 @@ function openHubBridge(req, socket, head) {
   });
 }
 const peerLinks = new Map();
+let matesSubscribed = hasMateSubscription();
+function refreshMateSubscriptions() {
+  const enabled = hasMateSubscription();
+  if (enabled === matesSubscribed) return;
+  matesSubscribed = enabled;
+  stopMonitor.refreshMates?.();
+  for (const { ws } of peerLinks.values())
+    if (ws?.readyState === WebSocket.OPEN)
+      ws.send(enabled ? "mates.subscribe" : "mates.unsubscribe");
+}
 const bridgeDeadline = bridgeDeadlineMs();
 /** Local backends subscribed to `BRIDGE_EVENTS_PATH`. */
 const bridgeEventClients = new Set();
@@ -1618,6 +1685,7 @@ function watchPeer(peer) {
         return;
       }
       link.online = true;
+      if (matesSubscribed) ws.send("mates.subscribe");
       link.lastSeenAt = Date.now();
       link.unauthorized = false;
       delete link.error;
@@ -1809,6 +1877,7 @@ function revokeDevices(ids, reason) {
   state.devices = state.devices.filter((device) => !ids.has(device.id));
   state.outbox = state.outbox.filter((item) => !ids.has(item.deviceId));
   save();
+  refreshMateSubscriptions();
   for (const id of ids) for (const ws of sockets.get(id) ?? []) ws.close(1008, reason);
 }
 // Asks the peer to drop both sessions it issued to this computer.
@@ -1886,6 +1955,7 @@ const expiryTimer = setInterval(() => {
     if (!state.devices.some((device) => device.id === id && device.expiresAt > Date.now())) {
       for (const client of clients) client.close(1008, "Pair again");
     }
+  refreshMateSubscriptions();
   for (const [key, value] of attempts) if (value.until < Date.now()) attempts.delete(key);
 }, 30_000);
 let stopVpsTunnel = () => {};
@@ -1962,15 +2032,19 @@ const admin = http.createServer(async (req, res) => {
     }
     if (req.method === "GET" && req.url === "/devices")
       return json(res, 200, {
-        devices: state.devices.map(({ id, kind, name, phoneId, expiresAt, subscription }) => ({
-          id,
-          kind: kind ?? "phone",
-          // A bridge session is named after the computer's phone session.
-          name: (phoneId && state.devices.find((entry) => entry.id === phoneId)?.name) || name,
-          expiresAt,
-          push: Boolean(subscription),
-          ...(kind === "peer" ? { maintenanceGrant: maintenanceGrantFor(state.devices, id) } : {}),
-        })),
+        devices: state.devices.map(
+          ({ id, kind, name, phoneId, expiresAt, subscription, matesPush }) => ({
+            id,
+            kind: kind ?? "phone",
+            // A bridge session is named after the computer's phone session.
+            name: (phoneId && state.devices.find((entry) => entry.id === phoneId)?.name) || name,
+            expiresAt,
+            push: Boolean(subscription || matesPush?.subscription),
+            ...(kind === "peer"
+              ? { maintenanceGrant: maintenanceGrantFor(state.devices, id) }
+              : {}),
+          }),
+        ),
       });
     if (req.method === "POST" && req.url === "/revoke") {
       const { id } = await body(req);

@@ -1,13 +1,20 @@
+const mates =
+  document.querySelector('link[rel="manifest"]')?.getAttribute?.("href") ===
+  "/mates/manifest.webmanifest";
 if ("serviceWorker" in navigator)
-  navigator.serviceWorker.register("/mobile/sw.js", { scope: "/" }).catch(() => {});
+  navigator.serviceWorker
+    .register(mates ? "/mates/sw.js" : "/mobile/sw.js", { scope: mates ? "/mates" : "/" })
+    .catch(() => {});
 
 // A single optional DOM integration point, outside the upstream source tree.
 // Follow the existing trigger's styling and let the header allocate space.
 // Presentation follows the input device, including desktop windows on a public hub.
 const desktop = matchMedia("(pointer: fine)").matches;
-const [href, label, glyph] = desktop
-  ? ["/mobile/computers", "Trocar de computador", "devices"]
-  : ["/mobile", "Notificações no celular", "bell"];
+const [href, label, glyph] = mates
+  ? ["/mates/install", "Notificações do Mates", "bell"]
+  : desktop
+    ? ["/mobile/computers", "Trocar de computador", "devices"]
+    : ["/mobile", "Notificações no celular", "bell"];
 const link = document.createElement("a");
 link.href = href;
 link.setAttribute("aria-label", label);
@@ -16,7 +23,7 @@ link.dataset.synaraMobile = "settings";
 link.innerHTML = `<span data-slot="central-icon" aria-hidden="true" style="display:inline-block;width:16px;height:16px;background:currentColor;mask:url(/central-icons-reversed/${glyph}.svg) center/contain no-repeat;-webkit-mask:url(/central-icons-reversed/${glyph}.svg) center/contain no-repeat"></span>`;
 let scheduled = false;
 // The React picker only replaces the desktop computer switcher; phones keep the bell.
-const replaced = () => desktop && document.querySelector("[data-synara-computer-picker]");
+const replaced = () => desktop && !mates && document.querySelector("[data-synara-computer-picker]");
 function attach() {
   scheduled = false;
   if (replaced()) {

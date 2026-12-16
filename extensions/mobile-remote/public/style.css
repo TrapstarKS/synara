@@ -76,6 +76,13 @@ svg {
   font-weight: 500;
   letter-spacing: -0.3px;
 }
+.logo.mates-logo {
+  mask: none;
+  background: url("/mates/icon-192.png") center/contain no-repeat;
+  border-radius: 25%;
+  width: 1.75rem;
+  height: 1.75rem;
+}
 .connection {
   margin-left: auto;
   display: flex;

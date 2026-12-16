@@ -1,7 +1,9 @@
 // Do not cache chats, credentials, API responses, or upstream bundles. Only the
 // companion's own settings shell is kept, so a reply can be queued offline (#316).
-const shellCache = "synara-mobile-shell-v1";
-const shell = ["/mobile", "/mobile/app.js", "/mobile/style.css", "/mobile/theme.js"];
+const mates = self.location.pathname === "/mates/sw.js";
+const setup = mates ? "/mates/install" : "/mobile";
+const shellCache = mates ? "synara-mates-shell-v1" : "synara-mobile-shell-v1";
+const shell = [setup, "/mobile/app.js", "/mobile/style.css", "/mobile/theme.js"];
 self.addEventListener("install", (event) => {
   self.skipWaiting();
   event.waitUntil(
@@ -40,6 +42,11 @@ async function fromNetwork(request, path) {
 // A conversation link opened offline (for example from a notification) lands on
 // the shell with that thread as the reply target.
 async function offlineShell(url) {
+  if (mates || url.pathname === "/mates" || url.pathname.startsWith("/mates/")) {
+    const cached = await caches.match("/mates/install");
+    if (!cached) return Response.error();
+    return url.pathname === "/mates/install" ? cached : Response.redirect("/mates/install", 302);
+  }
   const thread = /^\/([\w-]{1,128})$/.exec(url.pathname)?.[1];
   if (thread && thread !== "mobile" && (await caches.match("/mobile")))
     return Response.redirect("/mobile?reply=" + encodeURIComponent(thread), 302);
@@ -63,10 +70,10 @@ self.addEventListener("push", (event) => {
     return;
   }
   event.waitUntil(
-    self.registration.showNotification(data.title || "Synara", {
-      body: data.body || "Há uma atualização no seu trabalho.",
-      icon: "/mobile/icon.png",
-      tag: data.tag || "synara",
+    self.registration.showNotification(data.title || (mates ? "Mates" : "Synara"), {
+      body: data.body || (mates ? "Nova mensagem." : "Há uma atualização no seu trabalho."),
+      icon: mates ? "/mates/icon-192.png" : "/mobile/icon.png",
+      tag: data.tag || (mates ? "mates" : "synara"),
       ...(data.actionTitle ? { actions: [{ action: "open", title: data.actionTitle }] } : {}),
       data: { url: safePath(data.url) },
     }),
@@ -74,10 +81,12 @@ self.addEventListener("push", (event) => {
 });
 function safePath(value) {
   try {
-    const url = new URL(value || "/mobile", self.location.origin);
-    return url.origin === self.location.origin ? url.pathname + url.search : "/mobile";
+    const url = new URL(value || setup, self.location.origin);
+    if (url.origin !== self.location.origin || url.pathname.startsWith("//")) return setup;
+    if (mates && !/^\/mates(?:\/install|\/host\/[\w-]{1,64})?$/.test(url.pathname)) return setup;
+    return url.pathname + url.search;
   } catch {
-    return "/mobile";
+    return setup;
   }
 }
 self.addEventListener("notificationclick", (event) => {
@@ -85,12 +94,14 @@ self.addEventListener("notificationclick", (event) => {
   const url = safePath(event.notification.data?.url);
   event.waitUntil(
     (async () => {
-      const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      const windows = await self.clients.matchAll({ type: "window" });
       for (const client of windows)
         if (new URL(client.url).origin === self.location.origin) {
-          await client.navigate(url);
-          await client.focus();
-          return;
+          const opened = await client.navigate(url);
+          if (opened !== null) {
+            await (opened?.focus ? opened : client).focus();
+            return;
+          }
         }
       await self.clients.openWindow(url);
     })(),

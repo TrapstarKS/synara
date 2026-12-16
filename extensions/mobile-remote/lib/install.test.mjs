@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 const source = readFileSync(new URL("../public/install.js", import.meta.url), "utf8");
-function run({ fine = true, native = false } = {}) {
+function run({ fine = true, native = false, mates = false } = {}) {
   let callback;
   const link = {
     isConnected: false,
@@ -26,8 +26,11 @@ function run({ fine = true, native = false } = {}) {
     document: {
       body: {},
       createElement: () => link,
-      querySelector: (selector) =>
-        selector === "[data-synara-computer-picker]" ? native : trigger,
+      querySelector: (selector) => {
+        if (selector === 'link[rel="manifest"]')
+          return mates ? { getAttribute: () => "/mates/manifest.webmanifest" } : null;
+        return selector === "[data-synara-computer-picker]" ? native : trigger;
+      },
     },
     MutationObserver: class {
       constructor(fn) {
@@ -54,6 +57,11 @@ test("a desktop public hub links to computers instead of phone setup", () => {
 });
 test("touch devices retain their notification settings link", () => {
   assert.equal(run({ fine: false }).link.href, "/mobile");
+});
+test("Mates opens its own notifications even with the computer picker mounted", () => {
+  const { link } = run({ fine: false, native: true, mates: true });
+  assert.equal(link.href, "/mates/install");
+  assert.equal(link.isConnected, true);
 });
 test("the React computer picker replaces the legacy injected link", () => {
   assert.equal(run({ native: true }).link.isConnected, false);
