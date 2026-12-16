@@ -14,7 +14,11 @@ with a usable resume cursor. Active tasks and approvals can defer that change.
 
 - **Codex CLI 0.169.0 and newer** receives `features.async_compaction=true`
   unless the account or active profile already sets it. Codex decides when
-  to prepare and apply its summary.
+  to prepare and apply its summary. A low auto-compact limit can trigger a
+  synchronous pause first. With Codex 0.178.0 and a 200,000-token limit, for
+  example, we saw preparation start at 176,800 tokens in a 272,000-token window.
+  With an 872,000-token window, preparation would start at 566,800 tokens,
+  well past that same limit. Synara leaves both settings unchanged.
 - **Claude Code** needs auto-compact and a runtime that can disable native
   precomputation for this session. Synara respects explicit account and project
   preferences. After an ordinary chat turn ends, Synara can run `/compact` on a
