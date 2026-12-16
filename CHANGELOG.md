@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [1.0.75] — 2026-12-16
+
+- **Synara 2.4.0** brings Quick Chat and Notch island on Mac, Mermaid diagrams, the updated PR panel and the comment editor. Hover over the notch and right-click a chat to reply. Settings → Notifications controls the island.
+- **Paired computers** share the Mates computer filter. The sidebar resumes after a reconnect and keeps read receipts separate from chat history. Suggestions work on paired chats and can be accepted by tapping on a phone.
+- **Local desktop tools** include Canvas, private Artifact drafts and Inbox chat recaps. Recaps use your configured generation provider and may consume quota. Turn them off in Settings → Chats. Hosted publication still requires an eligible account.
+- **Language** options include Simplified Chinese. The default follows your system.
+
 ## [1.0.74] — 2026-12-15
 
 - **Account switching on paired computers** uses the accounts on the computer running the chat. Switching between Codex accounts or between Claude accounts waits for that computer to confirm the new session before sending, resuming or resending an edit. A failed switch leaves the message in the composer. Update both computers to use this fix.
