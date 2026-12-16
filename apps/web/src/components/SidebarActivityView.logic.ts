@@ -296,6 +296,10 @@ export function groupActivityThreadsByStatus(
   });
 }
 
+export function activityComputerKey(hostName: string | null, computerKey?: string): string {
+  return hostName === null ? "computer:local" : `computer:${computerKey ?? hostName}`;
+}
+
 /**
  * Groups the feed by the computer that runs each chat. `hostName` is null for this
  * computer, which always leads; connected computers follow by name. `computerKeyOf`
@@ -305,15 +309,18 @@ export function groupActivityThreadsByComputer(
   threads: readonly SidebarThreadSummary[],
   hostNameOf: (thread: SidebarThreadSummary) => string | null,
   computerKeyOf?: (thread: SidebarThreadSummary) => string | undefined,
+  additionalComputers: readonly { computerKey: string; hostName: string | null }[] = [],
 ): { key: string; hostName: string | null; threads: SidebarThreadSummary[] }[] {
   const byKey = new Map<
     string,
     { key: string; hostName: string | null; threads: SidebarThreadSummary[] }
   >();
+  for (const { computerKey: key, hostName } of additionalComputers) {
+    byKey.set(key, { key, hostName, threads: [] });
+  }
   for (const thread of threads) {
     const hostName = hostNameOf(thread);
-    const key =
-      hostName === null ? "computer:local" : `computer:${computerKeyOf?.(thread) ?? hostName}`;
+    const key = activityComputerKey(hostName, computerKeyOf?.(thread));
     const group = byKey.get(key);
     if (group) group.threads.push(thread);
     else byKey.set(key, { key, hostName, threads: [thread] });

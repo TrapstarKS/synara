@@ -335,6 +335,7 @@ import { PreviewCard, PreviewCardPopup, PreviewCardTrigger } from "./ui/preview-
 import {
   type ActivityGroupMode,
   type ActivityScopeSelection,
+  activityComputerKey,
   buildActivityViewModel,
   findNextThreadNeedingAttention,
   countActivityNeedingAttention,
@@ -5997,7 +5998,7 @@ export default function Sidebar() {
           remoteName: hub.project.remoteName,
           threadTitle: coordinator.title,
         }),
-        computerKey: `peer:${peer.environmentId}`,
+        computerKey: activityComputerKey(hub.hostName, `peer:${peer.environmentId}`),
         hostName: hub.hostName,
         coordinatorThreadId: coordinator.id,
         statusThreads: hub.statusThreads,

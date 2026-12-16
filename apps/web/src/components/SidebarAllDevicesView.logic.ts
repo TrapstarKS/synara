@@ -10,10 +10,11 @@
 
 import type { ProjectAgentSummary, ThreadId } from "@synara/contracts";
 
-import type { SidebarThreadSummary } from "../types";
+import type { Project, SidebarThreadSummary } from "../types";
 import {
   hasUnseenCompletion,
   resolveHubActivityIndicator,
+  resolveThreadProjectLabel,
   type ThreadStatusPill,
 } from "./Sidebar.logic";
 import {
@@ -94,7 +95,7 @@ export interface AllDevicesModel {
   recentItems: AllDevicesRecentItem[];
   /** Marked Done, snoozed, and every quiet row past the recent limit. */
   settled: SidebarThreadSummary[];
-  /** Every computer with a listed thread, this computer first; counted before the filter. */
+  /** Every computer with a listed thread or Hub, this computer first; counted before the filter. */
   computers: AllDevicesComputer[];
   /** The filter the sections honour: null when unset or when that computer has no rows. */
   computerFilter: string | null;
@@ -236,10 +237,17 @@ export function buildAllDevicesHubs(
   return { working, finished: [...unseen, ...quiet.slice(0, room)] };
 }
 
+const asThreads = (threads: readonly SidebarThreadSummary[]) =>
+  threads.map((thread): AllDevicesRecentItem => ({ kind: "thread", thread }));
+const asHubs = (hubs: readonly AllDevicesHub[]) =>
+  hubs.map((hub): AllDevicesRecentItem => ({ kind: "hub", hub }));
+
 export function buildAllDevicesModel(input: AllDevicesInput): AllDevicesModel {
   // A Hub's member threads belong to its row alone, so they are never listed individually.
   const hubThreadIds = new Set<ThreadId>();
+  const hubCounts = new Map<string, number>();
   for (const hub of input.hubs ?? []) {
+    hubCounts.set(hub.computerKey, (hubCounts.get(hub.computerKey) ?? 0) + 1);
     for (const thread of hub.statusThreads) hubThreadIds.add(thread.id);
   }
   const eligible = input.threads.filter(
@@ -247,11 +255,16 @@ export function buildAllDevicesModel(input: AllDevicesInput): AllDevicesModel {
       !hubThreadIds.has(thread.id) &&
       isActivityThread(thread, input.preparingThreadIdSet?.has(thread.id)),
   );
-  const groups = groupActivityThreadsByComputer(eligible, input.hostNameOf, input.computerKeyOf);
+  const groups = groupActivityThreadsByComputer(
+    eligible,
+    input.hostNameOf,
+    input.computerKeyOf,
+    input.hubs,
+  );
   const computers = groups.map((group) => ({
     key: group.key,
     hostName: group.hostName,
-    threadCount: group.threads.length,
+    threadCount: group.threads.length + (hubCounts.get(group.key) ?? 0),
   }));
   const requestedFilter = input.computerFilter ?? null;
   // A filtered computer that left (removed, or no threads anymore) falls back to all.
@@ -325,10 +338,6 @@ export function buildAllDevicesModel(input: AllDevicesInput): AllDevicesModel {
     item.kind === "hub" ? item.hub.key : item.thread.id;
   const newestFirst = (left: AllDevicesRecentItem, right: AllDevicesRecentItem) =>
     itemTime(right) - itemTime(left) || itemKey(left).localeCompare(itemKey(right));
-  const asThreads = (threads: readonly SidebarThreadSummary[]) =>
-    threads.map((thread): AllDevicesRecentItem => ({ kind: "thread", thread }));
-  const asHubs = (hubs: readonly AllDevicesHub[]) =>
-    hubs.map((hub): AllDevicesRecentItem => ({ kind: "hub", hub }));
   const unseenHubs = hubRows.finished.filter((hub) => hub.activity?.label === "Completed");
   const quietHubs = hubRows.finished.filter((hub) => hub.activity?.label !== "Completed");
   const recentItems = [
@@ -348,4 +357,75 @@ export function buildAllDevicesModel(input: AllDevicesInput): AllDevicesModel {
     computers,
     computerFilter,
   };
+}
+
+export type AllDevicesFilter =
+  | "all"
+  | "unread"
+  | "pinned"
+  | "hubs"
+  | "errors"
+  | "working"
+  | "needsYou";
+
+function searchText(text: string): string {
+  return text.normalize("NFD").replaceAll(/\p{M}/gu, "").toLowerCase();
+}
+
+export function filterAllDevicesItems(
+  model: AllDevicesModel,
+  input: {
+    query: string;
+    filter: AllDevicesFilter;
+    projectById: ReadonlyMap<string, Project>;
+    computerLabel: (thread: SidebarThreadSummary) => string;
+    localLabel: string;
+    statusOf: AllDevicesInput["statusOf"];
+    pinnedThreadIdSet: ReadonlySet<ThreadId>;
+  },
+): AllDevicesRecentItem[] {
+  const terms = searchText(input.query).trim().split(/\s+/).filter(Boolean);
+  const matches = (fields: (string | null | undefined)[]) => {
+    const text = searchText(fields.join(" "));
+    return terms.every((term) => text.includes(term));
+  };
+  const working = [...asHubs(model.workingHubs), ...asThreads(model.working)];
+  const items =
+    input.filter === "working"
+      ? working
+      : input.filter === "needsYou"
+        ? asThreads(model.needsYou)
+        : [
+            ...asThreads(model.needsYou),
+            ...working,
+            ...model.recentItems,
+            ...asThreads(model.settled),
+          ];
+
+  return items.filter((item) => {
+    if (item.kind === "hub") {
+      if (input.filter === "pinned" || input.filter === "errors") return false;
+      if (input.filter === "unread" && !item.hub.unseenThreads.length) return false;
+      return !terms.length || matches([item.hub.name, item.hub.hostName ?? input.localLabel]);
+    }
+    const { thread } = item;
+    if (input.filter === "hubs") return false;
+    if (input.filter === "pinned" && !input.pinnedThreadIdSet.has(thread.id)) return false;
+    if (input.filter === "errors" && input.statusOf(thread)?.label !== "Error") return false;
+    if (
+      input.filter === "unread" &&
+      resolveActivityPriorityTier(input.statusOf(thread)) !== "unread"
+    )
+      return false;
+    return (
+      !terms.length ||
+      matches([
+        thread.title,
+        resolveThreadProjectLabel(input.projectById.get(thread.projectId)),
+        input.computerLabel(thread),
+        thread.branch,
+        thread.session?.provider ?? thread.modelSelection.provider,
+      ])
+    );
+  });
 }

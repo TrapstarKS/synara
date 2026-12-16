@@ -22,7 +22,7 @@ import {
 
 import { useTranslation } from "~/i18n";
 import { DEVICES_WORKING_GRACE_MS, rememberWorkingThreads } from "~/lib/devices/devicesThreads";
-import { DeviceComputerIcon, FolderIcon, PinFilledIcon } from "~/lib/icons";
+import { DeviceComputerIcon, FilterIcon, FolderIcon, PinFilledIcon, XIcon } from "~/lib/icons";
 import type { PeerConnectionState } from "~/lib/peers/peerConnectionState";
 import { peerConnectionStateLabel } from "~/lib/peers/peerConnectionStateLabel";
 import { formatRelativeTime } from "~/lib/relativeTime";
@@ -59,6 +59,9 @@ import {
 import type { ExternalActivityRow } from "./SidebarActivityView";
 import {
   buildAllDevicesModel,
+  filterAllDevicesItems,
+  type AllDevicesFilter,
+  type AllDevicesComputer,
   formatAllDevicesElapsed,
   resolveAllDevicesActivityIso,
   resolveAllDevicesWorkingSinceIso,
@@ -79,7 +82,9 @@ import {
   type SidebarRowContextMenuPosition,
 } from "./sidebarThreadRowGestures";
 import { ShortcutKbd } from "./ui/kbd";
-import { Toggle } from "./ui/toggle";
+import { Button } from "./ui/button";
+import { SearchInput } from "./ui/search-input";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 
 const ALL_DEVICES_STORAGE_KEY = "synara:all-devices-view:v1";
@@ -95,8 +100,7 @@ const DEFAULT_VIEW_STATE: AllDevicesViewState = {
   computerFilter: null,
 };
 const EMPTY_HUBS: readonly AllDevicesHubInput[] = [];
-const SETTLED_BASE_LIMIT = 20;
-const SETTLED_PAGE_SIZE = 20;
+const PAGE_SIZE = 20;
 const TERTIARY_TEXT_CLASS_NAME = "text-[var(--color-text-foreground-tertiary)]";
 // The project line heads each row, so it reads a step brighter than the other meta text.
 const PROJECT_TEXT_CLASS_NAME = "text-muted-foreground";
@@ -356,7 +360,7 @@ function AllDevicesThreadRow({
             aria-hidden="true"
             data-slot="all-devices-title"
             className={cn(
-              "min-w-0 truncate text-ui leading-5",
+              "min-w-0 line-clamp-2 text-ui leading-5 [overflow-wrap:anywhere]",
               emphasis.titleEmphasized ? "font-medium" : "font-normal",
               isActive ? "text-foreground" : SIDEBAR_ROW_LABEL_TEXT_CLASS_NAME,
             )}
@@ -365,10 +369,7 @@ function AllDevicesThreadRow({
           </span>
           <span
             data-slot="all-devices-computer"
-            className={cn(
-              "flex h-5 min-w-0 items-center gap-1.5 text-ui-xs",
-              TERTIARY_TEXT_CLASS_NAME,
-            )}
+            className="flex h-5 min-w-0 items-center gap-1.5 text-ui-xs text-muted-foreground"
           >
             <DeviceComputerIcon className={sidebarGlyphClass("meta", "shrink-0")} aria-hidden />
             <span className="min-w-0 truncate">{computerLabel}</span>
@@ -467,6 +468,7 @@ function AllDevicesHubRow({
               aria-hidden
             />
           </span>
+          <span className="truncate font-medium text-muted-foreground">{t("workspace:hub")}</span>
           <span className="ml-auto flex min-w-0 shrink-0 items-center">
             {isRunning ? (
               <span
@@ -500,16 +502,16 @@ function AllDevicesHubRow({
         <span
           aria-hidden="true"
           data-slot="all-devices-title"
-          className={cn("min-w-0 truncate text-ui leading-5", SIDEBAR_ROW_LABEL_TEXT_CLASS_NAME)}
+          className={cn(
+            "min-w-0 line-clamp-2 text-ui leading-5 [overflow-wrap:anywhere]",
+            SIDEBAR_ROW_LABEL_TEXT_CLASS_NAME,
+          )}
         >
           {hub.name}
         </span>
         <span
           data-slot="all-devices-computer"
-          className={cn(
-            "flex h-5 min-w-0 items-center gap-1.5 text-ui-xs",
-            TERTIARY_TEXT_CLASS_NAME,
-          )}
+          className="flex h-5 min-w-0 items-center gap-1.5 text-ui-xs text-muted-foreground"
         >
           <DeviceComputerIcon className={sidebarGlyphClass("meta", "shrink-0")} aria-hidden />
           <span className="min-w-0 truncate">{computerLabel}</span>
@@ -519,46 +521,150 @@ function AllDevicesHubRow({
   );
 }
 
-/** One chip per computer, shown once a second computer has threads. */
-function AllDevicesComputerChips({
+function AllDevicesFilters({
   computers,
   computerFilter,
-  labelOf,
-  onChange,
+  filter,
+  query,
+  onComputerChange,
+  onFilterChange,
+  onQueryChange,
 }: {
-  computers: readonly { key: string; hostName: string | null; threadCount: number }[];
+  computers: readonly AllDevicesComputer[];
   computerFilter: string | null;
-  labelOf: (hostName: string | null) => string;
-  onChange: (filter: string | null) => void;
+  filter: AllDevicesFilter;
+  query: string;
+  onComputerChange: (key: string | null) => void;
+  onFilterChange: (filter: AllDevicesFilter) => void;
+  onQueryChange: (query: string) => void;
 }) {
   const { t } = useTranslation();
-  const total = computers.reduce((sum, computer) => sum + computer.threadCount, 0);
-  const chipClassName =
-    "h-6 min-w-0 max-w-full gap-1 rounded-full px-2 text-ui-sm font-normal sm:h-6 sm:text-ui-sm";
-  const chip = (key: string | null, label: string, count: number) => (
-    <Toggle
-      key={key ?? "all"}
-      size="xs"
-      variant="outline"
-      className={chipClassName}
-      pressed={computerFilter === key}
-      onPressedChange={() => onChange(key)}
-      data-testid={`all-devices-filter-${key ?? "all"}`}
-    >
-      <span className="min-w-0 truncate">{label}</span>
-      <span className={cn("shrink-0 tabular-nums", TERTIARY_TEXT_CLASS_NAME)}>{count}</span>
-    </Toggle>
-  );
+  const devices = [
+    {
+      value: "all",
+      label: t("workspace:allDevices_title"),
+      count: computers.reduce((sum, computer) => sum + computer.threadCount, 0),
+    },
+    ...computers.map(({ key, hostName, threadCount }) => ({
+      value: key,
+      label: hostName ?? t("workspace:thisComputer"),
+      count: threadCount,
+    })),
+  ];
+  const filters: { value: AllDevicesFilter; label: string }[] = [
+    { value: "all", label: t("workspace:allActivity") },
+    { value: "needsYou", label: t("workspace:allDevices_needsYou") },
+    { value: "working", label: t("workspace:allDevices_working") },
+    { value: "unread", label: t("workspace:activityGroup_unread") },
+    { value: "errors", label: t("workspace:allDevices_errors") },
+    { value: "pinned", label: t("common:app_pinned") },
+    { value: "hubs", label: t("common:hubs") },
+  ];
+  const triggerClass = "min-w-0 gap-1 rounded-md px-1.5 text-ui-sm sm:text-ui-sm";
   return (
-    <div
-      role="group"
-      aria-label={t("workspace:allDevices_filter")}
-      className="flex flex-wrap gap-1 px-1"
-    >
-      {chip(null, t("workspace:allDevices_allComputers"), total)}
-      {computers.map((computer) =>
-        chip(computer.key, labelOf(computer.hostName), computer.threadCount),
-      )}
+    <div className="flex min-w-0 flex-col gap-1 px-1">
+      <div className="relative">
+        <SearchInput
+          type="search"
+          value={query}
+          spellCheck={false}
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
+          placeholder={t("workspace:allDevices_search")}
+          aria-label={t("workspace:allDevices_search")}
+          className={query ? "[&>[data-slot=input]]:pr-8" : undefined}
+          onChange={(event) => onQueryChange(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape" || !query || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            event.stopPropagation();
+            onQueryChange("");
+          }}
+        />
+        {query && (
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            className="absolute top-1/2 right-1 -translate-y-1/2"
+            aria-label={t("workspace:allDevices_clearSearch")}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => onQueryChange("")}
+          >
+            <XIcon aria-hidden />
+          </Button>
+        )}
+      </div>
+      <div className="flex min-w-0 items-center gap-1">
+        {computers.length > 1 && (
+          <Select
+            items={devices}
+            value={computerFilter ?? "all"}
+            onValueChange={(key) => onComputerChange(key === "all" ? null : key)}
+          >
+            <SelectTrigger
+              size="xs"
+              variant="ghost"
+              aria-label={t("workspace:allDevices_filter")}
+              className={cn(
+                triggerClass,
+                "flex-1",
+                computerFilter && "bg-secondary text-foreground",
+              )}
+            >
+              <DeviceComputerIcon className="size-3.5" aria-hidden />
+              <SelectValue />
+            </SelectTrigger>
+            <SelectPopup
+              surface="composer"
+              alignItemWithTrigger={false}
+              className="min-w-44 max-w-[min(22rem,85vw)]"
+            >
+              {devices.map(({ value, label, count }) => (
+                <SelectItem key={value} value={value}>
+                  <span className="flex min-w-0 items-center gap-3">
+                    <span className="truncate">{label}</span>
+                    <span className="ml-auto text-ui-xs text-muted-foreground tabular-nums">
+                      {count}
+                    </span>
+                  </span>
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        )}
+        <Select
+          items={filters}
+          value={filter}
+          onValueChange={(value) => onFilterChange(value ?? "all")}
+        >
+          <SelectTrigger
+            size="xs"
+            variant="ghost"
+            aria-label={t("workspace:allDevices_filterActivity")}
+            className={cn(
+              triggerClass,
+              computers.length > 1 && "max-w-1/2",
+              filter !== "all" && "bg-secondary text-foreground",
+            )}
+          >
+            <FilterIcon className="size-3.5" aria-hidden />
+            <SelectValue />
+          </SelectTrigger>
+          <SelectPopup
+            surface="composer"
+            align="end"
+            alignItemWithTrigger={false}
+            className="min-w-36"
+          >
+            {filters.map(({ value, label }) => (
+              <SelectItem key={value} value={value}>
+                {label}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      </div>
     </div>
   );
 }
@@ -625,6 +731,10 @@ export function SidebarAllDevicesView({
     AllDevicesViewStateSchema,
   );
   const [settledExtraPages, setSettledExtraPages] = useState(0);
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<AllDevicesFilter>("all");
+  const [resultPages, setResultPages] = useState(0);
+  const filtering = filter !== "all" || query.trim() !== "";
   const localLabel = localHostName ?? t("workspace:thisComputer");
   const labelOf = useCallback((hostName: string | null) => hostName ?? localLabel, [localLabel]);
 
@@ -672,6 +782,7 @@ export function SidebarAllDevicesView({
         pinnedThreadIdSet,
         settledOverrideByThreadId,
         computerFilter: viewState.computerFilter,
+        ...(filtering ? { recentLimit: Infinity } : {}),
         isInWorkingGrace: (thread) => {
           const atMs = working.lastWorkingAtMsByThreadId.get(thread.id);
           return atMs !== undefined && working.nowMs - atMs < DEVICES_WORKING_GRACE_MS;
@@ -679,6 +790,7 @@ export function SidebarAllDevicesView({
       }),
     [
       externalRows,
+      filtering,
       hubs,
       pinnedThreadIdSet,
       settledOverrideByThreadId,
@@ -689,14 +801,53 @@ export function SidebarAllDevicesView({
     ],
   );
 
-  // The Working label counts minutes and every time label reads the same clock.
+  const results = useMemo(
+    () =>
+      filtering
+        ? filterAllDevicesItems(model, {
+            query,
+            filter,
+            projectById,
+            pinnedThreadIdSet,
+            statusOf,
+            localLabel,
+            computerLabel: (thread) => labelOf(externalRows?.get(thread.id)?.hostName ?? null),
+          })
+        : null,
+    [
+      externalRows,
+      filter,
+      filtering,
+      labelOf,
+      localLabel,
+      model,
+      pinnedThreadIdSet,
+      projectById,
+      query,
+      statusOf,
+    ],
+  );
   const nowMs = useNowMs(true, 30_000);
-  const settledPaging = resolveSidebarThreadListPaging({
-    totalCount: model.settled.length,
-    baseLimit: SETTLED_BASE_LIMIT,
-    pageSize: SETTLED_PAGE_SIZE,
-    requestedExtraPages: settledExtraPages,
+  const paging = resolveSidebarThreadListPaging({
+    totalCount: results?.length ?? model.settled.length,
+    baseLimit: PAGE_SIZE,
+    pageSize: PAGE_SIZE,
+    requestedExtraPages: results ? resultPages : settledExtraPages,
   });
+  const setPages = results ? setResultPages : setSettledExtraPages;
+  const showMore = (
+    <SidebarShowMoreRow
+      canShowMore={paging.canShowMore}
+      canShowLess={paging.canShowLess}
+      onShowMore={() => setPages(paging.effectiveExtraPages + 1)}
+      onShowLess={() => setPages(Math.max(0, paging.effectiveExtraPages - 1))}
+    />
+  );
+  const visibleResults = useMemo(
+    () => results?.slice(0, paging.previewLimit),
+    [results, paging.previewLimit],
+  );
+
   const workingRows = resolveActivitySectionRows(model.working, {
     open: viewState.workingOpen,
     previewLimit: model.working.length,
@@ -704,23 +855,33 @@ export function SidebarAllDevicesView({
   });
   const settledRows = resolveActivitySectionRows(model.settled, {
     open: viewState.settledOpen,
-    previewLimit: settledPaging.previewLimit,
+    previewLimit: paging.previewLimit,
     activeThreadId: visualActiveThreadId,
   });
   const visibleThreadIds = useMemo(
-    () => [
-      ...new Set(
-        [
-          ...model.needsYou,
-          ...workingRows.visible,
-          ...workingRows.revealed,
-          ...model.recent,
-          ...settledRows.visible,
-          ...settledRows.revealed,
-        ].map((thread) => thread.id),
-      ),
+    () =>
+      visibleResults
+        ? visibleResults.flatMap((item) => (item.kind === "thread" ? [item.thread.id] : []))
+        : [
+            ...new Set(
+              [
+                ...model.needsYou,
+                ...workingRows.visible,
+                ...workingRows.revealed,
+                ...model.recent,
+                ...settledRows.visible,
+                ...settledRows.revealed,
+              ].map((thread) => thread.id),
+            ),
+          ],
+    [
+      model,
+      visibleResults,
+      settledRows.revealed,
+      settledRows.visible,
+      workingRows.revealed,
+      workingRows.visible,
     ],
-    [model, settledRows.revealed, settledRows.visible, workingRows.revealed, workingRows.visible],
   );
   const visibleThreadIdsFingerprint = visibleThreadIds.join("\0");
   // Published per fingerprint, not per array identity; the effect event reads the latest ids.
@@ -789,19 +950,64 @@ export function SidebarAllDevicesView({
     model.settled.length === 0;
   const setComputerFilter = (computerFilter: string | null) => {
     setSettledExtraPages(0);
+    setResultPages(0);
     setViewState((current) => ({ ...current, computerFilter }));
   };
 
-  return (
+  const view = (children: ReactNode) => (
     <div className="flex flex-col gap-3" data-testid="sidebar-all-devices-view">
-      {model.computers.length > 1 ? (
-        <AllDevicesComputerChips
-          computers={model.computers}
-          computerFilter={model.computerFilter}
-          labelOf={labelOf}
-          onChange={setComputerFilter}
-        />
-      ) : null}
+      <AllDevicesFilters
+        computers={model.computers}
+        computerFilter={model.computerFilter}
+        filter={filter}
+        query={query}
+        onComputerChange={setComputerFilter}
+        onFilterChange={(value) => {
+          setResultPages(0);
+          setFilter(value);
+        }}
+        onQueryChange={(value) => {
+          setResultPages(0);
+          setQuery(value);
+        }}
+      />
+      {children}
+    </div>
+  );
+  if (results && visibleResults) {
+    return view(
+      results.length ? (
+        <section aria-label={t("workspace:allDevices_results")}>
+          <SidebarSectionLabel label={t("workspace:allDevices_results")} count={results.length} />
+          <div className="flex flex-col gap-0.5">
+            {visibleResults.map((item) =>
+              item.kind === "hub" ? renderHub(item.hub) : renderRow(item.thread),
+            )}
+          </div>
+          {showMore}
+        </section>
+      ) : (
+        <div className="flex flex-col items-center gap-1">
+          <div role="status" className={SIDEBAR_EMPTY_STATE_CLASS_NAME}>
+            {threadsHydrated ? t("common:noResults") : t("workspace:loadingActivity")}
+          </div>
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={() => {
+              setQuery("");
+              setFilter("all");
+              setComputerFilter(null);
+            }}
+          >
+            {t("git:clearFilters")}
+          </Button>
+        </div>
+      ),
+    );
+  }
+  return view(
+    <>
       {isEmpty ? (
         <div className={SIDEBAR_EMPTY_STATE_CLASS_NAME}>
           {threadsHydrated ? t("workspace:noActivityYet") : t("workspace:loadingActivity")}
@@ -851,16 +1057,9 @@ export function SidebarAllDevicesView({
           revealedChildren={settledRows.revealed.map(renderRow)}
         >
           {settledRows.visible.map(renderRow)}
-          <SidebarShowMoreRow
-            canShowMore={settledPaging.canShowMore}
-            canShowLess={settledPaging.canShowLess}
-            onShowMore={() => setSettledExtraPages(settledPaging.effectiveExtraPages + 1)}
-            onShowLess={() =>
-              setSettledExtraPages(Math.max(0, settledPaging.effectiveExtraPages - 1))
-            }
-          />
+          {showMore}
         </SidebarCollapsibleSection>
       ) : null}
-    </div>
+    </>,
   );
 }

@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import { ProjectId, ThreadId } from "@synara/contracts";
 
+import { activityComputerKey } from "./SidebarActivityView.logic";
 import type { SidebarThreadSummary } from "../types";
 import { resolveThreadStatusPill } from "./Sidebar.logic";
 import {
   ALL_DEVICES_LOCAL_COMPUTER_KEY,
   buildAllDevicesHubs,
+  filterAllDevicesItems,
   buildAllDevicesModel,
   type AllDevicesHubInput,
   formatAllDevicesElapsed,
@@ -112,6 +114,34 @@ describe("buildAllDevicesModel", () => {
     makeThread("child", "approval", 1, { parentThreadId: ThreadId.makeUnsafe("read-new") }),
   ];
 
+  it("filters by the displayed status, including pins, while respecting cleared failures", () => {
+    const pinnedThreadIdSet = new Set([ThreadId.makeUnsafe("read-new")]);
+    const model = buildAllDevicesModel({ threads, statusOf, hostNameOf, pinnedThreadIdSet });
+    const options = {
+      query: "",
+      projectById: new Map(),
+      computerLabel: () => "Studio",
+      localLabel: "Mac",
+      pinnedThreadIdSet,
+      statusOf,
+    };
+    for (const [filter, expected] of [
+      ["needsYou", ["failed", "laptop-ask"]],
+      ["errors", ["failed"]],
+      ["unread", ["failed", "unread"]],
+      ["pinned", ["read-new"]],
+      ["working", ["local-work", "studio-work"]],
+    ] as const) {
+      const items = filterAllDevicesItems(model, { ...options, filter });
+      expect(items.map((item) => item.kind === "thread" && item.thread.id)).toEqual(expected);
+    }
+    for (const filter of ["errors", "unread"] as const) {
+      expect(filterAllDevicesItems(model, { ...options, filter, statusOf: () => null })).toEqual(
+        [],
+      );
+    }
+  });
+
   it("sorts every computer's threads into Needs you, Working, Recent and Settled", () => {
     const model = buildAllDevicesModel({
       threads,
@@ -186,7 +216,6 @@ describe("buildAllDevicesModel", () => {
     expect(ids(filtered.working)).toEqual(["studio-work"]);
     expect(ids(filtered.recent)).toEqual(["studio-old"]);
     expect(filtered.needsYou).toEqual([]);
-    // The chips keep counting every computer.
     expect(filtered.computers.map((computer) => computer.threadCount)).toEqual([6, 1, 2]);
 
     const gone = buildAllDevicesModel({
@@ -361,6 +390,31 @@ describe("All devices hub rows", () => {
       hubThreads.finishedMember,
     ]);
     expect(model.recentHubs.find((row) => row.key === "quiet")?.unseenThreads).toEqual([]);
+  });
+
+  it("counts each Hub once and separates peers with equal host names even with only Hubs", () => {
+    const first = activityComputerKey("Laptop", "peer:a");
+    const second = activityComputerKey("Laptop", "peer:b");
+    const model = buildAllDevicesModel({
+      threads: everything,
+      statusOf,
+      hostNameOf: () => "Laptop",
+      computerKeyOf: () => "peer:a",
+      pinnedThreadIdSet: NO_PINS,
+      hubs: [
+        hub("one", first, liveHub.statusThreads),
+        hub("two", second, finishedHub.statusThreads),
+        hub("three", second, quietHub.statusThreads),
+      ],
+      computerFilter: second,
+    });
+    expect(model.computers).toEqual([
+      { key: "computer:peer:a", hostName: "Laptop", threadCount: 2 },
+      { key: "computer:peer:b", hostName: "Laptop", threadCount: 2 },
+    ]);
+    expect(model.computerFilter).toBe(second);
+    expect(model.recentHubs.map((row) => row.key)).toEqual(["two", "three"]);
+    expect(model.working).toEqual([]);
   });
 
   it("filters Hubs by computer with the thread rows", () => {

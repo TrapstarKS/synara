@@ -8,7 +8,7 @@
 import "../index.css";
 
 import { ProjectId, ThreadId } from "@synara/contracts";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 
@@ -320,17 +320,77 @@ describe("SidebarAllDevicesView", () => {
     };
     await renderView(input);
 
-    await expect.element(page.getByTestId("all-devices-filter-all")).toHaveTextContent("All2");
-    await page.getByTestId("all-devices-filter-computer:peer:env-studio").click();
+    const devices = page.getByRole("combobox", { name: "Filter by computer" });
+    await expect.element(devices).toHaveTextContent("All devices");
+    await devices.click();
+    await expect
+      .element(page.getByRole("option", { name: /All devices/ }))
+      .toHaveTextContent(/All devices\s*2/);
+    await page.getByRole("option", { name: /Studio/ }).click();
     await expect.element(page.getByTestId("all-devices-thread-local")).not.toBeInTheDocument();
     await expect.element(page.getByTestId("all-devices-thread-peer:[env-studio,t2]")).toBeVisible();
 
     await mounted!.unmount();
     await renderView(input);
-    await expect
-      .element(page.getByTestId("all-devices-filter-computer:peer:env-studio"))
-      .toHaveAttribute("aria-pressed", "true");
+    await expect.element(devices).toHaveTextContent("Studio");
     await expect.element(page.getByTestId("all-devices-thread-local")).not.toBeInTheDocument();
+  });
+
+  it("finds an older remote chat by title, project and computer without changing folded sections", async () => {
+    const visible = vi.fn();
+    const older = thread("older", "settled", 90, {
+      title: "Revisão da navegação",
+      projectId: PEER_PROJECT,
+    });
+    await renderView({
+      threads: [thread("local", "read", 1), older],
+      externalRows: new Map([[older.id, peerRow("offline", vi.fn())]]),
+      onVisibleThreadIdsChange: visible,
+    });
+    const search = page.getByRole("searchbox");
+    await search.fill("STUDIO  revisao website");
+    await vi.waitFor(() => expect(visible).toHaveBeenLastCalledWith(["older"]));
+    expect(layout()).toEqual(["# Results1", "older"]);
+    await userEvent.keyboard("{Escape}");
+    await vi.waitFor(() => expect(visible).toHaveBeenLastCalledWith(["local"]));
+    expect(layout()).toEqual(["# Recent", "local", "# Settled1"]);
+  });
+
+  it("keeps older Hubs searchable and lets a computer with only Hubs be selected", async () => {
+    const members = Array.from({ length: 10 }, (_, i) => thread("member" + i, "read", i + 1));
+    const hubs = members.map((member, i) => ({
+      ...hubInput("design" + i, [member], vi.fn()),
+      hostName: "Studio",
+      computerKey: "computer:peer:env-studio",
+    }));
+    await renderView({ threads: [thread("local", "read", 1), ...members], hubs });
+    expect(layout()).not.toContain("hub:design9");
+    await page.getByRole("combobox", { name: "Filter by computer" }).click();
+    await page.getByRole("option", { name: /Studio/ }).click();
+    await page.getByRole("combobox", { name: "Filter by activity" }).click();
+    await page.getByRole("option", { name: "Hubs" }).click();
+    await expect.element(page.getByTestId("all-devices-hub-design9")).toBeVisible();
+    await page.getByRole("searchbox").fill("design9");
+    expect(layout()).toEqual(["# Results1", "hub:design9"]);
+    await page.getByRole("searchbox").fill("missing");
+    await expect.element(page.getByText("No results")).toBeVisible();
+    await page.getByRole("button", { name: "Clear filters" }).click();
+    await expect.element(page.getByTestId("all-devices-thread-local")).toBeVisible();
+    await expect.element(page.getByRole("searchbox")).toHaveValue("");
+  });
+
+  it("limits the rendered results and keeps shortcuts aligned with the current page", async () => {
+    const visible = vi.fn();
+    const threads = Array.from({ length: 24 }, (_, i) => thread("chat" + i, "settled", i + 1));
+    await renderView({ threads, onVisibleThreadIdsChange: visible });
+    await page.getByRole("searchbox").fill("synara");
+    await vi.waitFor(() =>
+      expect(visible).toHaveBeenLastCalledWith(threads.slice(0, 20).map((t) => t.id)),
+    );
+    await page.getByRole("button", { name: /Show more/i }).click();
+    await vi.waitFor(() => expect(visible).toHaveBeenLastCalledWith(threads.map((t) => t.id)));
+    await page.getByRole("button", { name: "Clear search" }).click();
+    await vi.waitFor(() => expect(visible).toHaveBeenLastCalledWith([]));
   });
 
   it("folds Settled by default and publishes only the rows it shows", async () => {

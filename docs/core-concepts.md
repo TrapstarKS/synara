@@ -47,9 +47,13 @@ decoration pauses while its chat is hidden.
   (pinned, unread, then the latest others, up to eight), and a folded **Settled** with the rest.
   Each row reads project and status or time, then the title, then the computer and provider. A
   computer that is away keeps its rows with their last state, dimmed, and names its link state.
-  Chips at the top narrow the list to one computer once a second one has chats. All devices and
-  Activity replace the same project list, so turning one on turns the other off; the choice
-  persists across reloads.
+  Choose a computer to see its chats and Hubs together. The computer filter survives reloads.
+  Search by title, project, branch, provider or computer, and narrow results by activity.
+  Search includes folded chats and older Hubs. Clearing the search restores the previous
+  sections. Clearing a notification keeps that occurrence dismissed across restarts. A new
+  failure in the same chat can alert you again.
+  All devices and Activity share the project list. Turning one on turns the other off, and
+  Synara remembers that choice across reloads.
   Open saved threads appear as tabs across the top of the chat. Unsent drafts stay out of
   the tab strip until they become saved threads on the first send. Saved tabs remain
   available to return to while an unsent draft is on screen, including in the editor view.
