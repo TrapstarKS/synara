@@ -1046,6 +1046,7 @@ describe("resolveThreadStatusPill", () => {
     const errored = {
       ...baseThread,
       latestTurn: makeLatestTurn(),
+      lastVisitedAt: "2026-03-09T10:06:00.000Z",
       session: {
         ...baseThread.session,
         status: "error" as const,
@@ -1064,6 +1065,16 @@ describe("resolveThreadStatusPill", () => {
       dismissedStatusKey: pill!.dismissalKey,
     };
     expect(resolveThreadStatusPill({ ...input, thread: reprojected })).toBeNull();
+    // The same message on a later turn is a new failure, even when the chat was read.
+    expect(
+      resolveThreadStatusPill({
+        ...input,
+        thread: {
+          ...reprojected,
+          latestTurn: { ...makeLatestTurn()!, turnId: TurnId.makeUnsafe("turn-2") },
+        },
+      }),
+    ).toMatchObject({ label: "Error" });
     // A different failure is new and shows again.
     expect(
       resolveThreadStatusPill({

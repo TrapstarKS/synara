@@ -1,3 +1,4 @@
+import { executionKey } from "../lib/hosts/executionContext";
 import { executionStorage } from "../lib/hosts/executionStorage";
 
 import { normalizeWorkspaceRootForComparison } from "@synara/shared/threadWorkspace";
@@ -196,7 +197,7 @@ export function subscribeSidebarUiState(listener: (state: SidebarUiState) => voi
     return () => {};
   }
   const handleStorage = (event: StorageEvent) => {
-    if (event.key !== SIDEBAR_UI_STATE_STORAGE_KEY) return;
+    if (event.key !== executionKey(SIDEBAR_UI_STATE_STORAGE_KEY)) return;
     listener(readSidebarUiState());
   };
   window.addEventListener("storage", handleStorage);
@@ -217,7 +218,7 @@ export function readSidebarUiStateSnapshot(): SidebarUiState {
   }
   let raw: string | null = null;
   try {
-    raw = window.localStorage.getItem(SIDEBAR_UI_STATE_STORAGE_KEY);
+    raw = executionStorage.getItem(SIDEBAR_UI_STATE_STORAGE_KEY);
   } catch {
     raw = null;
   }
@@ -233,7 +234,7 @@ export function subscribeSidebarUiStateWrites(listener: () => void): () => void 
     return () => {};
   }
   const handleStorage = (event: StorageEvent) => {
-    if (event.key === SIDEBAR_UI_STATE_STORAGE_KEY) listener();
+    if (event.key === executionKey(SIDEBAR_UI_STATE_STORAGE_KEY)) listener();
   };
   sameTabWriteListeners.add(listener);
   window.addEventListener("storage", handleStorage);
@@ -289,8 +290,7 @@ type ThreadStatusDismissalListener = (threadKey: string, statusKey: string) => v
 const threadStatusDismissalListeners = new Set<ThreadStatusDismissalListener>();
 
 /**
- * Hears notifications cleared by another client: another window of this computer, or a
- * paired computer clearing one on a thread this computer owns or shows.
+ * Keeps a mounted sidebar in sync with local clears and those received from other clients.
  */
 export function subscribeThreadStatusDismissals(
   listener: ThreadStatusDismissalListener,
@@ -302,12 +302,11 @@ export function subscribeThreadStatusDismissals(
 }
 
 /**
- * Applies a notification another client cleared. `threadKey` is the sidebar's id for the
- * thread (scoped for a paired computer's thread). Saved here too, so a sidebar that mounts
- * later starts with it; a mounted sidebar adopts it through its listener.
+ * Save a clear before notifying the sidebar so closing or reloading immediately cannot
+ * lose it. Paired computers use their scoped sidebar thread key.
  */
-export function applyRemoteThreadStatusDismissal(threadKey: string, statusKey: string): void {
-  if (threadKey.length === 0 || statusKey.length === 0) return;
+export function dismissThreadStatus(threadKey: string, statusKey: string): void {
+  if (threadKey.length === 0 || !statusKey) return;
   const current = readSidebarUiState();
   if (current.dismissedThreadStatusKeyByThreadId[threadKey] !== statusKey) {
     persistSidebarUiState({

@@ -638,9 +638,11 @@ export const useStore = create<AppStore>((set, get) => ({
       for (const [environmentId, snapshot] of cached) {
         const peerEnvironmentId = resolvePeerEnvironmentId(environmentId);
         if (!peerEnvironmentId || state.peerStateByEnvironmentId?.[peerEnvironmentId]) continue;
-        nextState = updateEnvironmentState(nextState, peerEnvironmentId, (environmentState) =>
-          syncServerShellSnapshot(environmentState, snapshot, { updateLocalState: false }),
-        );
+        nextState = updateEnvironmentState(nextState, peerEnvironmentId, (environmentState) => ({
+          ...syncServerShellSnapshot(environmentState, snapshot, { updateLocalState: false }),
+          // The bounded offline cache omits older threads. Wait for a live shell before pruning.
+          threadsHydrated: false,
+        }));
       }
       return nextState;
     });

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
-  applyRemoteThreadStatusDismissal,
+  dismissThreadStatus,
   normalizeSidebarProjectThreadListCwd,
   persistSidebarUiState,
   readSidebarUiState,
@@ -307,9 +307,9 @@ describe("Sidebar.uiState", () => {
       received.push([threadKey, statusKey]);
     });
 
-    applyRemoteThreadStatusDismissal("thread-2", "Error:turn-7:boom");
+    dismissThreadStatus("thread-2", "Error:turn-7:boom");
     unsubscribe();
-    applyRemoteThreadStatusDismissal("thread-3", "Error:turn-8:boom");
+    dismissThreadStatus("thread-3", "Error:turn-8:boom");
 
     expect(received).toEqual([["thread-2", "Error:turn-7:boom"]]);
     const saved = readSidebarUiState();

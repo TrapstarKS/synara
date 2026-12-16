@@ -58,7 +58,7 @@ export interface PeerSidebarActions {
 export function usePeerSidebarActions(input: {
   readonly peerActivity: PeerActivityRows;
   readonly resolveThreadStatus: (thread: SidebarThreadSummary) => ThreadStatusPill | null;
-  readonly dismissThreadStatus: (threadId: ThreadId, statusKey: string | null | undefined) => void;
+  readonly dismissThreadStatus: (threadId: ThreadId, statusKey: string) => void;
   readonly clearDismissedThreadStatus: (threadId: ThreadId) => void;
   readonly copyThreadId: (threadId: string) => void;
   readonly confirmThreadArchive: boolean;

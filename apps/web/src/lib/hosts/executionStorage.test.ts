@@ -37,6 +37,54 @@ async function windowStorage(
 }
 afterEach(() => vi.resetModules());
 describe("execution persistence", () => {
+  it("keeps cleared errors across an immediate reload and observes only this computer's sidebar writes", async () => {
+    const disk = memoryStorage();
+    vi.stubGlobal("localStorage", disk);
+    vi.stubGlobal("window", Object.assign(new EventTarget(), { localStorage: disk }));
+    try {
+      await windowStorage(disk, "book");
+      const sidebar = await import("../../components/Sidebar.uiState");
+      const { executionKey } = await import("./executionContext");
+      const storageKey = "synara:sidebar-ui:v1";
+      const error = "Error:turn-1:boom";
+      expect(sidebar.readSidebarUiStateSnapshot().dismissedThreadStatusKeyByThreadId).toEqual({});
+      sidebar.dismissThreadStatus("thread-1", error);
+      expect(sidebar.readSidebarUiStateSnapshot().dismissedThreadStatusKeyByThreadId).toEqual({
+        "thread-1": error,
+      });
+
+      await windowStorage(disk, "mini");
+      const other = await import("../../components/Sidebar.uiState");
+      expect(other.readSidebarUiState().dismissedThreadStatusKeyByThreadId).toEqual({});
+
+      await windowStorage(disk, "book");
+      const restored = await import("../../components/Sidebar.uiState");
+      const saved = restored.readSidebarUiState();
+      expect(saved.dismissedThreadStatusKeyByThreadId).toEqual({ "thread-1": error });
+
+      const changed = vi.fn();
+      const written = vi.fn();
+      const unsubscribe = restored.subscribeSidebarUiState(changed);
+      const stopWrites = restored.subscribeSidebarUiStateWrites(written);
+      try {
+        window.dispatchEvent(Object.assign(new Event("storage"), { key: storageKey }));
+        expect(changed).not.toHaveBeenCalled();
+        expect(written).not.toHaveBeenCalled();
+        const key = executionKey(storageKey);
+        const next = { ...saved, dismissedThreadStatusKeyByThreadId: { "thread-2": error } };
+        disk.setItem(key, JSON.stringify(next));
+        window.dispatchEvent(Object.assign(new Event("storage"), { key }));
+        expect(changed).toHaveBeenCalledWith(next);
+        expect(written).toHaveBeenCalledOnce();
+      } finally {
+        unsubscribe();
+        stopWrites();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("isolates the new open-tab and hub stores between connected computers", async () => {
     const disk = memoryStorage();
     vi.stubGlobal("localStorage", disk);

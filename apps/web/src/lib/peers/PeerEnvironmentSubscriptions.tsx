@@ -12,7 +12,7 @@ import {
 } from "@synara/contracts";
 import { useEffect } from "react";
 import { create } from "zustand";
-import { applyRemoteThreadStatusDismissal } from "../../components/Sidebar.uiState";
+import { dismissThreadStatus } from "../../components/Sidebar.uiState";
 import { resolvePeerEnvironmentId, selectEnvironmentState, useStore } from "../../store";
 import {
   LOCAL_ENVIRONMENT_API,
@@ -50,10 +50,7 @@ export const appPeerSubscriptionStore: PeerSubscriptionStore = {
   markThreadSeen: (environmentId, threadId, seenAt, dismissedStatusKey) => {
     useStore.getState().markEnvironmentThreadVisited({ environmentId, threadId }, seenAt);
     if (dismissedStatusKey) {
-      applyRemoteThreadStatusDismissal(
-        peerScopedThreadId(environmentId, threadId),
-        dismissedStatusKey,
-      );
+      dismissThreadStatus(peerScopedThreadId(environmentId, threadId), dismissedStatusKey);
     }
   },
 };

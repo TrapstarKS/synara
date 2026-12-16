@@ -26,7 +26,7 @@ import { usePeerSidebarActions } from "../hooks/usePeerSidebarActions";
 import { SidebarPeerHubItem } from "./SidebarPeerHubs";
 import {
   isPeerHubThreadRoute,
-  keepsPeerThreadStatusDismissal,
+  pruneThreadStatusDismissals,
   parsePeerThreadRoutePath,
   peerActivityRows,
   peerScopedThreadId,
@@ -453,6 +453,7 @@ import { openExternalLink } from "~/lib/linkChips";
 import { selectThreadTerminalState, useTerminalStateStore } from "../terminalStateStore";
 import { toastManager } from "./ui/toast";
 import {
+  dismissThreadStatus,
   normalizeSidebarProjectThreadListCwd,
   persistSidebarUiState,
   readSidebarUiState,
@@ -2157,30 +2158,14 @@ export default function Sidebar() {
     visibleNonGroupSidebarThreads,
     t,
   ]);
-  const dismissThreadStatus = useCallback(
-    (threadId: ThreadId, statusKey: string | null | undefined) => {
-      if (!statusKey) {
-        return;
-      }
-      setDismissedThreadStatusKeyByThreadId((current) => {
-        if (current[threadId] === statusKey) {
-          return current;
-        }
-        return {
-          ...current,
-          [threadId]: statusKey,
-        };
-      });
-    },
-    [],
-  );
-  // Notifications cleared by another window or a paired computer clear here too.
   useEffect(
     () =>
-      subscribeThreadStatusDismissals((threadKey, statusKey) =>
-        dismissThreadStatus(ThreadId.makeUnsafe(threadKey), statusKey),
-      ),
-    [dismissThreadStatus],
+      subscribeThreadStatusDismissals((threadKey, statusKey) => {
+        setDismissedThreadStatusKeyByThreadId((current) =>
+          current[threadKey] === statusKey ? current : { ...current, [threadKey]: statusKey },
+        );
+      }),
+    [],
   );
   const clearDismissedThreadStatus = useCallback((threadId: ThreadId) => {
     setDismissedThreadStatusKeyByThreadId((current) => {
@@ -2312,12 +2297,7 @@ export default function Sidebar() {
         { dismissedStatusKey: threadStatus.dismissalKey },
       );
     },
-    [
-      dismissThreadStatus,
-      markThreadVisited,
-      resolveThreadStatusForSidebar,
-      sidebarThreadSummaryById,
-    ],
+    [markThreadVisited, resolveThreadStatusForSidebar, sidebarThreadSummaryById],
   );
   const routeTerminalState = routeThreadId
     ? selectThreadTerminalState(terminalStateByThreadId, routeThreadId)
@@ -6153,27 +6133,17 @@ export default function Sidebar() {
   ]);
 
   useEffect(() => {
-    const peerRetention = {
-      peerThreadById: peerActivity.threadById,
-      peerStateByEnvironmentId,
-    };
     const settle = window.setTimeout(() => {
-      setDismissedThreadStatusKeyByThreadId((current) => {
-        // A paired computer's threads are not in this computer's list; their cleared
-        // notifications are kept while those threads exist there.
-        const nextEntries = Object.entries(current).filter(
-          ([threadId]) =>
-            Object.hasOwn(sidebarThreadSummaryById, threadId) ||
-            keepsPeerThreadStatusDismissal(threadId, peerRetention),
-        );
-        if (nextEntries.length === Object.keys(current).length) {
-          return current;
-        }
-        return Object.fromEntries(nextEntries);
-      });
+      setDismissedThreadStatusKeyByThreadId((current) =>
+        pruneThreadStatusDismissals(current, {
+          threadsHydrated,
+          sidebarThreadSummaryById,
+          peerStateByEnvironmentId,
+        }),
+      );
     }, 0);
     return () => window.clearTimeout(settle);
-  }, [peerActivity, peerStateByEnvironmentId, sidebarThreadSummaryById]);
+  }, [threadsHydrated, peerStateByEnvironmentId, sidebarThreadSummaryById]);
 
   useEffect(() => {
     persistSidebarUiState({

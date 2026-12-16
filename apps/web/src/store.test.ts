@@ -1166,6 +1166,16 @@ describe("offline peer shell cache", () => {
     );
     expect(restored?.title).toBe("Peer thread");
     expect(useStore.getState().threadIds).toEqual(initialStoreState.threadIds);
+    expect(useStore.getState().peerStateByEnvironmentId?.[PEER]?.threadsHydrated).toBe(false);
+
+    useStore
+      .getState()
+      .syncEnvironmentShellSnapshot(
+        PEER,
+        makeShellSnapshot(makeReadModelThread({ id: threadId, title: "Peer thread" })),
+        { firstPeerSnapshot: true },
+      );
+    expect(useStore.getState().peerStateByEnvironmentId?.[PEER]?.threadsHydrated).toBe(true);
   });
 
   it("removing a computer clears its cached shell", () => {

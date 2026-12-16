@@ -28,7 +28,14 @@ import {
   resetThreadDetailResumeCursorsForTests,
   setThreadDetailResumeCursor,
 } from "./threadDetailResumeCursors";
-import type { AppState } from "./storeState";
+import { initialState as emptyStore, type AppState } from "./storeState";
+import { hasUnseenCompletion, resolveThreadStatusPill } from "./components/Sidebar.logic";
+import {
+  dismissThreadStatus,
+  persistSidebarUiState,
+  readSidebarUiState,
+} from "./components/Sidebar.uiState";
+import { pruneThreadStatusDismissals } from "./lib/peers/peerSidebar";
 import { getThreadFromState } from "./threadDerivation";
 import {
   makeThread,
@@ -36,6 +43,7 @@ import {
   makeActivity,
   makeState,
   makeProject,
+  makeFakeWindow,
   makeReadModelThread,
   makeUsageLimitRecovery,
   makeReadModel,
@@ -232,6 +240,77 @@ describe("store projection", () => {
     const evicted = evictThreadDetailFromClientState(backgrounded, ThreadId.makeUnsafe("thread-1"));
 
     expect(evicted.sidebarThreadSummaryById["thread-1"]?.pendingBackgroundWorkCount).toBe(0);
+  });
+
+  it("keeps a read thread's cleared error through empty startup and shell reconciliation until another failure", () => {
+    vi.stubGlobal("window", makeFakeWindow(new Map()));
+    try {
+      const id = ThreadId.makeUnsafe("recent-error");
+      const session = makeReadModelSession(id, "error", "codex", at(1), {
+        lastError: "Provider exited",
+      });
+      const failed = makeUpsertedShellThread({
+        id,
+        session,
+        updatedAt: at(1),
+        latestTurn: makeTurn(TurnId.makeUnsafe("first"), { state: "error", completedAt: at(1) }),
+      });
+      const status = (state: AppState) => {
+        const thread = state.sidebarThreadSummaryById[id]!;
+        const dismissedStatusKey = readSidebarUiState().dismissedThreadStatusKeyByThreadId[id];
+        return resolveThreadStatusPill({
+          thread: { ...thread, dismissedStatusKey },
+          hasPendingApprovals: thread.hasPendingApprovals,
+          hasPendingUserInput: thread.hasPendingUserInput,
+        });
+      };
+      const loaded = syncServerShellSnapshot(emptyStore, makeShellSnapshot(failed));
+      expect(hasUnseenCompletion(loaded.sidebarThreadSummaryById[id]!)).toBe(false);
+      const pill = status(loaded);
+      expect(pill).toMatchObject({ label: "Error", dismissible: true });
+      dismissThreadStatus(id, pill!.dismissalKey!);
+      expect(status(loaded)).toBeNull();
+
+      // The sidebar mounts and writes back its pruned keys before the first shell arrives.
+      const saved = readSidebarUiState();
+      persistSidebarUiState({
+        ...saved,
+        dismissedThreadStatusKeyByThreadId: pruneThreadStatusDismissals(
+          saved.dismissedThreadStatusKeyByThreadId,
+          { ...emptyStore, peerStateByEnvironmentId: undefined },
+        ),
+      });
+      const restored = syncServerShellSnapshot(
+        emptyStore,
+        makeShellSnapshot({
+          ...failed,
+          updatedAt: at(2),
+          session: { ...session, updatedAt: at(2) },
+        }),
+      );
+      expect(status(restored)).toBeNull();
+      // A read failed turn alone also stays quiet when the original session closes.
+      const closed = applyShellEvent(restored, {
+        kind: "thread-upserted",
+        sequence: 3,
+        thread: { ...failed, session: null, updatedAt: at(3) },
+      });
+      expect(status(closed)).toBeNull();
+
+      const next = applyShellEvent(closed, {
+        kind: "thread-upserted",
+        sequence: 4,
+        thread: {
+          ...failed,
+          updatedAt: at(4),
+          session: { ...session, updatedAt: at(4) },
+          latestTurn: makeTurn(TurnId.makeUnsafe("second"), { state: "error", completedAt: at(4) }),
+        },
+      });
+      expect(status(next)).toMatchObject({ label: "Error", dismissible: true });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("projects recovery admission and cancellation into sidebar summaries", () => {

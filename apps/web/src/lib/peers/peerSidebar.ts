@@ -2,12 +2,7 @@
 // (DEV-42) fills its store partition; these helpers turn the partitions into
 // Activity rows with ids scoped by environment, so equal thread or project ids on
 // two computers never merge, and the rows group by computer like built-in hosts.
-import {
-  type EnvironmentId,
-  type ProjectAgentSummary,
-  ProjectId,
-  ThreadId,
-} from "@synara/contracts";
+import { EnvironmentId, type ProjectAgentSummary, ProjectId, ThreadId } from "@synara/contracts";
 
 import { deriveSidebarThreadActivity } from "../../components/Sidebar.logic";
 import type { AppState } from "../../storeState";
@@ -48,13 +43,18 @@ function peerScopedProjectId(environmentId: EnvironmentId, projectId: string): P
   return ProjectId.makeUnsafe(scopedKey(environmentId, projectId));
 }
 
-/** The computer a scoped peer thread id belongs to; null for any other id. */
-function peerScopedThreadEnvironmentId(id: string): string | null {
+/** Read the owning computer and original thread id back from a scoped sidebar key. */
+function parsePeerScopedThreadId(
+  id: string,
+): { environmentId: EnvironmentId; threadId: string } | null {
   if (!id.startsWith("peer:[")) return null;
   try {
     const parsed: unknown = JSON.parse(id.slice("peer:".length));
-    return Array.isArray(parsed) && parsed.length === 2 && typeof parsed[0] === "string"
-      ? parsed[0]
+    return Array.isArray(parsed) &&
+      parsed.length === 2 &&
+      typeof parsed[0] === "string" &&
+      typeof parsed[1] === "string"
+      ? { environmentId: EnvironmentId.makeUnsafe(parsed[0]), threadId: parsed[1] }
       : null;
   } catch {
     return null;
@@ -62,21 +62,35 @@ function peerScopedThreadEnvironmentId(id: string): string | null {
 }
 
 /**
- * Whether the sidebar keeps a cleared notification for `threadKey`. A paired computer's thread
- * is kept while it exists there, and while that computer's threads have not loaded (offline or
- * still restoring), so its cleared badges do not come back when it reconnects.
+ * Only a hydrated shell can establish that a thread is gone. On startup the local
+ * list starts empty and a paired computer can have just a partial offline cache.
+ * Use every summary on the owning computer, even if its rows are currently hidden.
  */
-export function keepsPeerThreadStatusDismissal(
-  threadKey: string,
-  input: {
-    readonly peerThreadById: ReadonlyMap<ThreadId, unknown>;
+export function pruneThreadStatusDismissals(
+  current: Record<string, string>,
+  state: {
+    readonly threadsHydrated: boolean;
+    readonly sidebarThreadSummaryById: AppState["sidebarThreadSummaryById"];
     readonly peerStateByEnvironmentId: AppState["peerStateByEnvironmentId"];
   },
-): boolean {
-  const environmentId = peerScopedThreadEnvironmentId(threadKey);
-  if (environmentId === null) return false;
-  if (input.peerThreadById.has(ThreadId.makeUnsafe(threadKey))) return true;
-  return input.peerStateByEnvironmentId?.[environmentId as EnvironmentId] === undefined;
+): Record<string, string> {
+  if (!state.threadsHydrated) return current;
+  let next = current;
+  for (const key of Object.keys(current)) {
+    if (Object.hasOwn(state.sidebarThreadSummaryById, key)) continue;
+    const peer = parsePeerScopedThreadId(key);
+    if (peer) {
+      const partition = state.peerStateByEnvironmentId?.[peer.environmentId];
+      if (
+        !partition?.threadsHydrated ||
+        Object.hasOwn(partition.sidebarThreadSummaryById, peer.threadId)
+      )
+        continue;
+    }
+    if (next === current) next = { ...current };
+    delete next[key];
+  }
+  return next;
 }
 
 /** The chat route of a peer thread (`/computers/$environmentId/$threadId`). */

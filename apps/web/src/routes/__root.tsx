@@ -85,10 +85,7 @@ const WhatsNewPopoutCard = lazy(() =>
   })),
 );
 import { useWhatsNew } from "../whatsNew/useWhatsNew";
-import {
-  applyRemoteThreadStatusDismissal,
-  readSidebarUiState,
-} from "../components/Sidebar.uiState";
+import { dismissThreadStatus, readSidebarUiState } from "../components/Sidebar.uiState";
 import { shouldRenderTerminalWorkspace } from "../components/ChatView.logic";
 import { terminalEventDispatcher } from "../components/terminal/terminalEventDispatcher";
 import { Button, dialogActionButtonClassName } from "../components/ui/button";
@@ -2704,7 +2701,7 @@ function EventRouter() {
         useStore.setState((state) => markThreadVisited(state, item.threadId, item.seenAt));
         // A notification cleared there (an error or attention badge) clears here too.
         if (item.dismissedStatusKey) {
-          applyRemoteThreadStatusDismissal(item.threadId, item.dismissedStatusKey);
+          dismissThreadStatus(item.threadId, item.dismissedStatusKey);
         }
         window.desktopBridge?.notifications.dismissThread?.(item.threadId);
         return;

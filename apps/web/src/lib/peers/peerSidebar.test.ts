@@ -8,7 +8,7 @@ import type { PeerEnvironment } from "./environmentRegistry";
 import { PEER_CONNECTION_STATES } from "./peerConnectionState";
 import {
   isPeerHubThreadRoute,
-  keepsPeerThreadStatusDismissal,
+  pruneThreadStatusDismissals,
   parsePeerThreadRoutePath,
   peerActivityRows,
   peerConnectionStateTone,
@@ -405,26 +405,55 @@ describe("peerConnectionStateTone", () => {
   });
 });
 
-describe("keepsPeerThreadStatusDismissal", () => {
-  const present = peerScopedThreadId(PEER_A, "thread-present");
-  const gone = peerScopedThreadId(PEER_A, "thread-gone");
-  const notLoaded = peerScopedThreadId(PEER_B, "thread-offline");
-  const input = {
-    peerThreadById: new Map([[present, null]]),
-    peerStateByEnvironmentId: { [PEER_A]: EMPTY_ENVIRONMENT_STATE },
+describe("pruneThreadStatusDismissals", () => {
+  const peerA = peerScopedThreadId(PEER_A, "same-id");
+  const peerB = peerScopedThreadId(PEER_B, "same-id");
+  const cleared = {
+    "same-id": "Error:local:boom",
+    [peerA]: "Error:peer-a:boom",
+    [peerB]: "Error:peer-b:boom",
   };
 
-  it("keeps a cleared notification while the paired computer's thread exists", () => {
-    expect(keepsPeerThreadStatusDismissal(present, input)).toBe(true);
-    expect(keepsPeerThreadStatusDismissal(gone, input)).toBe(false);
+  it("retains all clears during startup, then prunes only missing local threads", () => {
+    const start = { ...EMPTY_ENVIRONMENT_STATE, peerStateByEnvironmentId: undefined };
+    expect(pruneThreadStatusDismissals(cleared, start)).toBe(cleared);
+    expect(pruneThreadStatusDismissals(cleared, { ...start, threadsHydrated: true })).toEqual({
+      [peerA]: cleared[peerA],
+      [peerB]: cleared[peerB],
+    });
   });
 
-  it("keeps it while that computer's threads have not loaded", () => {
-    expect(keepsPeerThreadStatusDismissal(notLoaded, input)).toBe(true);
+  it("waits for each live peer shell and uses its full list even before its rows render", () => {
+    const state = {
+      threadsHydrated: true,
+      sidebarThreadSummaryById: { "same-id": thread("same-id") },
+      peerStateByEnvironmentId: {
+        [PEER_A]: { ...partition([], [thread("same-id")]), threadsHydrated: true },
+        [PEER_B]: partition([], [thread("partial-cache")]),
+      },
+    };
+    expect(pruneThreadStatusDismissals(cleared, state)).toBe(cleared);
+    expect(
+      pruneThreadStatusDismissals(cleared, {
+        ...state,
+        peerStateByEnvironmentId: {
+          ...state.peerStateByEnvironmentId,
+          [PEER_B]: { ...EMPTY_ENVIRONMENT_STATE, threadsHydrated: true },
+        },
+      }),
+    ).toEqual({ "same-id": cleared["same-id"], [peerA]: cleared[peerA] });
   });
 
-  it("leaves this computer's own and malformed ids to the local list", () => {
-    expect(keepsPeerThreadStatusDismissal("thread-local", input)).toBe(false);
-    expect(keepsPeerThreadStatusDismissal("peer:[not json", input)).toBe(false);
+  it("ignores malformed peer keys after hydration", () => {
+    expect(
+      pruneThreadStatusDismissals(
+        { "peer:[not json": "Error:gone:boom" },
+        {
+          threadsHydrated: true,
+          sidebarThreadSummaryById: {},
+          peerStateByEnvironmentId: undefined,
+        },
+      ),
+    ).toEqual({});
   });
 });
