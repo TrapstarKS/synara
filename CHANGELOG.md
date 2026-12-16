@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [1.0.76] — 2026-12-16
+
+- **Mates** opens on All. See teammates from connected computers side by side, filter by computer, and open a chat where it runs.
+- **Mates for iPhone** has a separate Home Screen icon and its own notification settings. Update the hub and the computers, then open `/mates/install` in Safari. A new reply can alert you without showing its text.
+- **All Devices** can search and filter activity across computers. Paired threads now load through the hub on mobile, and cleared notifications stay dismissed after restart.
+- **Codex** documentation explains when the provider can compact before the background threshold.
+
 ## [1.0.75] — 2026-12-16
 
 - **Synara 2.4.0** brings Quick Chat and Notch island on Mac, Mermaid diagrams, the updated PR panel and the comment editor. Hover over the notch and right-click a chat to reply. Settings → Notifications controls the island.
