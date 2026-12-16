@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough, Writable } from "node:stream";
 
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import type {
   AutomationDefinition,
   OrchestrationCommand,
@@ -15,6 +16,8 @@ import type {
 import {
   AutomationId,
   ExternalMcpCapability,
+  CommandId,
+  EXTERNAL_MCP_MAX_PROMPT_CHARS,
   MessageId,
   ProjectId,
   ThreadId,
@@ -36,8 +39,11 @@ import type { McpToolDefinition } from "../../agentGateway/protocol.ts";
 import { READ_ONLY_TOOL_ANNOTATIONS } from "../../agentGateway/toolRuntime.ts";
 import { ServerConfig } from "../../config.ts";
 import { GitCore } from "../../git/Services/GitCore.ts";
+import { OrchestrationLayerLive } from "../../orchestration/runtimeLayer.ts";
 import { OrchestrationEngineService } from "../../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { OrchestrationCommandReceiptRepositoryLive } from "../../persistence/Layers/OrchestrationCommandReceipts.ts";
+import { ProjectionTurnRepositoryLive } from "../../persistence/Layers/ProjectionTurns.ts";
 import { SqlitePersistenceMemory } from "../../persistence/Layers/Sqlite.ts";
 import { ProjectionTurnRepository } from "../../persistence/Services/ProjectionTurns.ts";
 import { ProviderDiscoveryService } from "../../provider/Services/ProviderDiscoveryService.ts";
@@ -393,6 +399,9 @@ describe("external MCP gateway stdio flow", () => {
       Layer.provideMerge(repositoryLayer),
       Layer.provide(snapshotLayer),
       Layer.provide(engineLayer),
+      Layer.provide(
+        OrchestrationCommandReceiptRepositoryLive.pipe(Layer.provide(SqlitePersistenceMemory)),
+      ),
       Layer.provide(gitLayer),
       Layer.provide(providerDiscoveryLayer),
       Layer.provide(providerHealthLayer),
@@ -1003,6 +1012,191 @@ describe("external MCP gateway stdio flow", () => {
       }).pipe(Effect.provide(testLayer)),
     );
   });
+
+  it("queues one follow-up per request on a running task and enforces the integration grants", async () => {
+    const layer = ExternalMcpGatewayLive.pipe(
+      Layer.provideMerge(ExternalMcpServiceLive),
+      Layer.provideMerge(ExternalMcpRepositoryLive),
+      Layer.provideMerge(OrchestrationLayerLive),
+      Layer.provide(ThreadDiagnosticsQueryLive),
+      Layer.provide(Layer.succeed(ServerSecretStore, { remove: () => Effect.void } as never)),
+      Layer.provide(AgentGatewayOperationRepositoryLive),
+      Layer.provide(ProjectionTurnRepositoryLive),
+      Layer.provide(Layer.succeed(GitCore, {} as never)),
+      Layer.provide(Layer.succeed(ProviderDiscoveryService, {} as never)),
+      Layer.provide(Layer.succeed(ProviderHealth, {} as never)),
+      Layer.provide(ServerSettingsService.layerTest()),
+      Layer.provideMerge(SqlitePersistenceMemory),
+      Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "external-send-" })),
+      Layer.provide(NodeServices.layer),
+    );
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const service = yield* ExternalMcpService;
+        const gateway = yield* ExternalMcpGateway;
+        const engine = yield* OrchestrationEngineService;
+        const config = yield* ServerConfig;
+        const threadId = ThreadId.makeUnsafe("existing-task");
+        yield* engine.dispatch({
+          type: "project.create",
+          commandId: CommandId.makeUnsafe("project"),
+          projectId: PROJECT_ID,
+          title: "Project",
+          workspaceRoot: config.baseDir,
+          defaultModelSelection: null,
+          createdAt: NOW,
+        });
+        yield* engine.dispatch({
+          type: "thread.create",
+          commandId: CommandId.makeUnsafe("task"),
+          threadId,
+          projectId: PROJECT_ID,
+          title: "Task",
+          modelSelection: { provider: "codex", model: "gpt-5-codex" },
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdAt: NOW,
+        });
+        yield* engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.makeUnsafe("running"),
+          threadId,
+          session: {
+            threadId,
+            providerName: "codex",
+            status: "running",
+            activeTurnId: TURN_ID,
+            runtimeMode: "approval-required",
+            lastError: null,
+            updatedAt: NOW,
+          },
+          createdAt: NOW,
+        });
+
+        const pair = (capabilities: readonly ExternalMcpCapability[]) =>
+          Effect.gen(function* () {
+            const issued = yield* service.createIntegration({
+              name: "Sender",
+              projectIds: [PROJECT_ID],
+              capabilities: ["tasks:read", ...capabilities],
+            });
+            const credential = `syn_mcp_v1_${issued.integration.integrationId}`;
+            yield* service.pair(issued.pairingCode, credential);
+            return `Bearer ${credential}`;
+          });
+        const input = { threadId, message: "Check the latest event.", requestId: "event-1" };
+        const send = (authorizationHeader: string, args: Record<string, unknown> = input) =>
+          gateway.handlePost({
+            authorizationHeader,
+            body: {
+              jsonrpc: "2.0",
+              id: 1,
+              method: "tools/call",
+              params: { name: "synara_send_message", arguments: args },
+            },
+          });
+        const reader = yield* pair(["tasks:read-project", "runtime:local"]);
+        expect(JSON.stringify((yield* send(reader)).body)).toContain("capability_denied");
+        const ownOnly = yield* pair(["tasks:message", "runtime:local"]);
+        expect(JSON.stringify((yield* send(ownOnly)).body)).toContain("task_denied");
+        const isolated = yield* pair(["tasks:message", "tasks:read-project"]);
+        expect(JSON.stringify((yield* send(isolated)).body)).toContain("runtime:local");
+        const sender = yield* pair(["tasks:message", "tasks:read-project", "runtime:local"]);
+        const listed = yield* gateway.handlePost({
+          authorizationHeader: sender,
+          body: { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+        });
+        const followUpTools = (listed.body as { result: { tools: McpToolDefinition[] } }).result
+          .tools;
+        expect(followUpTools.map(({ name }) => name)).not.toContain("synara_interrupt_thread");
+        const followUp = followUpTools.find(({ name }) => name === "synara_send_message");
+        expect(followUp?.inputSchema.required).toEqual(["threadId", "message"]);
+        expect(followUp?.inputSchema.properties).not.toHaveProperty("mode");
+        expect(followUp?.inputSchema.properties).not.toHaveProperty("intent");
+        expect((yield* send(sender, { ...input, intent: "publish-live" })).body).toMatchObject({
+          result: { isError: true },
+        });
+        expect((yield* send(sender, { ...input, mode: "steer" })).body).toMatchObject({
+          result: { isError: true },
+        });
+        const message = "private event".padEnd(EXTERNAL_MCP_MAX_PROMPT_CHARS + 1, "x");
+        const oversized = yield* send(sender, { ...input, message });
+        expect(oversized.body).toMatchObject({ result: { isError: true } });
+        const error = JSON.stringify(oversized.body);
+        expect(error.length).toBeLessThan(256);
+        expect(error).not.toContain("private event");
+        expect(error).toContain(`at most ${EXTERNAL_MCP_MAX_PROMPT_CHARS} characters`);
+        const [first, retry] = yield* Effect.all([send(sender), send(sender)], { concurrency: 2 });
+        const result = toolPayload(first.body as Record<string, unknown>);
+        expect(result).toEqual({ threadId, messageId: expect.any(String) });
+        expect(retry.body).toEqual(first.body);
+        expect((yield* send(sender, { ...input, message: "Retry" })).body).toEqual(first.body);
+        const events = Array.from(yield* Stream.runCollect(engine.readThreadEvents(threadId, 0)));
+        expect(events.filter((event) => event.type === "thread.turn-queued")).toMatchObject([
+          {
+            payload: {
+              messageId: result.messageId,
+              dispatchOrigin: "agent",
+              dispatchMode: "queue",
+            },
+          },
+        ]);
+        const read = yield* gateway.handlePost({
+          authorizationHeader: sender,
+          body: {
+            jsonrpc: "2.0",
+            id: 3,
+            method: "tools/call",
+            params: { name: "synara_read_task", arguments: { threadId } },
+          },
+        });
+        expect(toolPayload(read.body as Record<string, unknown>).messages).toMatchObject([
+          { messageId: result.messageId, text: input.message },
+        ]);
+        const sql = yield* SqlClient.SqlClient;
+        const audits = yield* sql`
+          SELECT * FROM external_mcp_audit_log
+          WHERE tool = 'synara_send_message' AND request_id = ${input.requestId}
+            AND outcome = 'success'
+        `;
+        expect(audits).toHaveLength(3);
+        expect(JSON.stringify(audits)).not.toContain(input.message);
+        expect(events.some((event) => event.type === "thread.turn-interrupt-requested")).toBe(
+          false,
+        );
+
+        // The full control grant alone still requires a stable key. With both grants
+        // that key keeps the existing replay and conflict behavior.
+        const writer = yield* pair(["tasks:write", "runtime:local"]);
+        const unkeyed = { threadId, message: "Another follow-up." };
+        expect((yield* send(writer, unkeyed)).body).toMatchObject({ result: { isError: true } });
+        const both = yield* pair([
+          "tasks:message",
+          "tasks:read-project",
+          "tasks:write",
+          "runtime:local",
+        ]);
+        const delivery = toolPayload((yield* send(both)).body as Record<string, unknown>);
+        expect(delivery).toMatchObject({ threadId, dispatched: "queue", replayed: false });
+        expect(toolPayload((yield* send(both)).body as Record<string, unknown>)).toMatchObject({
+          messageId: delivery.messageId,
+          replayed: true,
+        });
+        expect(
+          JSON.stringify((yield* send(both, { ...input, message: "Changed" })).body),
+        ).toContain("idempotency_conflict");
+        const unkeyedResult = toolPayload(
+          (yield* send(both, unkeyed)).body as Record<string, unknown>,
+        );
+        expect(unkeyedResult).toEqual({ threadId, messageId: expect.any(String) });
+        expect(
+          toolPayload((yield* send(both, unkeyed)).body as Record<string, unknown>).messageId,
+        ).not.toEqual(unkeyedResult.messageId);
+      }).pipe(Effect.provide(layer)),
+    );
+  });
 });
 
 // Decodes a synara_find_or_create_thread JSON-RPC response body.
@@ -1554,6 +1748,8 @@ describe("external MCP gateway caller identity (BOT-95)", () => {
           "tasks:create",
           "tasks:read",
           "tasks:write",
+          "tasks:message",
+          "tasks:read-project",
           "automations:read",
           "automations:write",
         ];
@@ -1580,6 +1776,17 @@ describe("external MCP gateway caller identity (BOT-95)", () => {
           writeGrants: { ...bcbAws.writeGrants, automations: expired },
         });
         yield* service.upsertBotBinding(binding(integrationId, "agent-radar", AWS, grant));
+        // A write grant on ABC must never turn a queue-only AWS binding into full control.
+        yield* service.upsertBotBinding(
+          binding(integrationId, "agent-follow-up", ABC, ["tasks:write"]),
+        );
+        yield* service.upsertBotBinding(
+          binding(integrationId, "agent-follow-up", AWS, [
+            "tasks:read",
+            "tasks:message",
+            "tasks:read-project",
+          ]),
+        );
         const { generatedSecret } = yield* service.setCallerIdentity(integrationId, {
           required: true,
           issuer: ISSUER,
@@ -1639,6 +1846,14 @@ describe("external MCP gateway caller identity (BOT-95)", () => {
           }
         }
 
+        const followUp = { threadId: `thread-${AWS}`, requestId: "same-key", message: "hello" };
+        expect(yield* call("agent-follow-up", "synara_send_message", followUp)).toContain(
+          "write_denied",
+        );
+        expect(
+          yield* call("agent-follow-up", "synara_send_message", { ...followUp, mode: "steer" }),
+        ).not.toContain("write_denied");
+
         const denials = yield* sql<{ readonly callerAgentId: string | null }>`
           SELECT caller_agent_id AS "callerAgentId"
           FROM external_mcp_audit_log
@@ -1646,6 +1861,7 @@ describe("external MCP gateway caller identity (BOT-95)", () => {
         `;
         expect(denials.map((row) => row.callerAgentId).toSorted()).toEqual([
           ...Array.from({ length: 4 }, () => "agent-bcb"),
+          "agent-follow-up",
           ...Array.from({ length: 4 }, () => "agent-radar"),
         ]);
       }).pipe(Effect.provide(makeLayer())),

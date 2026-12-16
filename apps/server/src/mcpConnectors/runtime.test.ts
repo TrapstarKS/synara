@@ -102,7 +102,6 @@ function makeRuntime(
   };
 }
 
-/** Drives the mocked SDK through one sign-in and returns the issued state. */
 function mockSignIn(tokens: Record<string, unknown>, resourceMetadata?: { resource: string }) {
   mocks.auth.mockImplementation(async (provider, options) => {
     if (options.authorizationCode === undefined) {
@@ -111,7 +110,6 @@ function mockSignIn(tokens: Record<string, unknown>, resourceMetadata?: { resour
         resourceMetadata,
         authorizationServerMetadata: { issuer: "https://auth.example.com" },
       });
-      // The SDK registers a client only when none was provided.
       if (!(await provider.clientInformation())) {
         mocks.registered();
         provider.saveClientInformation({ client_id: "client-1" });
@@ -697,7 +695,6 @@ describe("McpConnectorRuntime with the user's own OAuth app", () => {
       userClient: true,
     });
 
-    // Reconnecting needs no credentials: the saved app is reused.
     await expect(harness.runtime.connect({ presetId: "slack" })).resolves.toMatchObject({
       connector: null,
     });
@@ -847,7 +844,6 @@ describe("McpConnectorRuntime.forward", () => {
       refreshToken: "refresh-1",
       resource: "https://mcp.example.com/mcp",
     });
-    // The refresh response omitted the refresh token; the old one is kept.
     expect(JSON.parse(harness.saved()!).connectors[0].oauth.tokens).toMatchObject({
       access_token: "access-2",
       issuer: "https://auth.example.com",
@@ -913,7 +909,6 @@ describe("McpConnectorRuntime.forward", () => {
       const first = harness.runtime.forward(connector.connectorId, { method: "POST", body: call });
       const second = harness.runtime.forward(connector.connectorId, { method: "POST", body: call });
       await vi.waitFor(() => expect(mocks.forward).toHaveBeenCalledTimes(2));
-      // The first call's refresh finishes before the second call sees its 401.
       staleReplies[0]!.resolve(unauthorized);
       await expect(first).resolves.toEqual(ok({ token: "access-2" }));
       if (expired) {
@@ -1029,7 +1024,6 @@ describe("McpConnectorRuntime.forward", () => {
     });
     expect(harness.runtime.list()[0]?.status).toBe("needs-auth");
     expect(harness.published.at(-1)).toEqual([]);
-    // Later calls fail fast without contacting the vendor.
     mocks.forward.mockClear();
     await harness.runtime.forward(connector.connectorId, { method: "POST", body: call });
     expect(mocks.forward).not.toHaveBeenCalled();
@@ -1062,7 +1056,6 @@ describe("McpConnectorRuntime.forward", () => {
     });
     await vi.waitFor(() => expect(mocks.refreshAuthorization).toHaveBeenCalled());
 
-    // The user signs in again before the old refresh token is rejected.
     harness.advance(1_000);
     await connectSupabase(harness);
     failRefresh(new InvalidGrant("revoked"));
@@ -1276,7 +1269,6 @@ describe("McpConnectorRuntime persistence", () => {
             status: "connected",
             createdAt: "2026-10-14T10:00:00.000Z",
             updatedAt: "2026-10-14T10:00:00.000Z",
-            // An OAuth connector without tokens cannot be used.
             oauth: null,
           },
           {

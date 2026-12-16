@@ -32,7 +32,6 @@ beforeEach(() => {
   localStorage.removeItem("synara:onboarding:v2");
   localStorage.removeItem("synara:app-tour:v1");
   mocks.getConfig.mockReset().mockResolvedValue({ worktreesDir: "/a/worktrees" });
-  // Keep the server marker absent to exercise the failed-write fallback.
   mocks.save.mockReset().mockResolvedValue(false);
   useOnboardingDialogStore.setState({
     isOpen: false,

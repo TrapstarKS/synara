@@ -248,7 +248,6 @@ type CodexApprovalsReviewer = "user" | "auto_review";
 type CodexSandboxMode = "read-only" | "workspace-write" | "danger-full-access";
 type CodexTurnSandboxPolicy = {
   readonly type: "readOnly" | "workspaceWrite" | "dangerFullAccess";
-  /** Extra writable folders of a multi-folder project, besides the session cwd. */
   readonly writableRoots?: ReadonlyArray<string>;
 };
 type CodexSessionApprovalOverride = {
@@ -265,6 +264,7 @@ interface PendingTurnResponse {
   superseded?: boolean;
 }
 export class CodexSessionAuthInvalidatedError extends Error {}
+export class CodexSteerRejectedError extends Error {}
 
 interface CodexSessionContext {
   reportedMultiAgentDeprecation?: boolean;
@@ -297,15 +297,11 @@ interface CodexSessionContext {
   pendingApprovals: Map<ApprovalRequestId, PendingApprovalRequest>;
   pendingUserInputs: Map<ApprovalRequestId, PendingUserInputRequest>;
   sessionApprovalOverride?: CodexSessionApprovalOverride;
-  /** Extra folders of a multi-folder project, granted as workspace-write roots. */
   readonly additionalDirectories?: ReadonlyArray<string>;
   collabReceiverTurns: Map<string, TurnId>;
   collabReceiverParents: Map<string, string>;
   reviewTurnIds: Set<TurnId>;
-  // Null marks a native start, "error" a fatal error awaiting a final outcome.
-  // A completion or abort stores only its frame digest.
   recentParentTurns?: Map<TurnId, string | null>;
-  // A turn/start response can precede the provider's native turn/started.
   pendingNativeStart?: { turnId: TurnId; observed: ReturnType<typeof Promise.withResolvers<void>> };
   taskCompleteFallback?:
     | {
@@ -317,7 +313,6 @@ interface CodexSessionContext {
   stopping: boolean;
   readonly sessionAttemptId: string;
   terminalFailure?: SessionTerminalCause;
-  /** Transport/process failure initiated teardown, so a later exit remains observable. */
   failureStopping?: boolean;
   transportError?: Error;
   stopPromise?: Promise<void>;
@@ -383,11 +378,7 @@ interface JsonRpcNotification {
   params?: unknown;
 }
 
-/**
- * Whether the app-server rejected `method` itself as unknown. Codex answers an
- * unknown method with "unknown variant `<method>`, expected one of …", and that
- * list names every other method, so only the rejected variant is compared.
- */
+/** Codex answers an unknown method with "unknown variant", listing every other method, so compare only the rejected variant. */
 export function isUnsupportedCodexMethodError(error: unknown, method: string): boolean {
   const message = error instanceof Error ? error.message : String(error);
   const rejectedVariant = /unknown variant `([^`]+)`/i.exec(message)?.[1];
@@ -461,13 +452,6 @@ export interface CodexAppServerStartSessionInput
   readonly forkSourceResumeCursor?: unknown;
   readonly providerOptions?: ProviderSessionStartInput["providerOptions"];
   readonly additionalDirectories?: ProviderSessionStartInput["additionalDirectories"];
-  /**
-   * Session-start facts the gateway lease derives its capabilities from.
-   * Required on purpose: a lease that forgets it fails silently (the
-   * credential is issued, the tools are just missing), so the manager refuses
-   * an omission at its boundary instead of minting a degraded credential.
-   * Pass AGENT_GATEWAY_NO_CAPABILITIES when the session leases nothing.
-   */
   readonly agentGatewayCapabilityInput: AgentGatewayCapabilityInput;
   readonly runtimeMode: RuntimeMode;
 }
@@ -488,12 +472,6 @@ export interface CodexThreadSnapshot {
 
 const CODEX_VERSION_CHECK_TIMEOUT_MS = 4_000;
 const CODEX_VERSION_CHECK_MAX_OUTPUT_BYTES = 1024 * 1024;
-/**
- * How long a successful `codex --version` verdict stays valid. Session start and
- * resume both gate on it, so without memoization every one of those paths spawned a
- * fresh Codex process. Failures are never cached, so installing or upgrading Codex
- * takes effect immediately.
- */
 const CODEX_VERSION_CHECK_CACHE_TTL_MS = 10 * 60 * 1000;
 
 const loggedUserMcpOAuthServers = new Set<string>();
@@ -501,8 +479,7 @@ const loggedUserMcpOAuthServers = new Set<string>();
 const RECOVERABLE_THREAD_RESUME_ERROR_SNIPPETS = [
   "no rollout found",
   "not found",
-  // Codex writes a thread's rollout on its first turn, so a thread opened and
-  // restarted before any turn (e.g. right after a handoff) has nothing to resume.
+  // Codex writes a thread's rollout on its first turn, so a thread restarted before any turn has nothing to resume.
   "no rollout found",
   "missing thread",
   "no such thread",
@@ -512,15 +489,11 @@ const RECOVERABLE_THREAD_RESUME_ERROR_SNIPPETS = [
 const CODEX_DEFAULT_MODEL = DEFAULT_MODEL_BY_PROVIDER.codex;
 const CODEX_SPARK_MODEL = "gpt-5.3-codex-spark";
 const CODEX_SPARK_DISABLED_PLAN_TYPES = new Set<CodexPlanType>(["free", "go", "plus"]);
-// Discovery results live in the bounded caches below, so keeping a dedicated
-// app-server process alive for ten minutes only retains its process tree. A
-// short grace period still collapses startup bursts from adjacent UI queries.
 const CODEX_DISCOVERY_SESSION_IDLE_MS = 15_000;
 const CODEX_VOICE_AUTH_CACHE_TTL_MS = 60_000;
 const CODEX_PENDING_SETTLE_DEADLINE_MS = 2_000;
 
-// Bounds the best-effort answers written to parked server requests: a child that
-// stopped draining stdin must never hold session teardown hostage.
+// Bounds best-effort answers to parked server requests: a child that stopped draining stdin must not hold teardown hostage.
 function withCodexPendingSettleDeadline(settle: Promise<unknown>): Promise<void> {
   return Promise.race([
     settle.then(() => undefined),
@@ -812,7 +785,6 @@ export const CODEX_PLAN_MODE_DEVELOPER_INSTRUCTIONS = codexPlanModeDeveloperInst
 export const CODEX_DEFAULT_MODE_DEVELOPER_INSTRUCTIONS =
   codexDefaultModeDeveloperInstructions(true);
 
-// Maps Synara's simple runtime toggle to Codex thread-level permission overrides.
 function mapCodexRuntimeMode(runtimeMode: RuntimeMode): {
   readonly approvalPolicy: CodexApprovalPolicy;
   readonly approvalsReviewer: CodexApprovalsReviewer;
@@ -942,7 +914,6 @@ export function shouldWarnCodexFreshStartWithoutResume(input: {
   return input.threadOpenMethod === "thread/start" && input.previouslyBound;
 }
 
-// turn/start uses sandboxPolicy objects, so keep this separate from thread/start.
 function mapCodexRuntimeModeToTurnOverrides(runtimeMode: RuntimeMode): {
   readonly approvalPolicy: CodexApprovalPolicy;
   readonly approvalsReviewer: CodexApprovalsReviewer;
@@ -977,8 +948,6 @@ const CODEX_ALWAYS_ALLOW_SESSION_TURN_OVERRIDES: CodexSessionApprovalOverride = 
   sandboxPolicy: { type: "dangerFullAccess" },
 };
 
-// Synara re-sends turn-level Codex permission overrides, so keep "always allow"
-// as live session state instead of relying on one native approval reply.
 function resolveCodexTurnOverrides(context: CodexSessionContext): {
   readonly approvalPolicy: CodexApprovalPolicy;
   readonly approvalsReviewer: CodexApprovalsReviewer;
@@ -987,8 +956,6 @@ function resolveCodexTurnOverrides(context: CodexSessionContext): {
   const overrides =
     context.sessionApprovalOverride ??
     mapCodexRuntimeModeToTurnOverrides(context.session.runtimeMode);
-  // Read-only sessions can already read every folder and full access needs no grant;
-  // only workspace-write has to name the extra folders it may edit.
   if (overrides.sandboxPolicy.type !== "workspaceWrite" || !context.additionalDirectories?.length) {
     return overrides;
   }
@@ -1166,17 +1133,6 @@ function toCodexUserInputAnswers(
   );
 }
 
-/**
- * Canonical parse of an `item/tool/requestUserInput` payload into renderable
- * questions. This is the single source of truth shared by the manager (which
- * must refuse — and answer — requests it cannot surface) and `CodexAdapter`
- * (which projects them into `user-input.requested`); if the two ever disagree,
- * codex parks forever on a question nobody can see.
- *
- * Deliberately lenient: an option carries its label as its description when
- * codex sends none (the UI hides a description identical to the label), and a
- * question with no options is kept as a free-text prompt.
- */
 export function parseCodexUserInputQuestions(
   payload: Record<string, unknown> | undefined,
 ): UserInputQuestion[] | undefined {
@@ -1221,7 +1177,6 @@ export function parseCodexUserInputQuestions(
   return parsedQuestions.length > 0 ? parsedQuestions : undefined;
 }
 
-// The same classifier also filters diagnostics persisted by older hosts in the web transcript.
 export function classifyCodexStderrLine(
   rawLine: string,
   mirroredUserConfigPath?: string,
@@ -1275,9 +1230,6 @@ export interface CodexAppServerManagerEvents {
 }
 
 const CODEX_DISCOVERY_CACHE_MAX_ENTRIES = 128;
-// Child (sub-agent) conversations outlive the parent turn that spawned them, so
-// their routing is kept until the child closes; cap it for sessions whose
-// children never report a close.
 const CODEX_COLLAB_RECEIVER_MAX_ENTRIES = 200;
 const CODEX_RECENT_PARENT_TURNS = 32;
 const GATEWAY_TURN_CANCELLATION_TIMEOUT_MS = 2_000;
@@ -1500,9 +1452,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
   private readonly taskCompleteFallbackGraceMs: number;
   private readonly discoverySessionIdleMs: number;
   private readonly authRevalidationTimeoutMs: number;
-  // Native filesystem promises cannot be cancelled. Keep their permits until
-  // they settle, even after the caller's deadline rejects its session origin.
-  // Stay below libuv's default four-worker pool so auth reads cannot occupy it all.
+  // Native fs promises cannot be cancelled, so keep permits until they settle; stay below libuv's four-worker pool so auth reads cannot fill it.
   private readonly authReadSlots = Semaphore.makeUnsafe(2);
 
   /** Codex deep-merges MCP tables: never mix a connector with the user's server. */
@@ -1538,7 +1488,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       if (!config) throw new Error("Missing Codex configuration.");
       configured = this.readObject(config, "mcp_servers") ?? {};
     } catch {
-      // Do not guess a free namespace or log raw config errors containing secrets.
+      // Do not guess a free namespace or log raw config errors, which can contain secrets.
       log.warn(
         "Codex connector configuration could not be checked; connectors omitted for this session",
       );
@@ -1621,10 +1571,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     };
   }
 
-  // Registers `~/.synara/skills` as a codex skill root so portable skills are
-  // first-class: skills/list returns them and turn/start `skill` items inject
-  // their instructions. Verified live: skill items with paths outside known
-  // roots are silently ignored by codex app-server, so this call is required.
+  // Verified live: skill items with paths outside known roots are silently ignored by codex app-server, so this registration is required.
   private async registerSynaraSkillsRoot(context: CodexSessionContext): Promise<void> {
     if (!this.synaraSkillsDir) {
       return;
@@ -1635,8 +1582,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       });
     } catch (error) {
       if (!this.isContextRoutable(context)) throw error;
-      // Older codex builds (< extra-roots support) keep working; Synara-only
-      // skills simply stay invisible to codex on those versions.
       log.warn("skills/extraRoots/set unavailable", { error });
     }
   }
@@ -1823,8 +1768,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
 
       await this.writeMessage(context, { method: "initialized" });
 
-      // These reads and skill registration are independent after initialize.
-      // Join before opening the thread so each override applies on its first turn.
       const initializedContext = context;
       const [dynamicTools, gatewayConfig] = await Promise.all([
         threadOpenMethodForVersion === "thread/start" &&
@@ -1837,8 +1780,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
           ? this.gatewayThreadConfig(context, gatewaySessionLease.connection)
           : undefined,
         this.registerSynaraSkillsRoot(context),
-        // Account data is needed for the model selection below. Model discovery
-        // itself stays out of session startup and uses ProviderDiscoveryService.
         this.sendRequest(context, "account/read", {}).then(
           (accountReadResponse) => {
             log.info("account/read response", { accountReadResponse });
@@ -2015,8 +1956,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       if (context) {
         if (
           !context.terminalFailure &&
-          // A stop the failure itself started still reports the failed start;
-          // only an unrelated stop or replacement silences it.
           (!context.stopping || context.failureStopping === true) &&
           this.sessions.get(threadId) === context
         ) {
@@ -2048,8 +1987,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
           message,
         });
       }
-      // A post-exit snapshot can miss reparented children even when cleanup
-      // succeeds. Only pre-exit capture can certify a safe startup rejection.
+      // A post-exit snapshot can miss reparented children even when cleanup succeeds; only pre-exit capture certifies a safe rejection.
       throw previousSessionStopped && (!context || context.teardownCapturedBeforeExit === true)
         ? new CodexSessionStartError(message, { cause })
         : new Error(message, { cause });
@@ -2175,10 +2113,21 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     };
   }
 
-  async steerTurn(input: CodexAppServerSendTurnInput): Promise<ProviderTurnStartResult> {
+  async steerTurn(
+    input: CodexAppServerSendTurnInput,
+    expectedTurnId?: TurnId,
+  ): Promise<ProviderTurnStartResult> {
     const context = this.requireSession(input.threadId);
 
     const activeTurnId = context.session.activeTurnId;
+    if (
+      expectedTurnId !== undefined &&
+      (context.session.status !== "running" || activeTurnId !== expectedTurnId)
+    ) {
+      throw new CodexSteerRejectedError(
+        "The requested steering turn has already ended or changed.",
+      );
+    }
     if (context.session.status !== "running" || activeTurnId === undefined) {
       return this.sendTurn(input);
     }
@@ -2408,8 +2357,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     const pendingStart =
       providerThreadIdOverride === undefined ? context.pendingNativeStart : undefined;
 
-    // Stop must also unpark codex from any question/approval it is blocked on;
-    // turn/interrupt alone does not settle server-initiated requests.
+    // Stop must also unpark codex from any question/approval it is blocked on; turn/interrupt alone does not settle those requests.
     await this.settlePendingHumanRequests(
       context,
       "turn interrupted",
@@ -2492,9 +2440,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       });
       if (this.isTurnAlreadyIdleError(error)) {
         if (pendingStart?.turnId === effectiveTurnId) {
-          // Codex may report idle between the RPC acknowledgement and the
-          // native start. Only retry the original turn after observing it.
-          // A missing start is not evidence that cancellation succeeded.
+          // Codex may report idle between the RPC ack and the native start; retry only after observing the start.
           let cancelDeadline: (() => void) | undefined;
           try {
             await Promise.race([
@@ -2606,7 +2552,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     }
   }
 
-  /** True while `turnId` is still the session's live turn. */
   isTurnActive(threadId: ThreadId, turnId: TurnId): boolean {
     const context = this.sessions.get(threadId);
     return (
@@ -2617,18 +2562,11 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     );
   }
 
-  /** True while the session is legitimately blocked on a human decision. */
   isAwaitingHumanResponse(threadId: ThreadId): boolean {
     const context = this.sessions.get(threadId);
     return context !== undefined && this.hasPendingHumanRequests(context);
   }
 
-  /**
-   * Force-settles a turn whose app-server went silent. Best-effort interrupt
-   * first — a child that is merely slow settles itself and emits its own
-   * terminal notification — then a synthetic `turn/aborted` so a wedged child
-   * cannot leave the session "running" forever.
-   */
   async abandonTurn(threadId: ThreadId, turnId: TurnId, detail: string): Promise<void> {
     const context = this.sessions.get(threadId);
     if (!context || !this.isTurnActive(threadId, turnId)) {
@@ -2675,8 +2613,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
           status: "aborted",
         },
         abandonedBy: "turnIdleWatchdog",
-        // Interrupt revokes the bearer even if Codex rejects the request. The
-        // synthetic abort must trigger the same runtime renewal as a native one.
         ...(context.gatewayCredentialRetired === true
           ? { [AGENT_GATEWAY_TURN_AUTHORITY_RETIRED]: true }
           : {}),
@@ -2701,8 +2637,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     cwd?: string;
     codexOptions?: CodexDiscoveryOptions;
   }): Promise<CodexThreadSnapshot> {
-    // Explicit archive/profile/account selection cannot borrow an unrelated
-    // runtime merely because it happens to use the same working directory.
     const codexOptions = normalizeCodexDiscoveryOptions(input.codexOptions);
     const context =
       codexOptions !== undefined
@@ -2711,7 +2645,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     return this.readThreadSnapshot(context, input.externalThreadId);
   }
 
-  /** Page display summaries without transferring tool output or the full rollout. */
   async readExternalThreadPage(input: {
     externalThreadId: string;
     cursor?: string;
@@ -2726,7 +2659,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     let cursor = input.cursor;
     let bytes = 0;
     const seen = new Set(cursor ? [cursor] : []);
-    // One summary at a time also handles turns containing megabytes of tool output.
     for (let count = 0; count < 10; count += 1) {
       const page = await this.readImportTurnsPage(
         context,
@@ -2811,8 +2743,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       });
       return this.parseThreadSnapshot("thread/read", response);
     } catch (error) {
-      // Older app-servers expose only thread/read. New paginated stores reject
-      // its full-history flag, requiring full items on every turns page.
+      // Older app-servers expose only thread/read; new paginated stores reject its full-history flag.
       const message = error instanceof Error ? error.message : String(error);
       if (!/include.?turns|paginated|thread\/turns\/list|full.history/i.test(message)) {
         throw error;
@@ -3046,9 +2977,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       try {
         const accountReadResponse = await this.sendRequest(context, "account/read", {});
         context.account = readCodexAccountSnapshot(accountReadResponse);
-      } catch {
-        // Fork can proceed without account metadata; model fallback will stay best-effort.
-      }
+      } catch {}
 
       const normalizedModel =
         input.modelSelection?.provider === "codex"
@@ -3071,8 +3000,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
             )
           : await this.readImportTurnsPage(context, sourceProviderThreadId, undefined, "notLoaded");
         const lastTurn = source.turns.at(-1);
-        // Historical payloads can omit status. Require affirmative completion
-        // evidence instead of treating missing metadata as an idle source.
         const completedAt = lastTurn?.completedAt;
         const hasCompletionDate =
           typeof completedAt === "number"
@@ -3146,8 +3073,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       if (context) {
         if (
           !context.terminalFailure &&
-          // A stop the failure itself started still reports the failed start;
-          // only an unrelated stop or replacement silences it.
           (!context.stopping || context.failureStopping === true) &&
           this.sessions.get(threadId) === context
         ) {
@@ -3174,7 +3099,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     }
   }
 
-  // Let Codex check the last turn against a disposable store populated by the snapshot.
   private async readStagedImportTurns(home: string, binaryPath: string, threadId: string) {
     const key = randomUUID();
     const options = { binaryPath, homePath: home, environment: { SYNARA_HOME: home } };
@@ -3211,11 +3135,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     return this.parseThreadSnapshot("thread/revert", response);
   }
 
-  /**
-   * Codex 0.156 replaced count-based `thread/rollback` with `thread/revert`,
-   * which cuts paginated history before a turn id. App-servers that predate
-   * either method keep the count-based request.
-   */
+  /** Codex 0.156 replaced count-based thread/rollback with thread/revert; older app-servers keep the count-based request. */
   private async revertProviderThread(
     context: CodexSessionContext,
     providerThreadId: string,
@@ -3247,7 +3167,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     }
   }
 
-  /** The oldest of the newest `numTurns` turns: reverting before it drops all of them. */
   private async findRevertBoundaryTurnId(
     context: CodexSessionContext,
     providerThreadId: string,
@@ -3299,8 +3218,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       activeTurnId: context.session.activeTurnId ?? null,
     }).pipe(this.runPromise);
 
-    // Compaction outside a turn must not claim "running": there is no turn id to
-    // reconcile it against, so the session could never be settled back to ready.
+    // Compaction outside a turn must not claim "running": no turn id exists to settle it back to ready.
     if (context.session.activeTurnId !== undefined) {
       this.updateSession(context, {
         status: "running",
@@ -3434,11 +3352,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
 
     context.pendingApprovals.delete(requestId);
     const isPermissionRequest = isPermissionApprovalRequest(pendingRequest);
-    // The session override widens every later approval — commands and file
-    // changes included — so only a command/file-change prompt may set it. A
-    // tool call keeps its own, properly scoped channel: `acceptForSession` on
-    // an MCP tool request rides back as `_meta.persist: "session"`, which is
-    // the persistence Codex itself advertised, not a blanket grant.
+    // acceptForSession widens every later approval, so only command/file-change prompts set it; MCP tool requests persist via _meta.persist.
     const overridesSessionPolicy =
       decision === "acceptForSession" &&
       approvalSessionGrantWidensSessionPolicy(pendingRequest.requestKind);
@@ -3474,8 +3388,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     answers: ProviderUserInputAnswers,
   ): Promise<void> {
     const codexAnswers = toCodexUserInputAnswers(answers);
-    // The pending entry survives a failed write so the request stays answerable;
-    // dropping it first would strand codex on an id nobody can respond to.
+    // The pending entry survives a failed write so the request stays answerable; dropping it first strands codex on an unanswerable id.
     await this.writeMessage(context, {
       id: pendingRequest.jsonRpcId,
       result: {
@@ -3511,15 +3424,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     return context.pendingApprovals.size > 0 || context.pendingUserInputs.size > 0;
   }
 
-  /**
-   * Answers every outstanding human-facing server request so an abnormal exit
-   * (stop, interrupt, process exit, idle timeout) can never leave codex parked
-   * on a JSON-RPC id nobody will ever respond to.
-   *
-   * Abnormal paths only: unlike the human-driven responses, an entry is dropped
-   * even when its write fails, because the request is being abandoned and a
-   * surviving entry would only leak into the next turn.
-   */
+  /** Abnormal paths drop an entry even when its write fails: the request is abandoned and a surviving entry would leak into the next turn. */
   private async settlePendingHumanRequests(
     context: CodexSessionContext,
     reason: string,
@@ -3610,7 +3515,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     return this.stopSessionContext(context);
   }
 
-  /** Keep the app-server warm, but replace the native thread's retired MCP client. */
   async renewAgentGatewayCredential(threadId: ThreadId): Promise<boolean> {
     const context = this.sessions.get(threadId);
     const providerThreadId = context && readResumeCursorThreadId(context.session.resumeCursor);
@@ -3636,12 +3540,8 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     context.gatewayCredentialRenewable = false;
     try {
       this.assertContextAuthCurrent(context);
-      // Retirement already fenced writes. Revoke reads and drain the old MCP
-      // client too; neither a delayed request nor a descendant gets the new key.
       context.gatewaySessionLease.release();
-      // A settled native child can still retain its own MCP client. Until all
-      // native clients can be rotated together, preserve full process recovery
-      // whenever this process contains anything besides the parent thread.
+      // A settled native child can keep its own MCP client; restart the process if it holds more than the parent thread.
       const loaded = this.readObject(
         await this.sendRequest(context, "thread/loaded/list", { limit: 100 }, 1_000),
       );
@@ -3653,9 +3553,8 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       )
         return false;
       await this.sendRequest(context, "thread/unsubscribe", { threadId: providerThreadId }, 1_000);
-      // Unsubscribe acknowledges detachment, not shutdown. Never resume until
-      // Codex confirms that the old native thread is gone. Older CLIs which
-      // ignore the zero unload delay take the existing process-restart path.
+      // Unsubscribe acknowledges detachment, not shutdown; never resume until Codex confirms the old thread is gone.
+      // Older CLIs that ignore the zero unload delay take the process-restart path.
       let unloaded = false;
       for (let attempt = 0; attempt < 10; attempt += 1) {
         this.assertContextAuthCurrent(context);
@@ -3712,12 +3611,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     }
   }
 
-  /**
-   * Whether this session's gateway bearer was retired by a terminal turn and
-   * has not yet been replaced. This is the authoritative signal for routing:
-   * the durable rotation marker rides a runtime event that ProviderService
-   * may drop, but the in-memory fence here is what actually rejects writes.
-   */
   isAgentGatewayCredentialRetired(threadId: ThreadId): boolean {
     const context = this.sessions.get(threadId);
     return context !== undefined && context.gatewayCredentialRetired === true;
@@ -3753,8 +3646,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         new Error("Session stopped before request completed.");
       this.rejectPendingRequests(context, stopError);
       if (this.hasPendingHumanRequests(context)) {
-        // Answer parked server requests while stdin is still writable, then close.
-        // Time-boxed so a child that stopped reading stdin cannot stall teardown.
+        // Answer parked server requests while stdin is writable, then close; time-boxed so a child not reading stdin cannot stall teardown.
         settleBeforeTeardown = withCodexPendingSettleDeadline(
           this.settlePendingHumanRequests(context, "session stopped"),
         ).finally(() => {
@@ -3766,10 +3658,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
 
       context.detachStdout?.();
 
-      // The session becomes unroutable immediately, but remains in the map as a
-      // replacement barrier until teardown proves the old process tree exited.
-      // Otherwise a failed proof could let startSession spawn a second provider
-      // process for the same thread.
+      // Keep the closed session in the map as a replacement barrier until teardown proves exit, or startSession could spawn a second process.
       this.updateSession(context, {
         status: "closed",
         activeTurnId: undefined,
@@ -3779,8 +3668,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       }
     }
     let stopPromise: Promise<void>;
-    // Teardown starts synchronously unless parked requests still need answering,
-    // so a stop with nothing parked stays as prompt as it was before settling.
     const teardown = settleBeforeTeardown
       ? settleBeforeTeardown.then(() => this.teardownContextProcess(context))
       : this.teardownContextProcess(context);
@@ -3799,7 +3686,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
           threadId,
           error,
         });
-        // A later stop/start may retry proof after the process has exited.
         if (context.stopPromise === stopPromise) {
           context.teardownFailed = true;
           delete context.stopPromise;
@@ -3820,13 +3706,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       }));
   }
 
-  /**
-   * Side-effect-free snapshots for read-only consumers such as HTTP image
-   * allowlist resolution. Stale-auth sessions are omitted so paths belonging
-   * to a previous account cannot remain trusted, but they are not stopped or
-   * removed here. Lifecycle callers should keep using listSessions to prune
-   * invalid provider processes.
-   */
   inspectSessions(): CodexSessionInspection[] {
     const inspections: CodexSessionInspection[] = [];
     for (const context of this.sessions.values()) {
@@ -3844,7 +3723,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     return inspections;
   }
 
-  /** Bind immutable origin metadata without filesystem work at callback admission. */
   getSessionEventOrigin(
     threadId: ThreadId,
     lifecycleGeneration?: string,
@@ -3882,7 +3760,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     };
   }
 
-  /** Event projection revalidates only its emitting session, outside the stdout callback. */
   async inspectSessionAsync(
     threadId: ThreadId,
     lifecycleGeneration?: string,
@@ -3911,8 +3788,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
                 codexProcessEnvInputForOptions(context.codexOptions),
               );
             } catch (error) {
-              // A token refresh may replace/rewrite auth between the descriptor checks.
-              // Retry the entire security algorithm, never a partial or cached snapshot.
+              // A token refresh may rewrite auth between descriptor checks; retry the entire security algorithm, never a partial snapshot.
               if (
                 !(error instanceof CodexPreparedHomeFileSnapshotError) ||
                 error.failure !== "file-changed" ||
@@ -3929,8 +3805,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
               this.authReadSlots.withPermit(Effect.uninterruptible(Effect.promise(read))),
               { signal: abort.signal },
             ),
-            // A timeout stops the session, so a server event-loop stall must not
-            // count against the read: only a hung read on a live loop expires.
+            // A timeout stops the session, so a server event-loop stall must not count against the read; only a hung read expires.
             new Promise<never>((_, reject) => {
               cancelDeadline = startEventLoopDeadline(this.authRevalidationTimeoutMs, () => {
                 expired = true;
@@ -3956,7 +3831,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       }
     }
     if (stalenessMessage) this.invalidateContextAuth(context, stalenessMessage);
-    // Other overlapping reads may have invalidated this origin while we awaited disk.
     if (context.authInvalidation)
       throw new CodexSessionAuthInvalidatedError(context.authInvalidation);
     // Filesystem awaits must not attach a replacement session's identity to an old event.
@@ -3977,10 +3851,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     return true;
   }
 
-  /**
-   * Launch options of a live session. Event projection needs these to predict
-   * generated-image paths against the account home the session writes under.
-   */
   getSessionCodexOptions(threadId: ThreadId): CodexDiscoveryOptions | undefined {
     return this.hasSession(threadId) ? this.sessions.get(threadId)?.codexOptions : undefined;
   }
@@ -4210,8 +4080,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       includeHidden: false,
     });
     const models = parseCodexModelListResponse(response);
-    // A login that changed while model/list ran must not publish the old
-    // account's catalog under the new identity.
+    // A login that changed while model/list ran must not publish the old account's catalog under the new identity.
     this.assertDiscoveryAuthMatchesRequest(context, codexOptions, authFingerprint);
     return {
       models,
@@ -4391,9 +4260,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       throw new Error(`Unknown session for thread: ${threadId}`);
     }
 
-    // "Session is closed" is the phrase CodexAdapter maps to the typed
-    // recoverable session error. A failed turn may leave a healthy process with
-    // status "error", so only transport/process health controls routability.
+    // "Session is closed" is the phrase CodexAdapter maps to its recoverable session error; only transport health controls routability.
     if (!this.isContextRoutable(context)) {
       throw new Error(`Session is closed for thread: ${threadId}`);
     }
@@ -4556,11 +4423,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         ) {
           return selectContext(session);
         }
-      } catch {
-        // Discovery is read-only metadata, so if the current draft thread does not
-        // have a live Codex session yet we can still service repo-scoped
-        // discovery through a dedicated discovery session for that cwd.
-      }
+      } catch {}
     }
     if (normalizedCwd) {
       for (const activeSession of this.sessions.values()) {
@@ -4618,8 +4481,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     readonly codexOptions?: CodexDiscoveryOptions;
     readonly refreshToken: boolean;
   }): Promise<CodexVoiceTranscriptionAuthContext> {
-    // Auth is account-scoped, so a live thread session remains reusable even when
-    // a worktree project reports a different cwd from the provider session.
     let context: CodexSessionContext | undefined;
     const normalizedThreadId = input.threadId?.trim();
     if (normalizedThreadId) {
@@ -4632,9 +4493,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         ) {
           context = candidate;
         }
-      } catch {
-        // A draft or closed thread can still use a cwd-scoped discovery session.
-      }
+      } catch {}
     }
     const authContext =
       context ?? (await this.resolveContextForDiscovery(undefined, input.cwd, input.codexOptions));
@@ -4847,9 +4706,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       try {
         const accountReadResponse = await this.sendRequest(context, "account/read", {});
         context.account = readCodexAccountSnapshot(accountReadResponse);
-      } catch {
-        // Discovery can still function without account metadata.
-      }
+      } catch {}
       this.assertContextAuthCurrent(context);
       this.updateSession(context, { status: "ready" });
       this.scheduleDiscoverySessionIdleStop(discoveryKey);
@@ -4937,7 +4794,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     this.rejectPendingRequests(context, stopError);
     context.detachStdout?.();
     context.stdinWriter?.close(stopError);
-    // Keep a non-routable replacement barrier until exit is proven.
     let stopPromise: Promise<void>;
     stopPromise = this.teardownContextProcess(context).then(
       () => {
@@ -5019,7 +4875,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         if (classified.mcpSubscriptionError) {
           const reported = (context.reportedMcpSubscriptionErrors ??= new Set());
           if (reported.has(classified.mcpSubscriptionError)) continue;
-          // Bound retained server-provided strings; an unrecognized error is never suppressed.
           if (reported.size < 32) reported.add(classified.mcpSubscriptionError);
         }
 
@@ -5041,8 +4896,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         : this.sessions.get(context.session.threadId) === context;
       context.stdinWriter.close(exitError);
       this.requestRegistry(context).processExited(exitError);
-      // The child is gone, so the responses cannot land; settling still clears
-      // the maps and emits the resolutions that close the pending UI cards.
       void this.settlePendingHumanRequests(context, "session exited");
       this.updateSession(context, {
         status: "closed",
@@ -5052,8 +4905,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       if (ownedContext) {
         this.emitLifecycleEvent(context, "session/exited", message);
       }
-      // Retire resources promptly while retaining the replacement barrier until
-      // teardown settles. Post-exit capture keeps startup failures uncertain.
       this.stopFailedContext(context);
     });
   }
@@ -5120,18 +4971,13 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     try {
       parsed = JSON.parse(rawLine);
     } catch {
-      // App-server stdout is JSONL, but Codex subprocesses and hooks can leak
-      // arbitrary output onto the same pipe, including fragments that begin
-      // like JSON-RPC. An unparseable line cannot be a usable protocol frame;
-      // ignore it and let any affected request fail through its normal timeout.
+      // App-server stdout is JSONL but subprocesses and hooks can leak output onto the pipe; ignore unparseable lines and let the request time out.
       logIgnoredCodexStdout(rawLine, line, "invalid JSON fragment");
       return;
     }
 
     const protocolEnvelope = asObject(parsed);
     if (!protocolEnvelope || !isCodexProtocolEnvelope(protocolEnvelope)) {
-      // Command output can also be valid standalone JSON (`{}`, `[]`, strings,
-      // numbers). Only JSON-RPC-shaped envelopes belong to app-server itself.
       logIgnoredCodexStdout(rawLine, line, "valid JSON without a JSON-RPC envelope");
       return;
     }
@@ -5374,7 +5220,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     ) {
       if (context.reportedMultiAgentDeprecation) return;
       context.reportedMultiAgentDeprecation = true;
-      // All three Codex channels describe one configuration issue, regardless of arrival order.
       const threadId = this.readString(notification.params, "threadId");
       notification = {
         method: "configWarning",
@@ -5387,8 +5232,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       if (name && status) {
         const servers = (context.mcpStartupServers ??= new Set());
         const key = `${this.readString(notification.params, "threadId") ?? ""}:${name}`;
-        // Initial stdout can arrive after stderr from that same attempt. Only a
-        // known server restarting (or becoming ready) releases the duplicate guard.
         if (status === "ready" || (status === "starting" && servers.has(key))) {
           context.reportedMcpSubscriptionErrors?.clear();
         }
@@ -5413,7 +5256,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     )
       return;
     if (isChildConversation && notification.method === "thread/closed" && providerThreadId) {
-      // The child conversation ended; nothing more will arrive from it.
       context.collabReceiverTurns.delete(providerThreadId);
       context.collabReceiverParents.delete(providerThreadId);
     }
@@ -5460,8 +5302,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       (notification.method === "turn/completed" ||
         notification.method === "turn/aborted" ||
         isTerminalError);
-    // Warm resume keeps this transport and replaces its lease. A replay must
-    // neither reopen a finished turn nor retire the replacement credential.
     let alreadySettled = false;
     if (
       !isChildConversation &&
@@ -5479,8 +5319,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         if (previous !== undefined) return;
         setRecentCacheEntry(recent, rawRoute.turnId, null, CODEX_RECENT_PARENT_TURNS);
       } else if (notification.method === "error") {
-        // Keep the failed state across a late start acknowledgement, but still
-        // apply the final completion or abort that can follow a fatal error.
         if (!alreadySettled) {
           setRecentCacheEntry(recent, rawRoute.turnId, "error", CODEX_RECENT_PARENT_TURNS);
         }
@@ -5520,9 +5358,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       context.gatewaySessionLease !== undefined &&
       context.gatewaySessionLease.nativeMcpCalls === undefined;
     if (gatewayTurnAuthorityRetired) {
-      // Fence synchronously before publishing the terminal event. ProviderService
-      // may admit B as soon as it consumes that event, so A's bearer must already
-      // be permanently unable to bind to another latestTurn.
+      // Fence synchronously before the terminal event: ProviderService may admit the next turn at once, so this bearer must not bind to it.
       void this.retireGatewayTurn(context, terminalGatewayTurnId);
       context.gatewayCredentialRenewable =
         notification.method === "turn/completed" &&
@@ -5617,8 +5453,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     }
 
     if (notification.method === "thread/compacted") {
-      // Compaction is the only work that can hold the session "running" without
-      // a turn; settle it here so the status cannot stay stuck once it lands.
+      // Compaction is the only work that can hold the session "running" without a turn; settle it here so status cannot stick.
       if (
         !isChildConversation &&
         context.session.activeTurnId === undefined &&
@@ -5733,10 +5568,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         });
         return;
       }
-      // `review/start` can emit the final review result via `exitedReviewMode`
-      // before the terminal `turn/completed` notification arrives. If that
-      // completion never shows up, settle the session here instead of leaving
-      // native review stuck in "running" forever.
+      // review/start can emit exitedReviewMode before turn/completed; settle the review here in case completion never arrives.
       log.info("[codex-review] settling review from exitedReviewMode notification", {
         threadId: context.session.threadId,
         reviewTurnId: reviewTurnId ?? null,
@@ -5769,9 +5601,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         message !== undefined && !willRetry && isNonFatalCodexErrorMessage(message);
 
       if (willRetry) {
-        // Only a live turn may restore "running"; otherwise a retryable error
-        // arriving between turns would strand the session with no turn to
-        // reconcile against.
+        // Only a live turn may restore "running"; otherwise a retryable error between turns strands the session with no turn to settle.
         if (context.session.activeTurnId !== undefined) {
           this.updateSession(context, {
             status: "running",
@@ -5818,8 +5648,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       const name = this.readString(request.params, "tool");
       const args = this.readObject(request.params, "arguments");
       const lease = context.gatewaySessionLease;
-      // The app-server callback must name the current root turn. The gateway
-      // lease remains the admission and cancellation authority for the action.
       if (
         lease &&
         context.enableComputerControl &&
@@ -5881,10 +5709,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
           },
         }))
     ) {
-      // Codex MCP approvals are separate from its command approvalPolicy.
-      // Honor Full Access and the coordinator grant for our gateway catalog;
-      // each call still passes gateway authorization, consent, and revocation.
-      // Accept only this call so a later mode change cannot inherit persistence.
+      // Codex MCP approvals are separate from its command approvalPolicy; honor Full Access and the coordinator grant, accepting only this call.
       await this.writeMessage(context, {
         id: request.id,
         result: { action: "accept", content: null, _meta: null },
@@ -5934,9 +5759,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
           ? { mcpSessionPersistenceAdvertised: mcpSessionPersistenceAdvertised === true }
           : {}),
       };
-      // A session grant answers the command/file-change prompts it came from.
-      // Tool calls are gated on their own channel (see respondToRequest), so
-      // they neither set the override nor get swept up by it.
       if (
         context.sessionApprovalOverride &&
         approvalSessionGrantWidensSessionPolicy(pendingRequest.requestKind)
@@ -5948,8 +5770,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     }
 
     const isUserInputRequest = request.method === "item/tool/requestUserInput";
-    // Parsed up front: a request whose questions cannot be rendered must never
-    // become a pending entry, because nothing would ever answer its JSON-RPC id.
+    // Parsed up front: a request whose questions cannot be rendered must never become pending, as nothing would answer its JSON-RPC id.
     const userInputQuestions = isUserInputRequest
       ? parseCodexUserInputQuestions(asObject(request.params))
       : undefined;
@@ -5984,8 +5805,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       ...(providerParentThreadId ? { providerParentThreadId } : {}),
       requestId,
       requestKind,
-      // The composer offers "Always allow this session" unless told otherwise;
-      // an MCP approval that did not advertise session persistence cannot honor it.
       payload:
         isMcpToolCallApproval && mcpSessionPersistenceAdvertised !== true
           ? { ...asObject(request.params), sessionApprovalAvailable: false }
@@ -5998,7 +5817,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
 
     if (isUserInputRequest) {
       if (userInputQuestions) {
-        // Intentionally unanswered: a human replies through respondToUserInput.
         return;
       }
 
@@ -6024,10 +5842,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
   }
 
   private handleResponse(context: CodexSessionContext, response: JsonRpcResponse): void {
-    // Preserve the app-server's existing compatibility behavior for malformed
-    // error envelopes: only an error carrying a message rejected a request.
-    // Some older Codex builds emitted an error code without a message and the
-    // old manager treated that as a response with an undefined result.
+    // Some older Codex builds sent an error code without a message; only an error with a message rejects.
     this.requestRegistry(context).handleResponse(
       response.error?.message
         ? response
@@ -6047,8 +5862,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     const id = context.nextRequestId;
     context.nextRequestId += 1;
 
-    // The registry owns the pending map and the timeout; upstream's idle-timer kick
-    // still has to happen on every settled request, success or failure.
     const result = await this.requestRegistry(context)
       .requestWithId(
         id,
@@ -6068,8 +5881,13 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     if (!context.rpcRequests) {
       context.rpcRequests = new JsonRpcStdioRequestRegistry({
         pending: context.pending,
-        responseError: ({ method, error }) =>
-          new Error(`${method} failed: ${String(error.message)}`),
+        responseError: ({ method, error }) => {
+          const message = `${method} failed: ${String(error.message)}`;
+          // A negative RPC reply is distinct from a timeout or transport close.
+          return method === "turn/steer"
+            ? new CodexSteerRejectedError(message)
+            : new Error(message);
+        },
       });
     }
     return context.rpcRequests;
@@ -6113,7 +5931,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       "session/ready",
       `Connected to thread ${input.providerThreadId}`,
     );
-    // Resume/fork do not notify session start; emit it so idle-stop re-arms.
     this.emitLifecycleEvent(
       context,
       "session/started",
@@ -6518,8 +6335,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         resumeCursor: context.session.resumeCursor,
       }),
     );
-    // Receiver maps outlive parent turns, so never let a stale entry reroute
-    // the active root conversation as a child.
+    // Receiver maps outlive parent turns, so a stale entry must never reroute the active root conversation as a child.
     const isActiveRootConversation =
       providerThreadId !== undefined && providerThreadId === activeProviderThreadId;
     const mappedParentTurnId = isActiveRootConversation
@@ -6541,9 +6357,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       (isUnmappedChildConversation ? activeProviderThreadId : undefined);
     let parentTurnId = mappedParentTurnId;
     if (isUnmappedChildConversation) {
-      // Codex often spawns children without a collab tool-call item, so this
-      // fallback may be the only time the child is recognized. Remember it so
-      // notifications after the parent turn ends still route as a child.
+      // Codex often spawns children without a collab tool-call item; remember the child so later notifications still route as a child.
       parentTurnId ??= context.session.activeTurnId;
       this.rememberChildConversation(
         context,
@@ -6597,8 +6411,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     const parentProviderThreadId = normalizeProviderThreadId(
       this.readProviderConversationId(params),
     );
-    // Multi-agent v2 announces a spawned child with a subAgentActivity item
-    // (agentThreadId) instead of a collab tool call naming receivers.
+    // Multi-agent v2 announces a spawned child with a subAgentActivity item (agentThreadId), not a collab tool call naming receivers.
     if (itemType === "subAgentActivity") {
       const agentThreadId = normalizeProviderThreadId(this.readString(item, "agentThreadId"));
       if (agentThreadId) {
@@ -6668,10 +6481,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
   }
 
   private shouldSuppressChildConversationNotification(method: string): boolean {
-    // Intentionally do NOT suppress `turn/plan/updated` or `item/plan/delta` here,
-    // even for child conversations. These are the events that let the active plan
-    // card advance ("1 out of 5" → "2 out of 5" ...) and render streaming plan text;
-    // suppressing them freezes the plan UI at its initial all-pending snapshot.
+    // Do not suppress turn/plan/updated or item/plan/delta for children: they advance the plan card, and suppressing freezes it.
     return (
       method === "thread/status/changed" ||
       method === "thread/archived" ||
@@ -6844,15 +6654,7 @@ interface CodexVersionCommandResult {
   readonly stderr: string;
 }
 
-/**
- * Run `codex --version` asynchronously.
- *
- * This intentionally mirrors `spawnSync`'s result shape (`error` / `status` /
- * `stdout` / `stderr`) so the version-gate semantics below stay byte-for-byte
- * identical, but without blocking the event loop: a synchronous spawn froze the
- * WebSocket fanout, PTY drains, and every provider's stdio for the duration of the
- * probe (measured ~80-97 ms, up to the 4 s timeout when the binary hangs).
- */
+/** Async mirror of spawnSync's result shape; a sync spawn froze WebSocket fanout, PTY drains and all provider stdio (80-97 ms, up to 4 s). */
 function runCodexVersionCommand(input: {
   readonly binaryPath: string;
   readonly cwd: string;
@@ -6889,17 +6691,13 @@ function runCodexVersionCommand(input: {
       }
       resolve(result);
     };
-    // Bound captured output the same way spawnSync's maxBuffer did; `codex
-    // --version` prints a single line, so truncation only affects pathological
-    // output and never the parsed version.
     const append = (buffer: string, chunk: string) =>
       buffer.length >= CODEX_VERSION_CHECK_MAX_OUTPUT_BYTES
         ? buffer
         : (buffer + chunk).slice(0, CODEX_VERSION_CHECK_MAX_OUTPUT_BYTES);
 
     timer = setTimeout(() => {
-      // SIGKILL (rather than spawnSync's SIGTERM) because the promise settles here
-      // regardless: a binary that ignores SIGTERM would otherwise linger forever.
+      // SIGKILL, not spawnSync's SIGTERM, because the promise settles here regardless: a binary ignoring SIGTERM would linger forever.
       child.kill("SIGKILL");
       finish({
         error: new Error(
@@ -6929,7 +6727,6 @@ function runCodexVersionCommand(input: {
   });
 }
 
-/** What the probe observed about the file it actually ran, so a later swap can be detected. */
 interface CodexCliBinaryFingerprint {
   readonly path: string;
   readonly identity: string;
@@ -7018,17 +6815,8 @@ async function runCodexCliVersionGate(input: {
 
 interface CodexCliVersionGateEntry {
   promise: Promise<string>;
-  /** 0 until the probe resolves successfully; failed verdicts are never reused. */
   expiresAt: number;
-  /**
-   * The file the successful probe ran, or null when it could not be located.
-   *
-   * The path alone does not identify a binary: `npm i -g @openai/codex`, a downgrade or a local
-   * rebuild all leave the path untouched, so a purely path-keyed cache would keep serving the
-   * pre-upgrade verdict for the rest of the TTL — long enough to swallow a downgrade below the
-   * supported floor. Re-stat'ing this exact file on a cache hit costs one syscall and needs no
-   * environment, which is why the fingerprint lives on the entry instead of in the key.
-   */
+  /** npm i -g, a downgrade or a rebuild leave the path untouched, so a path-keyed cache would serve a stale verdict; fingerprint the exact file. */
   fingerprint: CodexCliBinaryFingerprint | null;
 }
 
@@ -7068,11 +6856,8 @@ function codexCliVersionGateKey(
   ]);
 }
 
-/** True when the file behind a cached verdict is no longer the one that was probed. */
 function isCodexCliVersionGateStale(entry: CodexCliVersionGateEntry): boolean {
   if (!entry.fingerprint) {
-    // Nothing was located at probe time, so there is nothing to compare against. The probe is
-    // what reports that failure, and failures are never cached, so no stale pass can hide here.
     return false;
   }
   return executableIdentity(entry.fingerprint.path) !== entry.fingerprint.identity;
@@ -7090,9 +6875,7 @@ async function assertSupportedCodexCliVersion(input: {
   readonly expectedSharedContinuationGeneration?: string;
   readonly codexImportHome?: string;
 }): Promise<string> {
-  // Prefer an explicit cwd check before spawning. A missing working directory
-  // produces ENOENT that is otherwise misreported as a missing Codex binary. This
-  // is per-call state, so it must run even when the version verdict is cached.
+  // A missing working directory gives an ENOENT misreported as a missing Codex binary; this is per-call, so it runs even on a cached verdict.
   assertCodexWorkingDirectoryExists(input.cwd);
 
   const key = codexCliVersionGateKey(
@@ -7108,8 +6891,6 @@ async function assertSupportedCodexCliVersion(input: {
   const now = Date.now();
   const existing = codexCliVersionGates.get(key);
   if (existing) {
-    // expiresAt === 0 means the probe is still in flight: concurrent session
-    // starts share it instead of each spawning their own Codex process.
     if (existing.expiresAt === 0) {
       return existing.promise;
     }
@@ -7137,7 +6918,6 @@ async function assertSupportedCodexCliVersion(input: {
       return version;
     },
     (error: unknown) => {
-      // Never cache a failure: the user may install or upgrade Codex at any time.
       if (codexCliVersionGates.get(key) === entry) {
         codexCliVersionGates.delete(key);
       }

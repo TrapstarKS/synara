@@ -36,10 +36,8 @@ import {
 } from "./tasks.logic";
 import { useTranslation } from "~/i18n";
 
-/** What every property picker takes besides its own value: the trigger it opens from. */
 interface TaskPropertyMenuProps {
   trigger: ReactElement;
-  /** What the trigger shows — the property's current value. */
   children: ReactNode;
   align?: "start" | "end" | undefined;
 }

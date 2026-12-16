@@ -39,13 +39,6 @@ export type ThreadActivityAppendCommand = Extract<
   { readonly type: "thread.activity.append" }
 >;
 
-/**
- * True when a durable interaction row still expects an answer.
- *
- * `confirmed` rows are terminal. Everything else, including legacy `uncertain`
- * rows whose callback was invalidated without terminal settlement, still needs
- * to be closed when its runtime is gone.
- */
 export function isUnsettledPendingInteraction(
   row: Pick<ProjectionPendingInteraction, "status">,
 ): boolean {
@@ -58,15 +51,7 @@ export function pendingInteractionRequestKind(
   return interactionKind === "approval" ? "approval" : "user-input";
 }
 
-/**
- * Builds the activity command that settles one unanswerable request.
- *
- * `lifecycleGeneration` is optional and scopes the settlement to a single
- * runtime generation of the request. Omit it when nothing about the thread is
- * answerable any more (process restart): a generation-less settlement closes
- * every open instance of the request id in the timeline summary, whereas a
- * mismatched generation would leave the question card up.
- */
+/** Omit lifecycleGeneration when nothing is answerable (process restart); a mismatched generation would leave the question card up. */
 export function buildStalePendingRequestSettlementCommand(input: {
   readonly threadId: ThreadId;
   readonly commandId: CommandId;

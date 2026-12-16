@@ -72,12 +72,10 @@ it.each([
   "ships Canvas on every flavor and adds canvas context to a linked chat only with Synara Pro (%s, pro %s)",
   async (bundleId, pro) => {
     vi.stubEnv(SYNARA_DESKTOP_BUNDLE_ID_ENV, bundleId);
-    // A packaged flavor ignores the development opt-in: only Pro unlocks it.
     vi.stubEnv(DESIGN_CANVAS_OPT_IN_ENV, "1");
     vi.resetModules();
     const { isServerBetaFeatureEnabled } = await import("./betaFeatureGate");
     expect(isServerBetaFeatureEnabled(DESIGN_CANVAS_BETA_FEATURE)).toBe(true);
-    // A chat linked to a work, as an agent's synara_create_canvas leaves it (written with Pro).
     const directory = await mkdtemp(path.join(tmpdir(), "synara-canvas-gate-"));
     directories.push(directory);
     const threadId = ThreadId.makeUnsafe("linked-chat");

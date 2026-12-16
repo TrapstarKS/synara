@@ -109,9 +109,7 @@ export function createThreadDetailPrewarmController(
 ): ThreadDetailPrewarmController {
   const retainThreadDetail =
     options.retainThreadDetailSubscription ?? retainThreadDetailSubscription;
-  // A speculative prewarm subscription is only cheap when it resumes from a
-  // cursor: without cached detail it would open a full-history snapshot stream
-  // and compete with real navigation for the per-client thread-stream budget.
+  // A prewarm is only cheap when it resumes from a cursor; a cold one opens a full-history stream competing with navigation.
   const canPrewarmThreadDetail = options.canPrewarmThreadDetail ?? hasThreadDetailResumeCursor;
   const releaseMs = options.releaseMs ?? THREAD_DETAIL_PREWARM_RELEASE_MS;
   const maxRetainedThreads = options.maxRetainedThreads ?? THREAD_DETAIL_PREWARM_LIMIT;

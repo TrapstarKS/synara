@@ -33,7 +33,6 @@ import {
 import { makeActivity } from "./storeTestFixtures";
 
 describe("elapsed duration formatting", () => {
-  // Settled work rounds seconds; live clocks only show time already elapsed.
   it.each([
     [250, "250ms", "0s"],
     [1_500, "1.5s", "1s"],
@@ -485,7 +484,6 @@ describe("deriveRunningSubagentTasks", () => {
     ];
     expect(running(activities, null, null)).toBe(NO_RUNNING_SUBAGENT_TASKS);
     expect(running(activities, null, "stopped")).toBe(NO_RUNNING_SUBAGENT_TASKS);
-    // A failed turn leaves the runtime, and its background agents, alive.
     expect(running(activities, null, "error").running).toHaveLength(1);
   });
 });
@@ -1175,7 +1173,6 @@ describe("thread liveness predicates", () => {
     "error",
   ];
 
-  // Each predicate replaced an inline expression; these are those expressions verbatim.
   it("match the inline checks they replaced for every status pair", () => {
     for (const status of sessionStatuses) {
       for (const turnState of turnStates) {

@@ -12,7 +12,7 @@ import {
   type ModelSelection,
   type RuntimeMode,
 } from "@synara/contracts";
-import { EXTERNAL_MCP_TOOL_ACCESS } from "@synara/shared/externalMcpToolAccess";
+import { EXTERNAL_MCP_TOOL_CAPABILITIES } from "@synara/shared/externalMcpToolAccess";
 import { runtimeModeEscalatesPrivilege } from "@synara/shared/runtimeMode";
 
 import { buildModelSelection, type ProviderOptions } from "~/providerModelOptions";
@@ -55,10 +55,6 @@ export function bindingDefaultsFromSelection(input: {
   };
 }
 
-const TOOL_CAPABILITIES: ReadonlySet<ExternalMcpCapability> = new Set(
-  Object.values(EXTERNAL_MCP_TOOL_ACCESS).map((policy) => policy.capability),
-);
-
 /**
  * Capabilities to save: the tool capabilities of `base` (the edited binding's, or the
  * connection's for a new link) plus the runtime:* capability each ceiling needs.
@@ -68,7 +64,7 @@ export function bindingCapabilities(input: {
   readonly envCeiling: BindingEnvironment;
   readonly runtimeCeiling: RuntimeMode;
 }): ExternalMcpCapability[] {
-  const capabilities = new Set(input.base.filter((cap) => TOOL_CAPABILITIES.has(cap)));
+  const capabilities = new Set(input.base.filter((cap) => EXTERNAL_MCP_TOOL_CAPABILITIES.has(cap)));
   if (input.envCeiling === "local") capabilities.add("runtime:local");
   if (input.runtimeCeiling === "full-access") capabilities.add("runtime:full-access");
   return [...capabilities].toSorted();

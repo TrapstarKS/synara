@@ -1,6 +1,3 @@
-// FILE: AppRailUsage.logic.ts
-// Purpose: Pure selection rules for the provider usage rings at the bottom of the app rail.
-
 import { t } from "~/i18n";
 import type { ProviderInstanceId, ProviderKind } from "@synara/contracts";
 import type { ResolvedProviderInstance } from "@synara/shared/providerInstances";
@@ -106,7 +103,6 @@ export function resolveRailUsageAccounts(
     .flatMap((id) => available.filter(({ instance }) => railUsageChoiceId(instance) === id));
 }
 
-/** Next selection after a Settings toggle; an account past the cap is ignored. */
 export function toggleRailUsageAccount(
   selected: ReadonlyArray<ProviderInstanceId>,
   instanceId: ProviderInstanceId,
@@ -128,12 +124,6 @@ export function toggleRailUsageAccount(
   return [...current, choiceId];
 }
 
-/**
- * The rows a rail ring draws, outermost first. Named model/pool sublimits can share the
- * account windows' durations, so the account rows are picked by label. A provider that does
- * not report the chosen window shows its other account window, and one with neither keeps
- * its most constrained row, so a chosen provider never loses its ring.
- */
 export function selectRailUsageRows(
   rows: ReadonlyArray<ProviderUsageDisplayRow>,
   primaryRow: ProviderUsageDisplayRow | null,
@@ -156,7 +146,6 @@ export function selectRailUsageRows(
 
 export type RailUsageRingTone = "healthy" | "fair" | "low" | "critical";
 
-/** Remaining quota → ring colour step; the last two match the usage bars' warning/danger. */
 export function railUsageRingTone(remainingPercent: number): RailUsageRingTone {
   if (remainingPercent <= 10) return "critical";
   if (remainingPercent <= 25) return "low";

@@ -35,23 +35,18 @@ function getEditorHighlighter(): Promise<EditorHighlighter> {
   return pending;
 }
 
-// vscode-textmate packs the theme colour index and font style into each token's
-// metadata word; these masks are the published encoding (EncodedTokenMetadata).
+// vscode-textmate packs the theme colour index and font style into each token's metadata word; these masks are the published encoding.
 const FOREGROUND_MASK = 0b00000000111111111000000000000000;
 const FOREGROUND_OFFSET = 15;
 const FONT_STYLE_MASK = 0b00000000000000000111100000000000;
 const FONT_STYLE_OFFSET = 11;
 const FONT_STYLE_NAMES = ["italic", "bold", "underline", "strikethrough"] as const;
-// The grammar's standard token type (comment, string, regex) rides in the same
-// word; naming it in the token lets the engine keep bracket pairs, bracket
-// colours and auto-closing out of strings and comments.
+// The grammar's token type rides in the same word; naming it keeps bracket pairs and auto-closing out of strings and comments.
 const TOKEN_TYPE_MASK = 0b00000000000000000000001100000000;
 const TOKEN_TYPE_OFFSET = 8;
 const TOKEN_TYPE_NAMES = ["", "comment", "string", "regexp"] as const;
 
-// Monaco language configurations (brackets, comments, auto-closing pairs) come
-// from the engine's bundled definitions; the Monarch grammar they also export
-// is never installed because Shiki owns tokenization.
+// Language configurations come from the engine's bundled definitions; the Monarch grammar is never installed because Shiki owns tokenization.
 type LanguageDefinition = { conf: monaco.languages.LanguageConfiguration };
 const definitions: Record<string, () => Promise<LanguageDefinition>> = {
   typescript: () => import("monaco-editor/languages/definitions/typescript/typescript"),
@@ -96,8 +91,6 @@ const definitions: Record<string, () => Promise<LanguageDefinition>> = {
   toml: () => import("monaco-editor/languages/definitions/ini/ini"),
   ini: () => import("monaco-editor/languages/definitions/ini/ini"),
 };
-// Languages without a bundled configuration still get matching brackets and
-// closing quotes; JSON and friends need nothing more.
 const GENERIC_CONFIGURATION: monaco.languages.LanguageConfiguration = {
   brackets: [
     ["{", "}"],
@@ -120,11 +113,7 @@ const GENERIC_CONFIGURATION: monaco.languages.LanguageConfiguration = {
   ],
 };
 
-/**
- * The model language for a workspace path: Shiki's id, shared with the
- * previews. The id is registered with the engine on the spot, because a model
- * created with an unknown language silently falls back to plain text.
- */
+/** Register the id with the engine immediately: a model created with an unknown language silently falls back to plain text. */
 export function editorLanguageForPath(pathValue: string): string {
   const language = getSyntaxLanguageForPath(pathValue);
   if (language === "text") return "plaintext";
@@ -189,7 +178,6 @@ function tokenName(color: number, style: number) {
   return name;
 }
 
-/** `rrggbb` for a theme colour; short hex is expanded, anything else is skipped. */
 function monacoHex(color: string | undefined): string | null {
   const match = /^#?([0-9a-f]{3,8})$/i.exec(color?.trim() ?? "");
   if (!match) return null;
@@ -205,10 +193,6 @@ function monacoHex(color: string | undefined): string | null {
   return expanded.length === 6 ? expanded.toLowerCase() : null;
 }
 
-/**
- * A workbench colour of the shared Shiki theme (`colors` in the GitHub theme),
- * such as the bracket pair palette, as `#rrggbb`; null when the theme lacks it.
- */
 export function editorThemeColor(
   highlighter: EditorHighlighter | null,
   theme: "light" | "dark",
@@ -219,7 +203,6 @@ export function editorThemeColor(
   return hex ? `#${hex}` : null;
 }
 
-/** Monaco theme rules naming every colour of the Shiki theme, incl. font-style variants. */
 export function editorTokenRules(
   highlighter: EditorHighlighter | null,
   theme: "light" | "dark",

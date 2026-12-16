@@ -19,7 +19,7 @@ running inside Synara.
 Use External MCP when work begins outside Synara but should execute through Synara's durable task
 and worktree pipeline.
 
-An integration can additionally grant `tasks:write`, `automations:read` and
+An integration can additionally grant `tasks:message`, `tasks:write`, `automations:read` and
 `automations:write`, and from Synara 1.0.54 `hubs:read` and `hubs:write` (see
 [External tools](#external-tools)). The desktop's hosted **Connect Synara** never requests them; it asks only
 for `projects:read`, `tasks:create`, `tasks:read`, `tasks:read-project` and `tasks:wait`, for
@@ -180,7 +180,23 @@ The advertised catalog is filtered by the integration's granted scopes. It expos
 - `synara_list_threads` — find existing threads in permitted projects without loading their history.
   `createdByMe` keeps the calling agent's threads; `creationSource` keeps one origin
   (`external_mcp`, `synara_mcp`, `provider_native`, `automation_run`).
-- `synara_send_message` — queue or steer an existing thread using a stable request ID.
+- `synara_send_message` — send a message to an existing thread. The available options
+  depend on the grants for that project.
+  - **Send follow-up messages** (`tasks:message`, off by default) requires `tasks:read`.
+    It queues behind the current turn or starts an idle task the caller can read. It
+    checks project and runtime permissions and rejects archived tasks, subagents and
+    auto execution. Pass `threadId` and `message` (up to 100,000 characters). An optional
+    `requestId` (up to 256 characters) lets you retry safely. The same integration,
+    thread and key return the original `threadId` and `messageId` even if the text changes.
+    Without a key, each call posts a new message. This grant does not allow `mode`,
+    `intent` or interruptions.
+  - `tasks:write` requires a stable `requestId` for each send. It supports `mode` set to
+    `queue` (default) or `steer` and checks the separate publish grant for
+    `intent: "publish-live"`. Reuse the same arguments when retrying. Changing the
+    message or thread under the same integration and key causes an idempotency conflict.
+  - With both grants, a keyed send uses `tasks:write`. Omit the key, `mode` and
+    `intent` for a queue-only follow-up. Acceptance confirms delivery to Synara.
+    Use `synara_read_task` or `synara_wait_for_task` to check the result.
 - `synara_interrupt_thread` — request interruption, except while a persistent goal is active.
 - `synara_list_automations` and `synara_read_automation` — inspect schedules and recent runs.
 - `synara_create_automation` and `synara_update_automation` — create or edit permitted schedules.
@@ -261,28 +277,29 @@ their projects inside the integration's grant. The **Access** column is the clas
 connector applies in agentes.chat (`approval` shows an approval card); the **Grant** column is the
 binding's write grant Synara checks in the target project.
 
-| Tool                                                                                                                                                                    | Access   | Capability           | Grant                                    |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | -------------------- | ---------------------------------------- |
-| `synara_overview`, `synara_capabilities`, `synara_list_allowed_projects`, `synara_bot_profile`                                                                          | read     | `projects:read`      | —                                        |
-| `synara_create_task`, `synara_find_or_create_thread`                                                                                                                    | approval | `tasks:create`       | `tasks` (and `publish` for publish-live) |
-| `synara_wait_for_task`                                                                                                                                                  | read     | `tasks:wait`         | —                                        |
-| `synara_read_task`, `synara_list_task_artifacts`, `synara_read_task_artifact`, `synara_thread_digest`                                                                   | read     | `tasks:read`         | —                                        |
-| `synara_read_thread_activity`                                                                                                                                           | read     | `activity:read`      | —                                        |
-| `synara_changes_since`                                                                                                                                                  | read     | `changes:read`       | —                                        |
-| `synara_list_threads`                                                                                                                                                   | read     | `tasks:read-project` | —                                        |
-| `synara_send_message`                                                                                                                                                   | approval | `tasks:write`        | `tasks` (and `publish` for publish-live) |
-| `synara_interrupt_thread`                                                                                                                                               | approval | `tasks:write`        | `interrupt`                              |
-| `synara_list_automations`, `synara_read_automation`                                                                                                                     | read     | `automations:read`   | —                                        |
-| `synara_create_automation`, `synara_update_automation`, `synara_run_automation`, `synara_delete_automation`, `synara_cancel_automation`, `synara_cancel_automation_run` | approval | `automations:write`  | `automations`                            |
-| `synara_ack_events`                                                                                                                                                     | write    | `events:ack`         | —                                        |
-| `synara_recall_memories`, `synara_memory_status`                                                                                                                        | read     | `memory:read`        | —                                        |
-| `synara_project_library_list`, `synara_project_read_document`                                                                                                           | read     | `library:read`       | —                                        |
-| `synara_remember`, `synara_confirm_memory`, `synara_forget_memory`                                                                                                      | approval | `memory:write`       | `memory`                                 |
-| `synara_list_decision_resolvers`                                                                                                                                        | read     | `decisions:use`      | —                                        |
-| `synara_get_decision`                                                                                                                                                   | read     | `decisions:use`      | `decisions` when forwarded               |
-| `synara_decide`, `synara_resolve_decision`                                                                                                                              | write    | `decisions:use`      | `decisions`                              |
-| `synara_hub_list`, `synara_hub_read`                                                                                                                                    | read     | `hubs:read`          | —                                        |
-| `synara_hub_create`, `synara_hub_update`, `synara_hub_send_message`                                                                                                     | write    | `hubs:write`         | `hubs`                                   |
+| Tool                                                                                                                                                                    | Access   | Capability                       | Grant                                    |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | -------------------------------- | ---------------------------------------- |
+| `synara_overview`, `synara_capabilities`, `synara_list_allowed_projects`, `synara_bot_profile`                                                                          | read     | `projects:read`                  | —                                        |
+| `synara_create_task`, `synara_find_or_create_thread`                                                                                                                    | approval | `tasks:create`                   | `tasks` (and `publish` for publish-live) |
+| `synara_wait_for_task`                                                                                                                                                  | read     | `tasks:wait`                     | —                                        |
+| `synara_read_task`, `synara_list_task_artifacts`, `synara_read_task_artifact`, `synara_thread_digest`                                                                   | read     | `tasks:read`                     | —                                        |
+| `synara_read_thread_activity`                                                                                                                                           | read     | `activity:read`                  | —                                        |
+| `synara_changes_since`                                                                                                                                                  | read     | `changes:read`                   | —                                        |
+| `synara_list_threads`                                                                                                                                                   | read     | `tasks:read-project`             | —                                        |
+| `synara_send_message` (follow-up only)                                                                                                                                  | approval | `tasks:message` and `tasks:read` | `tasks`                                  |
+| `synara_send_message`                                                                                                                                                   | approval | `tasks:write`                    | `tasks` (and `publish` for publish-live) |
+| `synara_interrupt_thread`                                                                                                                                               | approval | `tasks:write`                    | `interrupt`                              |
+| `synara_list_automations`, `synara_read_automation`                                                                                                                     | read     | `automations:read`               | —                                        |
+| `synara_create_automation`, `synara_update_automation`, `synara_run_automation`, `synara_delete_automation`, `synara_cancel_automation`, `synara_cancel_automation_run` | approval | `automations:write`              | `automations`                            |
+| `synara_ack_events`                                                                                                                                                     | write    | `events:ack`                     | —                                        |
+| `synara_recall_memories`, `synara_memory_status`                                                                                                                        | read     | `memory:read`                    | —                                        |
+| `synara_project_library_list`, `synara_project_read_document`                                                                                                           | read     | `library:read`                   | —                                        |
+| `synara_remember`, `synara_confirm_memory`, `synara_forget_memory`                                                                                                      | approval | `memory:write`                   | `memory`                                 |
+| `synara_list_decision_resolvers`                                                                                                                                        | read     | `decisions:use`                  | —                                        |
+| `synara_get_decision`                                                                                                                                                   | read     | `decisions:use`                  | `decisions` when forwarded               |
+| `synara_decide`, `synara_resolve_decision`                                                                                                                              | write    | `decisions:use`                  | `decisions`                              |
+| `synara_hub_list`, `synara_hub_read`                                                                                                                                    | read     | `hubs:read`                      | —                                        |
+| `synara_hub_create`, `synara_hub_update`, `synara_hub_send_message`                                                                                                     | write    | `hubs:write`                     | `hubs`                                   |
 
 The table is `EXTERNAL_MCP_TOOL_ACCESS` in `packages/shared/src/externalMcpToolAccess.ts`; a tool
 missing from it is off for the hosted connector.

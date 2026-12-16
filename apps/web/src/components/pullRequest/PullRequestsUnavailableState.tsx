@@ -127,9 +127,7 @@ export function PullRequestsUnavailableState({
   subject: subjectProp,
 }: {
   error: unknown;
-  /** Optional refetch hook so "Retry" re-runs the failed query instead of reloading the app. */
   onRetry?: () => void;
-  /** What failed to load, as a plural noun for the title ("Pull requests are unavailable"). */
   subject?: string;
 }) {
   const { t, formatLocale } = useTranslation();

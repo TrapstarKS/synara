@@ -16,7 +16,6 @@ interface PendingUserInputPanelProps {
   onHide: () => void;
 }
 
-// Keep pending-input choices neutral so they read like Codex list controls instead of accent buttons.
 export function ComposerPendingUserInputPanel({
   pendingUserInputs,
   submissionVersion,

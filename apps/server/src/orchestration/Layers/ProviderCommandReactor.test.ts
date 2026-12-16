@@ -1842,7 +1842,6 @@ describe("ProviderCommandReactor", () => {
             createdAt: new Date().toISOString(),
           });
           stopSequence = stopped.sequence;
-          // The Stop is durable before the later source-admission event.
           return yield* dispatch(command);
         });
       });
@@ -2512,7 +2511,6 @@ describe("ProviderCommandReactor", () => {
         currentTimeMillis: liveClock.currentTimeMillis,
         currentTimeNanosUnsafe: () => liveClock.currentTimeNanosUnsafe(),
         currentTimeNanos: liveClock.currentTimeNanos,
-        // Establish the provider hang before expiring the actual delivery budget.
         sleep: (duration) =>
           Duration.toMillis(duration) === 25 ? Deferred.await(deadline) : liveClock.sleep(duration),
       };
@@ -2849,8 +2847,6 @@ describe("ProviderCommandReactor", () => {
         releaseSchedule();
         if (outcome === "armed") {
           await waitFor(async () => (await readHarnessThread(harness))?.usageLimitRecovery != null);
-          // A delayed/repeated raw notification can also arrive after the same
-          // canonical terminal and wait have already committed.
           await harness.emitRuntimeEvent(terminal);
           await harness.drain();
           expect(harness.sendTurn).not.toHaveBeenCalled();
@@ -3086,7 +3082,6 @@ describe("ProviderCommandReactor", () => {
         }),
       );
       await harness.drain();
-      // Editing the folders never restarts an idle session on its own.
       expect(harness.startSession).not.toHaveBeenCalled();
 
       await dispatchTurn(harness, "after-edit");
@@ -3123,7 +3118,6 @@ describe("ProviderCommandReactor", () => {
         });
         const threadId = ThreadId.makeUnsafe("thread-1");
         const now = new Date().toISOString();
-        // Started outside the reactor, like a runtime prewarmed after a server restart.
         const recovered = await Effect.runPromise(
           harness.startSession(threadId, {
             threadId,
@@ -4416,8 +4410,6 @@ describe("ProviderCommandReactor", () => {
         payload: { itemType: "assistant_message", status: "completed" },
       });
     }
-    // Codex emits a turn diff after every patch, so each file change gets one.
-    // Several diff events keep a diff-path regression above the bound below.
     for (let index = 0; index < 3; index += 1) {
       await harness.emitRuntimeEvent({
         ...eventBase(`file-change-${index}`),
@@ -4462,9 +4454,6 @@ describe("ProviderCommandReactor", () => {
     await harness.drain();
 
     expect(detailReads).not.toHaveBeenCalled();
-    // Turn dispatch builds its bootstrap from messages (1); ingestion reads
-    // messages for each assistant completion (K) and the terminal event (1).
-    // No slack: one more read per diff event or file change must fail here.
     expect(activityFreeDetailReads.mock.calls.length).toBeGreaterThan(0);
     expect(activityFreeDetailReads.mock.calls.length).toBeLessThanOrEqual(assistantItems + 2);
   });

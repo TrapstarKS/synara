@@ -18,8 +18,6 @@ interface HierarchyThread {
   readonly sourceThreadId?: string | null | undefined;
 }
 
-// A thread a Synara agent created with synara_create_thread(s). The sidebar nests
-// it under the thread that created it (`sourceThreadId`).
 export function isAgentCreatedChildThread(thread: HierarchyThread): boolean {
   return (
     thread.creationSource === "synara_mcp" &&
@@ -57,10 +55,6 @@ function link<T>(index: Map<string, T[]>, key: string, thread: T): void {
   }
 }
 
-// Like `collectSubagentDescendants`, but also walks agent-created children
-// (`sourceThreadId`) when `followAgentCreatedChild(child, creator)` accepts
-// them. A rejected child keeps its whole subtree out, since that subtree is
-// reached only through it. Subagent links are always followed.
 export function collectThreadFamilyDescendants<T extends HierarchyThread>(
   threads: readonly T[],
   rootThreadId: T["id"],
@@ -111,10 +105,6 @@ export function collectThreadFamilyDescendants<T extends HierarchyThread>(
   return descendants;
 }
 
-/**
- * What the archive cascade reads about a thread. The server read model fits it
- * directly; the web sidebar uses the same eligibility rules for prediction.
- */
 export interface ArchiveCascadeThread extends HierarchyThread {
   readonly projectId: string;
   readonly archivedAt?: string | null | undefined;
@@ -132,14 +122,7 @@ export interface ArchiveCascadeThread extends HierarchyThread {
   readonly pendingBackgroundWorkCount?: number | undefined;
 }
 
-/**
- * An agent-created child follows its creator into the archive only when nothing
- * would be lost: it sits in the creator's project (where the sidebar nests it),
- * it has run a turn (a thread that never did is a Kanban draft waiting to be
- * started), the user has not pinned or snoozed it, and it is not working,
- * waiting on the user, or scheduled to resume. Archiving stops the session and
- * clears those.
- */
+/** Archiving stops the session and clears pins, snoozes and resume schedules, so a child follows its creator only when nothing is lost. */
 export function canArchiveWithCreator(
   child: ArchiveCascadeThread,
   creator: ArchiveCascadeThread,
@@ -164,12 +147,6 @@ export function canArchiveWithCreator(
   );
 }
 
-/**
- * Threads a `thread.archive` of `rootThreadId` archives along with it, nearest
- * first: its active subagent subtree and, for a user archive
- * (`includeAgentCreatedChildren`), the agent-created children that
- * `canArchiveWithCreator` accepts.
- */
 export function collectArchivedWithThread<T extends ArchiveCascadeThread>(
   threads: readonly T[],
   rootThreadId: T["id"],
@@ -184,11 +161,7 @@ export function collectArchivedWithThread<T extends ArchiveCascadeThread>(
   ).filter((thread) => thread.deletedAt == null && thread.archivedAt == null);
 }
 
-/**
- * An archive cascade stamps every thread with one instant, so an agent-created
- * child that shares its creator's archive instant went into the archive with it.
- * One archived on its own carries a different instant.
- */
+/** An archive cascade stamps every thread with one instant, so a child sharing its creator's instant went into the archive with it. */
 export function wasArchivedWithCreator(
   child: Pick<ArchiveCascadeThread, "archivedAt">,
   creator: Pick<ArchiveCascadeThread, "archivedAt">,
@@ -200,12 +173,6 @@ export function wasArchivedWithCreator(
   );
 }
 
-/**
- * Threads a `thread.unarchive` of `rootThreadId` restores along with it, nearest
- * first: its archived subagent subtree and the agent-created children that went
- * into the archive with their creator. Children archived on their own stay
- * archived.
- */
 export function collectRestoredWithThread<T extends ArchiveCascadeThread>(
   threads: readonly T[],
   rootThreadId: T["id"],

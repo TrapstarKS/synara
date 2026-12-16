@@ -1,7 +1,3 @@
-// FILE: liveActivityPresentation.ts
-// Purpose: Provider-agnostic labels and live timing for normalized transcript activity.
-// Layer: Web presentation helper
-
 import { useSyncExternalStore } from "react";
 import { t } from "~/i18n";
 
@@ -64,8 +60,6 @@ export function useLiveClockNow(active: boolean): number {
     getLiveActivityClockSnapshot,
     getLiveActivityClockSnapshot,
   );
-  // Elapsed time for a settled activity comes from its own timestamps, so the
-  // shared clock snapshot is enough here and render stays pure.
   return nowMs;
 }
 
@@ -140,8 +134,6 @@ export function formatLiveActivityElapsed(
 }
 
 export interface LiveActivityMetaOptions {
-  // Subagent rows (Cursor/Claude `Task`, Codex collab) keep a working/elapsed
-  // tail: the row title names the task, not that it is still running.
   readonly subagent?: boolean;
 }
 

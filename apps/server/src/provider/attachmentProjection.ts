@@ -1,8 +1,3 @@
-// FILE: attachmentProjection.ts
-// Purpose: Builds provider prompt text for attachments that a provider must read from disk.
-// Layer: Provider adapter utility
-// Depends on: attachmentStore path resolution and shared byte formatting.
-
 import type { ChatAttachment, ChatFileAttachment, ChatImageAttachment } from "@synara/contracts";
 import {
   attachmentReferenceLabels,

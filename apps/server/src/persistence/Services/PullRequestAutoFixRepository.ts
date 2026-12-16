@@ -51,7 +51,6 @@ export interface PullRequestAutoFixRepositoryShape {
     input: PullRequestAutoFixThreadInput,
   ) => Effect.Effect<ReadonlyArray<PullRequestAutoFixRecord>, PullRequestAutoFixRepositoryError>;
 
-  /** Rows the watcher should poll: everything not paused. */
   readonly listActive: () => Effect.Effect<
     ReadonlyArray<PullRequestAutoFixRecord>,
     PullRequestAutoFixRepositoryError

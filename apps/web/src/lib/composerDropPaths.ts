@@ -175,8 +175,6 @@ export function splitDroppedComposerFiles(input: {
     }
   }
 
-  // Editor payloads include both folders and attached files. If a File has no
-  // native path, keep its attachment semantics rather than guessing its identity.
   if (canMatchReferencedPaths) {
     for (const path of input.referencedPaths ?? []) {
       if (!representedPaths.some((represented) => localPathsEqual(represented, path))) {
@@ -189,13 +187,10 @@ export function splitDroppedComposerFiles(input: {
   return { pathMentions, imageFiles, genericFiles, unresolvedDirectories };
 }
 
-// Editor file trees (VS Code, Cursor, …) attach real `Files` only when dragging
-// files; a dragged folder carries just its path, as `codefiles` (a JSON array of
-// absolute paths) and/or a `text/uri-list` of `file://` URLs.
+// Editor file trees (VS Code, Cursor) attach real Files only for files; a dragged folder carries just its path (codefiles, text/uri-list).
 export const CODE_FILES_DRAG_TYPE = "codefiles";
 const URI_LIST_DRAG_TYPE = "text/uri-list";
 
-/** Desktop drag types that may carry paths, including folders alongside `Files`. */
 export function hasDroppedPathReferenceTypes(types: readonly string[]): boolean {
   if (typeof window === "undefined" || !window.desktopBridge) {
     return false;
@@ -219,7 +214,6 @@ function fileUrlToAbsolutePath(value: string): string | null {
   } catch {
     return null;
   }
-  // `file:///C:/dir` → `C:/dir` on Windows.
   if (/^\/[A-Za-z]:\//.test(path)) {
     path = path.slice(1);
   }
@@ -244,7 +238,6 @@ function readCodeFilesPaths(raw: string): string[] {
   }
 }
 
-/** Local absolute paths from an editor drag, including mixed native File payloads. */
 export function readDroppedPathReferences(
   dataTransfer: Pick<DataTransfer, "types" | "getData">,
 ): string[] {

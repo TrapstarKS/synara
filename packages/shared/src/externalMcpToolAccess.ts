@@ -11,10 +11,12 @@ export type ExternalMcpToolAccess = "read" | "approval" | "write" | "off";
 export interface ExternalMcpToolPolicy {
   readonly access: Exclude<ExternalMcpToolAccess, "off">;
   readonly capability: ExternalMcpCapability;
+  /** Additional grant set that exposes a restricted form of the same tool. */
+  readonly alternative?: readonly ExternalMcpCapability[];
 }
 
 /** Bump whenever an entry's access or capability changes. */
-export const EXTERNAL_MCP_TOOL_POLICY_VERSION = 6;
+export const EXTERNAL_MCP_TOOL_POLICY_VERSION = 7;
 
 export const EXTERNAL_MCP_TOOL_ACCESS = {
   synara_overview: { access: "read", capability: "projects:read" },
@@ -36,7 +38,11 @@ export const EXTERNAL_MCP_TOOL_ACCESS = {
   synara_project_library_list: { access: "read", capability: "library:read" },
   synara_project_read_document: { access: "read", capability: "library:read" },
   synara_read_instruction_file: { access: "read", capability: "instructions:read" },
-  synara_send_message: { access: "approval", capability: "tasks:write" },
+  synara_send_message: {
+    access: "approval",
+    capability: "tasks:write",
+    alternative: ["tasks:message", "tasks:read"],
+  },
   synara_interrupt_thread: { access: "approval", capability: "tasks:write" },
   synara_list_automations: { access: "read", capability: "automations:read" },
   synara_read_automation: { access: "read", capability: "automations:read" },
@@ -75,12 +81,28 @@ export function externalMcpToolAccess(name: string): ExternalMcpToolAccess {
     : "off";
 }
 
-/** Tool names (table order) whose required capability is granted. */
+export const EXTERNAL_MCP_TOOL_CAPABILITIES: ReadonlySet<ExternalMcpCapability> = new Set(
+  Object.values(EXTERNAL_MCP_TOOL_ACCESS).flatMap((policy: ExternalMcpToolPolicy) =>
+    [policy.capability].concat(policy.alternative ?? []),
+  ),
+);
+
+export function canSendFollowUp(capabilities: ReadonlySet<ExternalMcpCapability>): boolean {
+  return EXTERNAL_MCP_TOOL_ACCESS.synara_send_message.alternative.every((capability) =>
+    capabilities.has(capability),
+  );
+}
+
+/** Tool names (table order) whose required capabilities are granted. */
 export function allowedExternalMcpTools(
   capabilities: Iterable<ExternalMcpCapability>,
 ): ExternalMcpToolName[] {
-  const granted = new Set<string>(capabilities);
-  return (Object.keys(EXTERNAL_MCP_TOOL_ACCESS) as ExternalMcpToolName[]).filter((name) =>
-    granted.has(EXTERNAL_MCP_TOOL_ACCESS[name].capability),
-  );
+  const granted = new Set(capabilities);
+  return (Object.keys(EXTERNAL_MCP_TOOL_ACCESS) as ExternalMcpToolName[]).filter((name) => {
+    const policy: ExternalMcpToolPolicy = EXTERNAL_MCP_TOOL_ACCESS[name];
+    return (
+      granted.has(policy.capability) ||
+      policy.alternative?.every((capability) => granted.has(capability))
+    );
+  });
 }

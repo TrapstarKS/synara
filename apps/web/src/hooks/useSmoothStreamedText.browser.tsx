@@ -1,11 +1,3 @@
-// FILE: useSmoothStreamedText.browser.tsx
-// Purpose: Hook-level regressions for the smooth streamed-text reveal — completion
-//          snap, reduced-motion bypass, non-append reset, and mount-text passthrough.
-// Layer: Web browser tests
-// Depends on: useSmoothStreamedText and a real React/browser rAF loop. The pure
-//             stepper math is pinned separately in useSmoothStreamedText.test.ts;
-//             these tests cover the wiring the stepper tests cannot see.
-
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderHook } from "vitest-browser-react";
 
@@ -43,11 +35,9 @@ describe("useSmoothStreamedText", () => {
 
     const full = mountText + LONG_DELTA;
     await hook.rerender({ text: full, isStreaming: true });
-    // The append only wakes the rAF loop — the backlog must not snap in at once.
     expect(hook.result.current.length).toBeLessThan(full.length);
     expect(full.startsWith(hook.result.current)).toBe(true);
 
-    // The reveal passes through intermediate prefixes on its way to the target.
     let intermediate = "";
     await expect
       .poll(
@@ -76,8 +66,6 @@ describe("useSmoothStreamedText", () => {
     await hook.rerender({ text: full, isStreaming: true });
     expect(hook.result.current.length).toBeLessThan(full.length);
 
-    // No trailing typewriter once the agent is done: the flip to settled must
-    // return the complete text synchronously, mid-animation backlog and all.
     await hook.rerender({ text: full, isStreaming: false });
     expect(hook.result.current).toBe(full);
 
@@ -88,8 +76,6 @@ describe("useSmoothStreamedText", () => {
     const hook = await renderSmoothText({ text: "Original draft", isStreaming: true });
     expect(hook.result.current).toBe("Original draft");
 
-    // A projection repair can rewrite the text in place; a non-append target
-    // must not be typewriter-animated from a stale prefix.
     await hook.rerender({ text: "Rewritten from scratch", isStreaming: true });
     expect(hook.result.current).toBe("Rewritten from scratch");
 

@@ -283,7 +283,7 @@ Prova: `scripts/verify-fork-features.sh --feature hubs` (+ `--browser` para 11 t
 
 ### external-bots
 
-Bots externos via agentes.chat: External MCP (callerIdentity, botGrants, projectGrant, hubsExternal/memoryExternal/decisionsExternal), push outbox/destinos/forwardAgentesChat, hosted bots (aba Bots), política de tools v6 (harnessPolicy, toolRuntime, mcpInjection, externalMcpToolAccess).
+Bots externos via agentes.chat: External MCP (callerIdentity, botGrants, projectGrant, hubsExternal/memoryExternal/decisionsExternal), push outbox/destinos/forwardAgentesChat, hosted bots (aba Bots), política de tools v7 (harnessPolicy, toolRuntime, mcpInjection, externalMcpToolAccess).
 
 Prova: `scripts/verify-fork-features.sh --feature external-bots` (+ `--browser` para 16 testes de browser). 58 testes no manifesto.
 

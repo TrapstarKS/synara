@@ -521,6 +521,36 @@ describe("PeerSubscriptionManager", () => {
     expect(peerThreadMessages(PEER_A)).toEqual(["kept"]);
   });
 
+  it("buffers new sidebar updates after a peer restarts with a lower sequence", () => {
+    manager.syncOnlinePeers([PEER_A]);
+    const transport = latest(PEER_A);
+    const snapshot = makeShellSnapshot(makeReadModelThread({ id: THREAD, title: "Previous" }));
+    transport.push(ORCHESTRATION_WS_CHANNELS.shellEvent, {
+      kind: "snapshot",
+      snapshot: { ...snapshot, snapshotSequence: 50 },
+    });
+    const restarted = makeShellSnapshot(makeReadModelThread({ id: THREAD, title: "Restarted" }));
+    const first = {
+      kind: "snapshot",
+      snapshot: { ...restarted, snapshotSequence: 1 },
+    } satisfies OrchestrationShellStreamItem;
+    const state = () => selectEnvironmentState(useStore.getState(), PEER_A);
+    transport.push(ORCHESTRATION_WS_CHANNELS.shellEvent, first);
+    expect(state().threadShellById?.[THREAD]?.title).toBe("Previous");
+    manager.resetPeerCursors(PEER_A);
+    transport.push(ORCHESTRATION_WS_CHANNELS.shellEvent, {
+      kind: "thread-upserted",
+      sequence: 2,
+      thread: { ...snapshot.threads[0]!, title: "After restart" },
+    } satisfies OrchestrationShellStreamItem);
+    expect(state().threadShellById?.[THREAD]?.title).toBe("Previous");
+    transport.push(ORCHESTRATION_WS_CHANNELS.shellEvent, first);
+    expect(state().shellSnapshotSequence).toBe(1);
+    expect(state().threadShellById?.[THREAD]?.title).toBe("After restart");
+    transport.push(ORCHESTRATION_WS_CHANNELS.shellEvent, first);
+    expect(state().threadShellById?.[THREAD]?.title).toBe("After restart");
+  });
+
   it("drops the peer's cursors when its server instance changes", () => {
     manager.syncOnlinePeers([PEER_A]);
     manager.openThread(PEER_A, THREAD);

@@ -52,7 +52,6 @@ describe("isInitialModelDiscoveryPending", () => {
         isPlaceholderData: true,
       }),
     ).toBe(true);
-    // Settled catalog + background refetch must not blank the picker (#103).
     expect(
       isInitialModelDiscoveryPending({
         isLoading: false,
@@ -239,8 +238,6 @@ describe("providerModelsQueryOptions", () => {
       const releaseAbandoned = prioritizeProviderModelDiscovery(abandoned.queryKey);
       const releaseSharedA = prioritizeProviderModelDiscovery(shared.queryKey);
       const releaseSharedB = prioritizeProviderModelDiscovery(shared.queryKey);
-      // Ownership predates enqueue: a prefetch for the shared key still belongs
-      // to the active pane even if its fetch options say background.
       const requests = [
         active,
         client.fetchQuery(abandoned),
@@ -381,9 +378,6 @@ describe("providerModelsQueryOptions", () => {
   });
 
   it("caches runtime catalogs long enough to skip respawning provider CLIs", () => {
-    // Server-side catalogs persist across restarts (30min fresh / 24h SWR), so
-    // the client keeps a matching window; OMP stays short to revalidate its
-    // adapter-owned five-minute catalog cache while observed.
     expect(providerModelsQueryOptions({ provider: "cursor" }).staleTime).toBe(15 * 60_000);
     expect(providerModelsQueryOptions({ provider: "codex" }).staleTime).toBe(15 * 60_000);
     expect(providerModelsQueryOptions({ provider: "droid" }).staleTime).toBe(30 * 60_000);
@@ -394,10 +388,6 @@ describe("providerModelsQueryOptions", () => {
   });
 
   it("does not mask OMP's initial fetch with a placeholder", () => {
-    // OMP has no static model fallback, so an empty placeholder would surface a
-    // false "No matches" during its ~3s `omp models` discovery. OMP opts out of
-    // placeholderData to report a genuine `isLoading` pending state; other
-    // providers keep the placeholder to suppress refetch flicker.
     expect(providerModelsQueryOptions({ provider: "omp" }).placeholderData).toBeUndefined();
     expect(providerModelsQueryOptions({ provider: "cursor" }).placeholderData).toBeDefined();
     expect(providerModelsQueryOptions({ provider: "pi" }).placeholderData).toBeDefined();
@@ -624,8 +614,6 @@ describe("providerAgentsQueryOptions", () => {
     expect(refetchInterval({ state: { data: { ...ready, agents: [] } } })).toBe(false);
     try {
       expect(await client.fetchQuery(options)).toEqual(pending);
-      // The adapter completes supportedAgents() asynchronously. Reopening the
-      // picker must be able to read that result instead of caching "pending".
       now.mockReturnValue(baseTime + 61_000);
       expect(await client.fetchQuery(options)).toEqual(ready);
       now.mockReturnValue(baseTime + 120_000);

@@ -32,8 +32,6 @@ import { ServerLifecycleEvents } from "./serverLifecycleEvents";
 import { ServerSettingsService } from "./serverSettings";
 import { ProviderService } from "./provider/Services/ProviderService";
 
-// Stable prefix for retention commands. Older versions used it for reversible
-// soft-deletes; current versions archive threads so users can restore them.
 export const THREAD_RETENTION_COMMAND_ID_PREFIX = "thread-retention:";
 
 // Deletes must not reuse the retention prefix: deletion cleanup skips purging
@@ -64,10 +62,7 @@ function parseIsoMs(value: string | null | undefined): number | null {
   return Number.isFinite(ms) ? ms : null;
 }
 
-// Never trust a single timestamp: forked/handoff threads inherit the source
-// conversation's message timestamps, so `latestUserMessageAt` can predate the
-// thread's own creation. The newest signal wins so a thread is only swept when
-// every timestamp we have is past the cutoff.
+// Forked and handoff threads inherit message timestamps, so use the newest timestamp; sweep only when all are past the cutoff.
 function getThreadLastActivityMs(thread: RetentionThread): number | null {
   let lastActivityMs: number | null = null;
   for (const value of [thread.latestUserMessageAt, thread.updatedAt, thread.createdAt]) {
@@ -113,8 +108,6 @@ function listRetentionProtectedThreadIds(
     Effect.map((result) => {
       const protectedThreadIds = new Set<ThreadId>();
       for (const definition of result.definitions) {
-        // Any thread an enabled automation still continues, whether the user chose it
-        // (heartbeat) or the automation created it for itself (dedicated).
         const continuationThreadId = automationContinuationThreadId(definition);
         if (definition.enabled && continuationThreadId !== null) {
           protectedThreadIds.add(continuationThreadId);
@@ -431,7 +424,6 @@ export const runThreadRetentionSweep = Effect.fn("runThreadRetentionSweep")(func
     { concurrency: 1 },
   ).pipe(Effect.asVoid);
 
-  // Snapshot expiry must advance even on days with no newly archived threads.
   yield* pruneArchivedManagedWorktrees.pipe(
     Effect.catch((error) =>
       Effect.logWarning("managed worktree retention failed after thread retention sweep", {

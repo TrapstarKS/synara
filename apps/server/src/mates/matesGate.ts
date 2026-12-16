@@ -78,7 +78,6 @@ const ALTO_FREE_FLAVORS: ReadonlySet<string> = new Set(["canary", "development"]
 export const requiresServerAltoForChatRecaps = (): boolean =>
   !ALTO_FREE_FLAVORS.has(SERVER_DESKTOP_FLAVOR);
 
-/** How long a check waits for a billing read already in flight before answering. */
 const ALTO_SETTLE_TIMEOUT_MS = 10_000;
 
 /**
@@ -105,7 +104,6 @@ export async function checkServerAltoAccess(): Promise<boolean> {
   return (await checkServerAltoDecision()) === "pro";
 }
 
-// Only a verified absence of a plan should invite the user to buy one.
 export function altoRefusal(
   requiredMessage: string,
   reason: AltoDecision = currentProEntitlement().reason,

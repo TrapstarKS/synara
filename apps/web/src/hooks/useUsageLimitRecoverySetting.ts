@@ -14,6 +14,7 @@ import {
   readNativeApiServerCapability,
 } from "~/nativeApi";
 import { toastManager } from "~/components/ui/toast";
+import { settleAfter } from "~/lib/settle";
 
 const subscribe = (listener: () => void) => onNativeApiServerCapabilitiesChange(listener);
 const readUsageLimitCapability = () =>
@@ -27,9 +28,7 @@ export interface ServerBooleanSettingState {
   /** The connected server can act on this setting. */
   readonly supported: boolean;
   readonly enabled: boolean;
-  /** Settings are loaded and no update is in flight. */
   readonly ready: boolean;
-  /** Resolves true once the server accepted the new policy. */
   readonly setEnabled: (enabled: boolean) => Promise<boolean>;
 }
 
@@ -55,27 +54,29 @@ export function useServerBooleanSetting(options: {
       if (mutationInFlight.current) return false;
       mutationInFlight.current = true;
       setPending(true);
-      // `.finally` instead of try/finally: React Compiler skips hooks and components that use it.
-      return (async () => {
-        try {
-          const next = await ensureNativeApi().server.updateSettings({ [key]: enabled });
-          queryClient.setQueryData(serverQueryKeys.settings(), next);
-          return true;
-        } catch (error) {
-          toastManager.add({
-            type: "error",
-            title: t(errorTitle),
-            description: error instanceof Error ? error.message : undefined,
-          });
-          await queryClient
-            .invalidateQueries({ queryKey: serverQueryKeys.settings() })
-            .catch(() => undefined);
-          return false;
-        }
-      })().finally(() => {
-        mutationInFlight.current = false;
-        setPending(false);
-      });
+      return settleAfter(
+        async () => {
+          try {
+            const next = await ensureNativeApi().server.updateSettings({ [key]: enabled });
+            queryClient.setQueryData(serverQueryKeys.settings(), next);
+            return true;
+          } catch (error) {
+            toastManager.add({
+              type: "error",
+              title: t(errorTitle),
+              description: error instanceof Error ? error.message : undefined,
+            });
+            await queryClient
+              .invalidateQueries({ queryKey: serverQueryKeys.settings() })
+              .catch(() => undefined);
+            return false;
+          }
+        },
+        () => {
+          mutationInFlight.current = false;
+          setPending(false);
+        },
+      );
     },
     [errorTitle, key, queryClient, t],
   );

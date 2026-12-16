@@ -12,7 +12,6 @@ describe("wsRequestClass", () => {
       "expensive-read": 2,
     });
     expect(classifyWsRequest(ORCHESTRATION_WS_METHODS.dispatchCommand)).toBe("control");
-    // Both halves of "Unblock thread" share the control budget.
     expect(classifyWsRequest(ORCHESTRATION_WS_METHODS.listProviderDeliveryBlockers)).toBe(
       "control",
     );

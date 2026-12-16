@@ -46,7 +46,6 @@ import { PreviewCard, PreviewCardPopup, PreviewCardTrigger } from "./ui/preview-
 import { StatusChip } from "./ui/status-chip";
 import { useTranslation } from "~/i18n";
 
-// Every ring uses the same scale, so its colour alone says how much is left.
 const RING_TONE_CLASS_NAME: Record<RailUsageRingTone, { stroke: string; dot: string }> = {
   healthy: { stroke: "stroke-emerald-500", dot: "bg-emerald-500" },
   fair: { stroke: "stroke-yellow-500", dot: "bg-yellow-500" },
@@ -54,9 +53,6 @@ const RING_TONE_CLASS_NAME: Record<RailUsageRingTone, { stroke: string; dot: str
   critical: { stroke: "stroke-red-500", dot: "bg-red-500" },
 };
 
-// Geometry in px inside the rail's 36px button. Two tracks take a larger box, thinner
-// strokes and a smaller glyph, so the tracks keep a 2.25px gap and the glyph clears the
-// inner one.
 const SINGLE_RING = { size: 28, stroke: 2.5, svgClassName: "size-7", iconClassName: "size-3.5" };
 const DOUBLE_RING = { size: 34, stroke: 2.25, svgClassName: "size-8.5", iconClassName: "size-3" };
 const RING_SPACING = 4.5;
@@ -268,7 +264,6 @@ function AppRailUsageRing({
       </PreviewCardTrigger>
       <PreviewCardPopup
         {...SIDEBAR_HOVER_CARD_POPUP_PROPS}
-        // The rings sit at the rail's foot, so the card grows upward from them.
         align="end"
         sideOffset={6}
         className={SIDEBAR_HOVER_CARD_SURFACE_CLASS_NAME}

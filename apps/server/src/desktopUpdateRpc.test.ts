@@ -1,5 +1,3 @@
-// Purpose: Ensures resource leases and ordinary clients cannot restart the desktop owner.
-// Layer: Server RPC admission tests, including busy and failed idleness reads.
 import { Effect } from "effect";
 import {
   type DesktopUpdateState,

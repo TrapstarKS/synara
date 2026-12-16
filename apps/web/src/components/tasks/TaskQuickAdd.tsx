@@ -20,7 +20,6 @@ export function TaskQuickAdd({
 }: {
   inputRef: RefObject<HTMLInputElement | null>;
   placeholder?: string;
-  /** `open` asks to open the new task's card right away (Tab). */
   onCreate: (title: string, options: { open: boolean; onError: () => void }) => void;
   /** Offers the "New mission" variant of the line; omitted where missions aren't shown. */
   onCreateMission?: ((title: string, options: { onError: () => void }) => void) | undefined;
@@ -54,7 +53,6 @@ export function TaskQuickAdd({
       event.preventDefault();
       addTask(false);
     } else if (event.key === "Tab" && !event.shiftKey) {
-      // An empty line keeps Tab's usual focus move.
       if (addTask(true)) event.preventDefault();
     } else if (event.key === "Escape") {
       setDraftTitle("");

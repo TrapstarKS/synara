@@ -4,7 +4,6 @@
 import { ThreadId } from "@synara/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// Module-level components in the import graph still need the real React exports.
 vi.mock("react", async (importOriginal) => ({
   ...(await importOriginal<typeof import("react")>()),
   ...(await import("../../test/reactHookHarness")).reactHookHarnessMock,
@@ -195,7 +194,6 @@ describe("useChatComposerCommands Tab on a composer prediction", () => {
   });
 
   it("leaves an open menu in charge of Tab", () => {
-    // Menu selection locks itself for one frame.
     vi.stubGlobal("window", { requestAnimationFrame: vi.fn() });
     const harness = setup({ menuOpen: true });
 

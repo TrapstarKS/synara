@@ -29,7 +29,6 @@ import { ENVIRONMENT_ROW_CLASS_NAME, EnvironmentRowBody } from "./environment/En
 import { PanelStateMessage } from "./PanelStateMessage";
 import { useStopBackgroundTask, useThreadBackgroundTasks } from "./useThreadBackgroundTasks";
 
-// Finished rows shown before "Show more"; running rows always render.
 const FINISHED_VISIBLE_LIMIT = 10;
 const TIME_REFRESH_INTERVAL_MS = 60_000;
 
@@ -56,8 +55,6 @@ function BackgroundTaskListRow({
   );
   const showStop = running && onStop !== null;
 
-  // Stop overlays the first line instead of nesting in the row; on hover the time
-  // gives way to a spacer that reserves its slot. Hidden, it takes no clicks.
   return (
     <div className="group/background-task relative" data-background-task-row={task.status}>
       <div
@@ -135,7 +132,6 @@ export function BackgroundTasksList({
 }) {
   const { t } = useTranslation();
 
-  // Newest first in both sections.
   const running = tasks.filter((task) => task.status === "running").toReversed();
   const finished = tasks.filter((task) => task.status !== "running").toReversed();
 

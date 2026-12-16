@@ -1,9 +1,3 @@
-// FILE: SynaraThreadCreationCard.tsx
-// Purpose: Live card for threads created through the Synara MCP harness. A wave starts
-//          as one compact line (stacked provider logos with their status, counts, elapsed
-//          time) and opens into a row per thread; a single thread is just its row.
-// Layer: Chat transcript UI
-
 import { formatModelDisplayName } from "@synara/shared/model";
 import { ThreadId } from "@synara/contracts";
 import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
@@ -141,7 +135,6 @@ function openCreatedThreadInWorkspace(session: WorkspaceSession, threadId: strin
   );
 }
 
-/** Live summaries of the created threads; another computer's threads have none here. */
 function useCreatedThreadSummaries(creation: WorkLogSynaraThreadCreation) {
   const remote = creation.environmentId !== undefined;
   return useStore(
@@ -239,8 +232,6 @@ export const SynaraThreadCreationCard = memo(function SynaraThreadCreationCard({
           <DelegatedThreadLogoStack threads={threads} />
           <span className="min-w-0 flex-1 truncate font-system-ui text-ui">
             <span className="font-medium text-foreground">{countLabel}</span>
-            {/* The status dots on the logos show where the wave stands; the counts are
-                spoken only. */}
             {countsLabel ? <span className="sr-only">, {countsLabel}</span> : null}
             {hostLabel ? <span className="ml-2 text-muted-foreground">{hostLabel}</span> : null}
           </span>

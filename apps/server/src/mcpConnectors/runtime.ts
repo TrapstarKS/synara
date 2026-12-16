@@ -84,15 +84,11 @@ import {
 export const MCP_CONNECTORS_MAX_COUNT = 30;
 const PENDING_AUTHORIZATION_TTL_MS = 10 * 60_000;
 const MAX_PENDING_AUTHORIZATIONS = 16;
-// Refresh a little early so a token does not expire between check and use.
 const TOKEN_REFRESH_LEEWAY_MS = 60_000;
 
 export interface McpConnectorApprovalOptions {
   readonly pairedDevice?: boolean;
-  /**
-   * The paired device typed this URL itself, so its sign-in link may carry the
-   * URL's path and query: they reveal nothing the device does not already know.
-   */
+  /** The paired device typed this URL itself, so its sign-in link may carry the path and query. */
   readonly urlFromPairedDevice?: boolean;
 }
 
@@ -122,7 +118,6 @@ export class McpConnectorFailure extends Error {
 
   constructor(
     message: string,
-    /** Machine-readable reason the UI acts on, e.g. asking for an OAuth app. */
     readonly code?: string,
   ) {
     super(message);
@@ -138,9 +133,7 @@ interface StoredConnectorOAuth {
   readonly tokens: OAuthTokens;
   readonly expiresAtMs: number | null;
   readonly discovery: OAuthDiscoveryState;
-  /** RFC 8707 resource indicator chosen at sign-in, reused on refresh. */
   readonly resource: string | null;
-  /** The client is the user's own OAuth app (Slack, Google), reused on reconnect. */
   readonly userClient: boolean;
 }
 
@@ -170,7 +163,6 @@ interface ConnectorsDocument {
   readonly connectors: ReadonlyArray<StoredConnector>;
   readonly stdio: ReadonlyArray<StoredStdioConnector>;
   readonly proposals: ReadonlyArray<StoredProposal>;
-  /** Saved entries this build cannot read; written back untouched. */
   readonly unreadable: ReadonlyArray<unknown>;
 }
 
@@ -247,10 +239,6 @@ const EMPTY_DOCUMENT: ConnectorsDocument = {
   unreadable: [],
 };
 
-/**
- * Reads the stored document. Entries this build cannot read are kept aside
- * and saved back as they were, so one bad entry never erases itself.
- */
 export function decodeConnectorsDocument(raw: string | null): ConnectorsDocument {
   if (!raw) return EMPTY_DOCUMENT;
   const parsed: unknown = JSON.parse(raw);
@@ -391,12 +379,9 @@ function withJsonRpcId(result: McpConnectorProxyResult, id: unknown): McpConnect
 
 export interface McpConnectorRuntimeDeps {
   readonly ownerActive?: (token: string) => boolean;
-  /** Raw stored document, or null when none was saved yet. */
   readonly load: () => Promise<string | null>;
   readonly save: (document: string) => Promise<void>;
-  /** The OAuth redirect URL on this server's current port. */
   readonly redirectUrl: () => string;
-  /** Hands the connected set to the agent gateway for new provider sessions. */
   readonly publish: (registrations: ReadonlyArray<AgentGatewayConnectorRegistration>) => void;
   readonly clientVersion: string;
   readonly logWarning: (message: string, fields?: Record<string, unknown>) => void;
@@ -411,9 +396,7 @@ const HOSTED_WORKSPACE_OAUTH_SCOPES: readonly string[] = ["read"];
 const reconnectMessage = (name: string) =>
   `${name} needs to be reconnected. Ask the user to reconnect it in Synara under Settings → Connectors.`;
 
-// Provider MCP clients read HTTP 401 as "sign in to this server" and would
-// start OAuth against the gateway, so a lost sign-in answers each request
-// with a JSON-RPC error and simply accepts notifications.
+// Provider MCP clients read HTTP 401 as "sign in" and start OAuth against the gateway, so answer with a JSON-RPC error.
 function reconnectResult(body: unknown, name: string): McpConnectorProxyResult {
   return jsonRpcRequestIds(body).length === 0
     ? { status: 202, sessionId: null, body: { kind: "empty" } }
@@ -455,7 +438,6 @@ export class McpConnectorRuntime {
   private lastProbe = 0;
   private healthCheck: Promise<void> | undefined;
   private document: ConnectorsDocument = EMPTY_DOCUMENT;
-  /** Set when the saved document could not be read: saving would erase it. */
   private loadFailed = false;
   private readonly pending = new Map<string, PendingAuthorization>();
   private readonly refreshes = new Map<string, Promise<string>>();
@@ -476,13 +458,10 @@ export class McpConnectorRuntime {
     try {
       this.document = decodeConnectorsDocument(await this.deps.load());
     } catch {
-      // Start empty rather than fail the server, but never save over the
-      // document: it may be a newer version or a transient read failure.
+      // Start empty rather than fail, but never save over the document: it may be newer or the read may have failed transiently.
       this.loadFailed = true;
-      // Decoder errors may include private environment values from the document.
       this.deps.logWarning("Could not read saved connectors; starting with none.");
     }
-    // A saved connected status is not evidence that a local server survived restart.
     this.document = {
       ...this.document,
       connectors: this.document.connectors.map((entry) =>
@@ -552,8 +531,6 @@ export class McpConnectorRuntime {
       return { authorizationUrl: null, connector: toContract(connector) };
     }
 
-    // The user's own app replaces dynamic registration; a reconnect reuses the
-    // app the connector was first signed in with.
     const ownClient: OAuthClientInformationMixed | undefined = input.clientId
       ? {
           client_id: input.clientId,
@@ -616,9 +593,7 @@ export class McpConnectorRuntime {
       throw new McpConnectorFailure(`${target.name} offered a sign-in page that is not HTTPS.`);
     }
     if (options?.pairedDevice) {
-      // OAuth metadata can preserve private custom URL details anywhere in the sign-in link.
-      // Curated preset paths are static, and a URL the device typed is its own; any other
-      // custom target with a path or query stays on the host.
+      // OAuth metadata can leak private custom URL details; only preset paths and device-typed URLs keep path and query.
       const targetUrl = new URL(target.url);
       const privateDetails = target.presetId === null && options.urlFromPairedDevice !== true;
       const resourceExposesDetails =
@@ -659,7 +634,6 @@ export class McpConnectorRuntime {
     return { authorizationUrl: authorizationUrl.href, connector: null };
   }
 
-  /** Signs in again to a saved remote connector, as Settings does: by preset, else by its URL. */
   async reconnect(
     connectorId: string,
     options?: McpConnectorApprovalOptions,
@@ -698,8 +672,7 @@ export class McpConnectorRuntime {
         message: "Start again from Synara under Settings → Connectors.",
       };
     }
-    // Keep the claimed attempt reachable so Disconnect can fence an exchange
-    // already awaiting the vendor; another callback cannot claim it twice.
+    // Keep the claimed attempt reachable so Disconnect can fence an exchange already awaiting the vendor.
     pending.claimed = true;
     try {
       const { target, authorization } = pending;
@@ -746,7 +719,6 @@ export class McpConnectorRuntime {
           message: `${target.name} did not issue access for Synara. Try connecting again.`,
         };
       }
-      // Concurrent sign-ins each passed the limit when they started.
       const isNew = !this.document.connectors.some((entry) => entry.url === target.url);
       if (isNew && this.list().length >= MCP_CONNECTORS_MAX_COUNT) {
         return {
@@ -758,9 +730,7 @@ export class McpConnectorRuntime {
       const resource = await mcpAuth
         .selectResourceURL(target.url, provider, discovery.resourceMetadata)
         .catch(() => undefined);
-      // The SDK sends the metadata's resource indicator verbatim unless the
-      // provider validates it. Persist that same string so refresh does not
-      // normalize a pathless indicator with a trailing slash.
+      // The SDK sends the metadata resource indicator verbatim unless the provider validates it; persist that string so refresh keeps it.
       const resourceIndicator =
         discovery.resourceMetadata && !provider.validateResourceURL
           ? discovery.resourceMetadata.resource
@@ -798,7 +768,6 @@ export class McpConnectorRuntime {
 
   async disconnect(connectorId: string): Promise<boolean> {
     if (this.document.stdio.some((entry) => entry.connectorId === connectorId)) {
-      // Stop owned processes before reporting removal; failed teardown remains retryable.
       await this.stdio.disconnect(connectorId);
       await this.commit(() => ({
         ...this.document,
@@ -1066,10 +1035,8 @@ export class McpConnectorRuntime {
       );
     }
     if (connector.status === "needs-auth") return reconnectResult(request.body, connector.name);
-    // The token the last request actually carried, which is the one a 401 rejected.
     let sentToken: string | undefined;
     const send = (accessToken: string | undefined) => {
-      // Recheck ownership after token refresh: Disconnect or Reconnect may have finished.
       const current = this.find(connectorId);
       if (!current) {
         return Promise.resolve(
@@ -1182,7 +1149,6 @@ export class McpConnectorRuntime {
     return candidate;
   }
 
-  /** Creates or refreshes the connector for `target.url`; keeps its id and server name. */
   private withUpserted(
     target: ConnectorTarget,
     oauth: StoredConnectorOAuth | null,
@@ -1190,7 +1156,6 @@ export class McpConnectorRuntime {
   ): { readonly document: ConnectorsDocument; readonly connector: StoredConnector } {
     const timestamp = new Date(this.now()).toISOString();
     const existing = this.document.connectors.find((entry) => entry.url === target.url);
-    // A concurrent OAuth reconnect may have committed while the open probe ran.
     if (!oauth && existing?.oauth) return { document: this.document, connector: existing };
     if (!existing && this.list().length >= MCP_CONNECTORS_MAX_COUNT) {
       throw new McpConnectorFailure(
@@ -1220,11 +1185,6 @@ export class McpConnectorRuntime {
     };
   }
 
-  /**
-   * Derives each mutation from committed state and saves it before publishing.
-   * Serializing the whole transition prevents failed changes leaking into
-   * another caller's write or new provider sessions.
-   */
   private commit(
     change: () => ConnectorsDocument | undefined,
     retainRefreshedTokensOnSaveFailure = false,
@@ -1240,8 +1200,7 @@ export class McpConnectorRuntime {
       try {
         await this.deps.save(encodeConnectorsDocument(next));
       } catch (error) {
-        // A vendor may already have consumed the old refresh token. Keep its
-        // replacement usable in memory; failed management changes stay invisible.
+        // A vendor may have consumed the old refresh token, so keep its replacement in memory even if saving fails.
         if (retainRefreshedTokensOnSaveFailure) this.document = next;
         throw error;
       }
@@ -1252,10 +1211,6 @@ export class McpConnectorRuntime {
     return write;
   }
 
-  /**
-   * Flags the connector for a new sign-in, unless `failed` is no longer its
-   * sign-in: a reconnect that finished meanwhile must stay connected.
-   */
   private async markNeedsAuth(connectorId: string, failed: StoredConnectorOAuth): Promise<void> {
     await this.commit(() => {
       const connector = this.find(connectorId);
@@ -1275,18 +1230,12 @@ export class McpConnectorRuntime {
     });
   }
 
-  /**
-   * Returns the token to send. Passing `rejected` (the token a 401 refused)
-   * forces a refresh, unless another call already rotated to a fresh token.
-   */
   private accessToken(connectorId: string, rejected?: string): Promise<string> {
     const oauth = this.find(connectorId)?.oauth;
     if (!oauth) return Promise.reject(new McpConnectorNeedsAuth());
     const force = rejected !== undefined;
     const fresh =
       oauth.expiresAtMs === null || oauth.expiresAtMs - TOKEN_REFRESH_LEEWAY_MS > this.now();
-    // A refresh that finished after this call sent its request already replaced
-    // the rejected token; reuse it unless that replacement also needs refreshing.
     if (force && fresh && oauth.tokens.access_token !== rejected) {
       return Promise.resolve(oauth.tokens.access_token);
     }
@@ -1298,7 +1247,6 @@ export class McpConnectorRuntime {
         throw new McpConnectorNeedsAuth();
       });
     }
-    // Concurrent tool calls share one refresh: refresh tokens may be single-use.
     const inFlight = this.refreshes.get(connectorId);
     if (inFlight) return inFlight;
     const refresh = this.refresh(connectorId, oauth, refreshToken).finally(() => {
@@ -1343,7 +1291,6 @@ export class McpConnectorRuntime {
       issuer: refreshed.issuer ?? oauth.discovery.authorizationServerUrl,
       refresh_token: refreshed.refresh_token ?? refreshToken,
     };
-    // A reconnect or disconnect during the refresh owns the record now.
     await this.commit(() => {
       if (this.find(connectorId)?.oauth !== oauth) return;
       const replacement = {
@@ -1353,7 +1300,6 @@ export class McpConnectorRuntime {
       };
       return {
         ...this.document,
-        // Refresh is not a user-visible reconnect: leave updatedAt unchanged.
         connectors: this.document.connectors.map((entry) =>
           entry.connectorId === connectorId ? { ...entry, oauth: replacement } : entry,
         ),
@@ -1432,7 +1378,6 @@ export class McpConnectorRuntime {
           await this.updateStdioStatus(connector.connectorId, available);
         });
       }
-      // Bound simultaneous process launches and DNS probes, without serial startup delays.
       for (let offset = 0; offset < checks.length; offset += 4) {
         const outcomes = await Promise.allSettled(
           checks.slice(offset, offset + 4).map((check) => check()),

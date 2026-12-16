@@ -59,10 +59,6 @@ export interface ProviderRuntimeReconcilerLiveOptions {
 }
 
 function reconciliationKey(plan: ProviderRuntimeReconciliationPlan): string {
-  // A stale turn can move through multiple settlement plans while the session
-  // and turn projections converge. Those are retries/refinements of one
-  // recovery, not separate user-visible recoveries. Runtime realignment stays
-  // distinct because each live runtime turn is independent evidence.
   const operation = plan.action === "align-running-turn" ? plan.action : "settle-running-turn";
   return `provider-runtime-reconcile:${JSON.stringify([
     plan.provider,
@@ -101,7 +97,6 @@ const make = (options?: ProviderRuntimeReconcilerLiveOptions) =>
       ),
     );
 
-    /** Compares everything that constitutes a repair; `updatedAt` always moves. */
     const isSameProjectedSession = (
       current: OrchestrationSession | null,
       next: OrchestrationSession,
@@ -162,14 +157,9 @@ const make = (options?: ProviderRuntimeReconcilerLiveOptions) =>
             : plan.action === "settle-terminal-projection"
               ? plan.terminalSession.lastError
               : null,
-        // Always `now`. Replaying a terminal session's original timestamp keeps
-        // the staleness clock frozen, so the same repair is replanned forever.
         updatedAt: now,
       };
 
-      // Nothing left to repair: the projected session already matches the plan
-      // and no turn is left running. Dispatching anyway writes two fresh events
-      // on every tick for as long as the thread stays a candidate.
       const turnNeedsRepair =
         plan.action === "align-running-turn"
           ? thread.latestTurn?.turnId !== plan.runtimeTurnId ||
@@ -181,13 +171,7 @@ const make = (options?: ProviderRuntimeReconcilerLiveOptions) =>
       }
 
       const key = reconciliationKey(plan);
-      // Command ids identify attempts because timestamps can legitimately
-      // change between retries. The activity id identifies the semantic repair,
-      // allowing projectors to suppress a repeated visible recovery while a
-      // failed or lagging session update remains safe to retry.
       const attemptKey = `${key}:${crypto.randomUUID()}`;
-      // Session first: it is the repair. If only one of the two lands, it must
-      // be the one that unsticks the thread, not the note explaining it.
       yield* orchestrationEngine.dispatch({
         type: "thread.session.set",
         commandId: CommandId.makeUnsafe(`${attemptKey}:session`),
@@ -318,8 +302,6 @@ const make = (options?: ProviderRuntimeReconcilerLiveOptions) =>
         limit: candidateLimit,
         ...(candidateCursor === null ? {} : { after: candidateCursor }),
       });
-      // The stored ordering key remains usable if the previous candidate was
-      // repaired or deleted. Wrap with at most one extra query at the boundary.
       if (page.threadIds.length === 0 && candidateCursor !== null) {
         candidateCursor = null;
         page = yield* projectionSnapshotQuery.listStaleInFlightThreadPage({

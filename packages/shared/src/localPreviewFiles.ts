@@ -9,9 +9,6 @@
 
 export const LOCAL_IMAGE_ROUTE_PATH = "/api/local-image" as const;
 
-// Lower-case extensions (with leading dot) that the server is willing to serve and
-// the web client is willing to treat as local-image markdown sources. Keep these in
-// sync with the MIME allowlist used elsewhere; this list is the canonical answer.
 export const SUPPORTED_LOCAL_IMAGE_EXTENSIONS = [
   ".avif",
   ".bmp",
@@ -31,7 +28,6 @@ const SUPPORTED_LOCAL_IMAGE_EXTENSIONS_SET: ReadonlySet<string> = new Set(
   SUPPORTED_LOCAL_IMAGE_EXTENSIONS,
 );
 
-/** Lower-cased extension (with leading dot) of a path, or null when there is none. */
 export function lowerCaseExtensionOf(filePath: string): string | null {
   const dot = filePath.lastIndexOf(".");
   const separator = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
@@ -119,8 +115,6 @@ function extensionSuffixRegex(extensions: readonly string[]): RegExp {
   return new RegExp(`\\.(?:${escaped.join("|")})$`, "i");
 }
 
-// Built from the canonical extensions lists so the web regexes never drift from
-// the server allowlist. Anchored at end-of-string to match `.png`-style suffixes only.
 export const SUPPORTED_LOCAL_IMAGE_EXTENSION_REGEX: RegExp = extensionSuffixRegex(
   SUPPORTED_LOCAL_IMAGE_EXTENSIONS,
 );

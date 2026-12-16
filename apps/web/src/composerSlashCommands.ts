@@ -105,13 +105,10 @@ function shouldKeepBuiltInSlashCommandDespiteNativeCollision(
     command === "default" ||
     command === "automation" ||
     command === "computer-use" ||
-    // /design is Synara Design everywhere; it takes the name from Claude's artifact /design.
     command === "design" ||
     command === "export" ||
     command === "feedback" ||
-    // /fork is app-owned everywhere: it creates a Synara thread with fork
-    // lineage (native session forking per provider), which a provider-native
-    // "fork" text command cannot do.
+    // /fork is app-owned: it creates a Synara thread with fork lineage, which a provider-native text command cannot do.
     command === "fork" ||
     command === "btw" ||
     command === "goal" ||
@@ -151,10 +148,6 @@ export function shouldHideProviderNativeCommandFromComposerMenu(
   );
 }
 
-/**
- * True when a discovered native "review" command should be sent as plain
- * `/review` text. Codex/OpenCode use the app review UX instead (#218).
- */
 export function providerSupportsTextNativeReviewCommand(
   provider: ProviderKind,
   nativeCommandNames: ReadonlyArray<{ readonly name: string } | string>,
@@ -384,9 +377,7 @@ export function canOfferForkSlashCommand(input: {
   );
 }
 
-// Structural Side availability: attachments/mode/thread kind. Prompt emptiness is only
-// required when offering `/side` in the composer menu — executing `/side <provider>
-// [prompt]` intentionally carries args in the composer text.
+// Prompt emptiness is only required when offering /side in the menu; executing /side <provider> [prompt] carries args in the composer text.
 export function canExecuteSideSlashCommand(input: {
   imageCount: number;
   terminalContextCount: number;
@@ -450,7 +441,6 @@ export function buildSubagentsPrompt(existingPrompt: string): string {
   return trimmedPrompt.length > 0 ? `${trimmedPrompt}\n\n${cannedPrompt}` : cannedPrompt;
 }
 
-/** The turn `/design <brief>` sends: the agent makes a new Synara Design beside the chat. */
 export function buildDesignSlashCommandPrompt(brief: string): string {
   return `Make a new Synara Design from this brief:\n\n${brief.trim()}`;
 }
@@ -542,7 +532,6 @@ export function getAvailableComposerSlashCommands(input: {
   canOfferForkCommand: boolean;
   canOfferSideCommand: boolean;
   canOfferExportCommand: boolean;
-  /** Synara Design can open beside this chat (its access is known). */
   canOfferDesignCommand: boolean;
   providerNativeCommandNames?: ReadonlyArray<string>;
 }): ComposerSlashCommand[] {
@@ -583,12 +572,7 @@ export function getAvailableComposerSlashCommands(input: {
           "automation",
         ]
       : [
-          // Claude owns most slash-command UX natively; sidechat remains app-level because it
-          // creates a Synara split/context clone before the provider sees the first turn.
-          // /fork is app-level for the same reason — it creates a Synara thread with fork
-          // lineage (native session forking under the hood), not a provider text command.
-          // /export is app-level too — Synara owns the thread transcript, so the download
-          // happens in the app rather than being forwarded to Claude's native /export.
+          // sidechat, /fork and /export stay app-level: they create Synara threads or splits, or use Synara's transcript, not Claude's native commands.
           ...(input.canOfferForkCommand ? (["fork"] as const) : []),
           ...(input.canOfferSideCommand ? (["side"] as const) : []),
           ...(input.canOfferSideCommand ? (["btw"] as const) : []),
@@ -653,8 +637,6 @@ function matchSideProviderToken(token: string): ProviderKind | null {
   );
 }
 
-// `/side [provider] [prompt]`: an optional leading provider token (kind or
-// display name) starts the sidechat on that provider.
 export function parseSideSlashCommandArgs(
   args: string,
   input: {
@@ -678,7 +660,6 @@ export function parseSideSlashCommandArgs(
   return { targetProvider: matchedProvider, prompt, unavailableProvider: null };
 }
 
-// `/fork` optionally accepts only an explicit target shorthand like `/fork local`.
 export function parseForkSlashCommandArgs(args: string): {
   target: ForkSlashCommandTarget | null;
   invalid: boolean;

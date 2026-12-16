@@ -21,7 +21,6 @@ import { formatDueLabel, missionMoveTargets, todoPriorityLabel } from "./tasks.l
 import { useTranslation } from "~/i18n";
 
 const PILL_ICON_CLASS = "size-3.5 shrink-0 opacity-70";
-/** An unset property: a round icon-only pill. */
 const EMPTY_PILL_CLASS = "w-7 px-0 sm:w-6";
 
 export function TaskCardProperties({

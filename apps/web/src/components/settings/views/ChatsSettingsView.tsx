@@ -1,8 +1,3 @@
-// FILE: ChatsSettingsView.tsx
-// Purpose: Settings › Chats: composer and conversation behavior, code review defaults, confirmations.
-// Layer: Settings view
-// Exports: ChatsSettingsView
-
 import {
   ArchivedThreadDeleteDays,
   type ClaudeDefaultAutoCompactWindow,
@@ -80,7 +75,6 @@ const EFFORT_DISPLAY_OPTIONS = [
   { value: "label", label: "settings:effortDisplay_label" },
 ] as const satisfies ReadonlyArray<{ value: EffortDisplay; label: string }>;
 
-// Two stored switches back the one choice; bars off always keeps the name.
 function resolveEffortDisplay(settings: {
   readonly composerEffortBars: boolean;
   readonly composerEffortLabel: boolean;
@@ -88,10 +82,6 @@ function resolveEffortDisplay(settings: {
   if (!settings.composerEffortBars) return "label";
   return settings.composerEffortLabel ? "both" : "bars";
 }
-
-// ── Settings UI primitives ────────────────────────────────────────────────
-
-// Shared settings controls live in ~/components/settings/SettingControls.
 
 export function ChatsSettingsView(binding: AppSettingsBinding) {
   const { settings, defaults, updateSettings } = binding;

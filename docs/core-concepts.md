@@ -622,6 +622,16 @@ A task runs in one of two common environments.
 A worktree is another working directory attached to the same Git repository. It shares repository
 history while keeping files and branch state separate.
 
+New worktrees start from the base branch you last picked for that project. Until you pick one, or if
+that branch no longer exists, they start from the branch checked out in the project folder.
+
+Before creating a chat's worktree, Synara fetches that base branch from its remote. If your local branch
+has no commits of its own, the worktree starts from the newest remote commit; your local branch does not
+move. If it has unpushed commits, or you copy uncommitted changes into the worktree, it starts from your
+local commit. When the remote does not answer within 5 seconds, Synara uses the last version it fetched.
+Turn off **Fetch before creating worktrees** in **Settings → Worktrees** to always start from the local
+branch as it is.
+
 When a managed worktree copies changes from an existing checkout, untracked nested repositories and
 linked worktrees stay in the source checkout. Relative symbolic links remain relative in the new
 checkout.
@@ -864,6 +874,14 @@ pairing-code field for a new code.
   threads, start a thread, send a follow-up, answer approvals and questions, and stop a turn.
   Threads it starts run with approvals required, without provider options or computer control,
   and without a chosen folder or worktree. Terminal, files and settings are not available.
+- **Mates.** Open Mates to choose a computer above the list. An amber dot means a Mate
+  on that computer needs you. The number shortcuts follow the visible list. Search finds
+  Mates across connected computers. If the same computer shares Mates through a workspace
+  and the companion, it appears once. A companion connection opens the Mate's chat on
+  its own computer. Use that computer to edit, pin or remove the Mate.
+- **Reconnects.** Compatible computers resume the sidebar from its last update. A restart,
+  missing history or a manual **Retry updates** requests a fresh snapshot. Read indicators
+  travel separately and never advance the sidebar cursor.
 - **Account switches.** The picker in a paired chat lists accounts on the computer running the
   chat. To switch between two Codex accounts or two Claude accounts, finish or stop the turn,
   resolve any pending requests, pick the account and send or resume. The host must confirm the

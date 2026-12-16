@@ -34,7 +34,6 @@ import { cn } from "~/lib/utils";
 interface SignInDialogProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
-  /** Called with the fresh status after any successful auth; decides onboarding vs close. */
   readonly onSignedIn: (status: AccountStatus) => void;
 }
 
@@ -50,21 +49,17 @@ export function SignInDialog({ open, onOpenChange, onSignedIn }: SignInDialogPro
   );
 }
 
-/** The waiting state of a PKCE attempt: which one, for the cancel RPC. */
 type SsoWait = { readonly ssoId: string };
 
-/** `dialog` is the standalone sign-in modal; `embedded` sits inside a host surface's card. */
 type SignInPanelVariant = "dialog" | "embedded";
 
 interface SignInPanelProps {
-  /** Called with the fresh status after any successful auth. */
   readonly onSignedIn: (status: AccountStatus) => void;
   /** Shown as "Continue without an account" in the dialog variant. */
   readonly onDismiss?: () => void;
   readonly variant?: SignInPanelVariant;
 }
 
-/** The title registers with the dialog only when the panel is the dialog. */
 function SignInPanelTitle(props: { variant: SignInPanelVariant; children: React.ReactNode }) {
   return props.variant === "dialog" ? (
     <DialogTitle className="font-system-ui text-lg font-semibold">{props.children}</DialogTitle>
@@ -81,18 +76,12 @@ export function SignInPanel({ onSignedIn, onDismiss, variant = "dialog" }: SignI
   // Stable id linking the email input to its error text for assistive tech.
   const emailErrorId = useId();
   const [ssoWait, setSsoWait] = useState<SsoWait | null>(null);
-  // The OTP code-entry step, entered once a code was sent. Only the address
-  // is held — the code lives in the step's own state and dies with it.
   const [otpEmail, setOtpEmail] = useState<string | null>(null);
-  // Abandoning the dialog mid-SSO aborts the pending completeSso RPC so it
-  // does not resolve into a closed dialog later, and tells the server to
-  // drop the attempt (closing its loopback listener).
+  // Abandoning the dialog mid-SSO aborts the pending completeSso RPC and tells the server to drop the attempt and its loopback listener.
   const ssoAbortRef = useRef<AbortController | null>(null);
   const ssoIdRef = useRef<string | null>(null);
   const cancelSso = account.cancelSso;
-  // Ref'd for the unmount cleanup below: keying the effect on the function
-  // itself would rerun the cleanup — and cancel a LIVE attempt — whenever
-  // its identity moved, so the effect stays empty-dep and reads through here.
+  // Ref'd so the empty-dep unmount cleanup does not cancel a live attempt when the function's identity changes.
   const cancelSsoRef = useRef(cancelSso);
   cancelSsoRef.current = cancelSso;
 
@@ -115,13 +104,7 @@ export function SignInPanel({ onSignedIn, onDismiss, variant = "dialog" }: SignI
 
   const busy = account.sendOtp.isPending || account.beginSso.isPending || ssoWait !== null;
 
-  /**
-   * A sign-in error must never outrank a sign-in that actually happened: a
-   * slow provider can push the grant past a timeout while the session still
-   * lands on disk (the server already re-checks, but the RPC itself can be
-   * the leg that failed). Before showing any sign-in error, re-ask the
-   * authoritative status — signed-in means advance, not apologize.
-   */
+  /** A sign-in error must not outrank a sign-in that landed: a slow provider can time out while the session still lands, so re-ask status first. */
   const signedInDespiteError = async (): Promise<boolean> => {
     try {
       const { data } = await account.statusQuery.refetch();
@@ -129,9 +112,7 @@ export function SignInPanel({ onSignedIn, onDismiss, variant = "dialog" }: SignI
         onSignedIn(data);
         return true;
       }
-    } catch {
-      // Unknowable status changes nothing; the original error stands.
-    }
+    } catch {}
     return false;
   };
 
@@ -177,17 +158,7 @@ export function SignInPanel({ onSignedIn, onDismiss, variant = "dialog" }: SignI
     }
   };
 
-  /**
-   * Sends the code, surviving one transport interruption.
-   *
-   * A WebSocket reconnect (a stream restart, a dropped socket) interrupts every
-   * request in flight on the old runtime, and a one-shot user-initiated call
-   * has no natural retry the way a poll does. Sending a code is idempotent from
-   * the user's side — a second code supersedes the first — so a single retry on
-   * the reconnected transport turns an unavoidable dead end into a no-op.
-   * Only interruptions are retried: a real refusal (rate limit, bad address)
-   * must surface immediately rather than being sent twice.
-   */
+  /** A reconnect interrupts in-flight requests; sending a code is idempotent, so retry once on interruption only; real refusals surface at once. */
   const sendOtpResilient = async (trimmedEmail: string) => {
     try {
       return await account.sendOtp.mutateAsync({ email: trimmedEmail });
@@ -208,10 +179,7 @@ export function SignInPanel({ onSignedIn, onDismiss, variant = "dialog" }: SignI
       const sent = await sendOtpResilient(trimmed);
       setOtpEmail(sent.email);
     } catch (cause) {
-      // A transport interruption is not an outcome: the socket was torn down
-      // (a stream restart, a reconnect) while this one-shot request was in
-      // flight. Say so plainly rather than claiming the send failed, since the
-      // provider may well have sent the code.
+      // A transport interruption is not an outcome and the provider may have sent the code, so do not claim the send failed.
       setError(
         isSignInCancellation(cause)
           ? "The connection restarted. Try again."
@@ -294,8 +262,6 @@ export function SignInPanel({ onSignedIn, onDismiss, variant = "dialog" }: SignI
         </div>
         {ssoWaiting ?? (
           <>
-            {/* Each provider button carries its provider through the PKCE authorize
-                URL, so the browser lands on that provider's sign-in. */}
             <Button
               size="lg"
               shape="capsule"
@@ -461,9 +427,7 @@ interface CodeEntryStepProps {
   readonly email: string;
   readonly submitting: boolean;
   readonly resending: boolean;
-  /** Redeems the 6 digits. Throws to keep the step open with an inline error. */
   readonly onSubmit: (code: string) => Promise<void>;
-  /** Emails a fresh code, invalidating the old one. */
   readonly onResend: () => Promise<void>;
   readonly onUseDifferentEmail: () => void;
 }
@@ -488,10 +452,7 @@ function CodeEntryStep({
 }: CodeEntryStepProps) {
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
-  // Stable id linking the input to its error text for assistive tech.
   const errorId = useId();
-  // Flipped by a successful resend, back off on the next countdown render
-  // tick after a few seconds; the subtitle swap the design asks for.
   const [resent, setResent] = useState(false);
   const [resendAvailableAtMs, setResendAvailableAtMs] = useState(
     () => Date.now() + RESEND_COOLDOWN_SECONDS * 1000,
@@ -505,7 +466,6 @@ function CodeEntryStep({
   const cooldownSecondsLeft = Math.max(0, (resendAvailableAtMs - nowMs) / 1000);
   const resendDisabled = cooldownSecondsLeft > 0 || resending;
   const complete = code.length === VERIFICATION_CODE_LENGTH;
-  // The active box is where the next digit lands; while full, the last box.
   const activeIndex = Math.min(code.length, VERIFICATION_CODE_LENGTH - 1);
 
   const submit = async (candidate: string) => {
@@ -548,8 +508,6 @@ function CodeEntryStep({
     }
   };
 
-  // "New code sent" reads for a few seconds, then the ordinary subtitle
-  // returns while the countdown still runs.
   useEffect(() => {
     if (!resent) return;
     const timeout = window.setTimeout(() => setResent(false), 4000);

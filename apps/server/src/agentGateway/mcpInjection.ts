@@ -79,7 +79,6 @@ export function buildCodexMcpConfigToml(
   ].join("\n");
 }
 
-/** Sent only over the owned app-server pipe, never written to the shared home. */
 export function buildCodexMcpThreadConfig(connection: AgentGatewayMcpConnection) {
   const headers = { Authorization: authorizationHeader(connection) };
   const mcpServers: Record<
@@ -118,12 +117,7 @@ export interface OpenCodeMcpRemoteServerConfig {
   readonly oauth: false;
 }
 
-/**
- * OpenCode's dynamic `mcp.add` endpoint is server/directory scoped rather
- * than session scoped. Callers must install this config through either a
- * provider process dedicated to the owning Synara thread or an exclusive
- * external-server/directory lock held for the full agent turn.
- */
+/** OpenCode's mcp.add is server/directory scoped, not session scoped; install under a dedicated process or exclusive directory lock. */
 export function buildOpenCodeMcpServer(
   connection: AgentGatewayMcpConnection,
 ): OpenCodeMcpRemoteServerConfig {
@@ -136,7 +130,6 @@ export function buildOpenCodeMcpServer(
   };
 }
 
-/** Connector proxies in OpenCode's `mcp.add` shape; same scoping rules as above. */
 export function buildOpenCodeConnectorMcpServers(
   connection: AgentGatewayMcpConnection,
 ): Array<{ readonly name: string; readonly config: OpenCodeMcpRemoteServerConfig }> {
@@ -208,7 +201,6 @@ async function postAgentGatewayJsonRpc(input: {
   return payload.result;
 }
 
-/** Load the canonical gateway tool descriptors for native-tool providers. */
 export async function listAgentGatewayMcpTools(input: {
   readonly connection: AgentGatewayMcpConnection;
   readonly fetch?: AgentGatewayMcpFetch;
@@ -238,7 +230,6 @@ export async function listAgentGatewayMcpTools(input: {
   });
 }
 
-/** Invoke the canonical gateway dispatcher through its authenticated MCP route. */
 export function callAgentGatewayMcpTool(input: {
   readonly connection: AgentGatewayMcpConnection;
   readonly name: string;
@@ -270,8 +261,6 @@ export function buildClaudeMcpServers(
 
 export type AcpStdioProxySpawn = AgentGatewayStdioProxySpawn;
 
-// Structural view of an ACP initialize response so callers with untyped
-// (raw JSON) responses can reuse the same transport negotiation.
 export interface AcpInitializeCapabilitiesView {
   readonly agentCapabilities?: {
     readonly mcpCapabilities?: {
@@ -280,12 +269,6 @@ export interface AcpInitializeCapabilitiesView {
   } | null;
 }
 
-/**
- * Build the `mcpServers` entries for an ACP `session/new` / `session/load`
- * payload. Prefers the HTTP transport when the agent advertises support and
- * falls back to the stdio->HTTP proxy script otherwise (stdio is the ACP
- * baseline every agent must accept).
- */
 export function buildAcpSynaraMcpServers(input: {
   readonly connection: AgentGatewayMcpConnection;
   readonly initializeResult: AcpInitializeCapabilitiesView;

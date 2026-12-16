@@ -304,10 +304,9 @@ export function useChatTurnFollowUps({
       anchorSentMessagesToTop ? { threadId: threadIdForSend, messageId: messageIdForSend } : null,
     );
 
-    // Nested function so the `try` body holds no value blocks — see the comment on
-    // `deleteEmptyTerminalThread` above for why React Compiler requires this shape.
     const computerControlSequenceForSend = computerControlChangeSequence.current;
 
+    // Nested: React Compiler cannot lower a value block (`?.`, `??`, ternary) inside a `try`.
     const dispatchPlanFollowUpTurn = async () => {
       if (needsProviderHandoff && prepareProviderHandoffForSend) {
         await prepareProviderHandoffForSend(activeThread, modelSelectionForPlanDispatch);
@@ -322,7 +321,6 @@ export function useChatTurnFollowUps({
         );
       }
       await persistThreadSettingsForNextTurn({
-        // The handoff owns the model switch. Save modes only after it succeeds.
         ...(needsProviderHandoff
           ? {
               runtimeMode: planDispatchSettings.runtimeMode,
@@ -333,8 +331,6 @@ export function useChatTurnFollowUps({
         createdAt: messageCreatedAt,
       });
 
-      // Keep the mode toggle and plan-follow-up banner in sync immediately
-      // while the same-thread implementation turn is starting.
       setComposerDraftInteractionMode(threadIdForSend, nextInteractionMode);
 
       const sourceProposedPlan =
@@ -378,11 +374,7 @@ export function useChatTurnFollowUps({
         )
           setComposerDraftComputerControlMode(threadIdForSend, "off");
       }
-      // Steers on providers without native mid-turn steering interrupt the live
-      // turn before re-dispatching; hold queued auto-dispatch through that gap
-      // so it can't race the steer. The live session provider decides the
-      // interrupt path server-side, so the gate keys off it rather than the
-      // requested model selection.
+      // Hold queued auto-dispatch through the steer's interrupt gap; the live session provider decides the interrupt path server-side.
       const livePlanProviderForSteerGate =
         activeThread?.session?.provider ?? modelSelectionForPlanDispatch.provider;
       if (
@@ -400,9 +392,6 @@ export function useChatTurnFollowUps({
         setQueuedSteerGate(nextSteerGate);
         armQueuedComposerSteerGate(threadId, nextSteerGate);
       }
-      // Optimistically open the plan sidebar when implementing (not refining).
-      // "default" mode here means the agent is executing the plan, which produces
-      // step-tracking activities that the sidebar will display.
       if (nextInteractionMode === "default") {
         planSidebarDismissedForTurnRef.current = null;
         setPlanSidebarOpen(true);
@@ -558,15 +547,7 @@ export function useChatTurnFollowUps({
       setComposerDraftComputerControlMode,
     ],
   );
-  // Resuming a workflow is a normal composer turn instructing the agent to
-  // re-invoke the Workflow tool against the persisted script; completed agent()
-  // calls replay from cache, so a paused run picks up where it stopped. Sent as
-  // a pre-built chat turn so it takes the exact send path a queued turn does.
 
-  // Resume (composer) and Continue task (failed-turn banner): the server resends
-  // a request that never reached the provider, or continues the interrupted or
-  // failed latest turn. Neither adds a chat message. A model picked meanwhile
-  // is saved first, through the provider handoff when it changes provider.
   const onResumeTurn = useCallback(async (): Promise<boolean> => {
     // A peer chat resumes on that computer, through its relay socket, from its own thread state.
     const dispatchCommand = readEnvironmentDispatchCommand(environmentApi);
@@ -609,7 +590,6 @@ export function useChatTurnFollowUps({
         await prepareProviderHandoffForSend(current, modelSelection);
       }
       await persistThreadSettingsForNextTurn({
-        // The handoff owns the model switch. Save modes only after it succeeds.
         ...(needsProviderHandoff
           ? {
               runtimeMode: turnDispatchSettings.runtimeMode,
@@ -623,8 +603,6 @@ export function useChatTurnFollowUps({
         type: "thread.turn.resume",
         commandId: newCommandId(),
         threadId: current.id,
-        // This click is the consent a resent message needs to keep the computer
-        // access it asked for, checked against the current generation like a send.
         computerControlGeneration: turnDispatchSettings.computerControlGeneration ?? 0,
         createdAt: new Date().toISOString(),
       });
@@ -795,14 +773,11 @@ export function useChatTurnFollowUps({
         ) {
           setComposerDraftComputerControlMode(activeThread.id, "off");
         }
-        // The turn RPC resolved for a thread this view never made active, so
-        // arm the watchdog marker with that exact thread id before navigation.
         markPendingTurnDispatch(nextThreadId);
         return api.orchestration.getShellSnapshot();
       })
       .then((snapshot) => {
         syncServerShellSnapshot(snapshot);
-        // Signal that the plan sidebar should open on the new thread.
         planSidebarOpenOnNextThreadRef.current = true;
         return navigate({
           to: "/$threadId",

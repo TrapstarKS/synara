@@ -111,11 +111,6 @@ export function isDesktopUpdateButtonDisabled(state: DesktopUpdateState | null):
   );
 }
 
-/**
- * Clamped, integer download percentage to surface on the update button while a
- * download is in flight. Returns null outside the downloading state or when the
- * updater has not reported a finite percentage yet.
- */
 export function getDesktopUpdateDownloadPercent(state: DesktopUpdateState | null): number | null {
   if (!state || state.status !== "downloading") return null;
   const percent = state.downloadPercent;
@@ -205,9 +200,7 @@ export function shouldToastDesktopUpdateActionResult(result: DesktopUpdateAction
   return result.accepted && !result.completed;
 }
 
-// installUpdate resolves as soon as the quit-and-install handoff starts, while
-// the updater still reports "downloaded". That state means the install is in
-// flight, so callers must not treat the accepted-but-incomplete result as done.
+// installUpdate resolves when the quit-and-install handoff starts while the updater still reports downloaded; install is in flight.
 export function isDesktopUpdateInstallInFlight(result: DesktopUpdateActionResult): boolean {
   return (
     result.accepted &&
@@ -217,9 +210,6 @@ export function isDesktopUpdateInstallInFlight(result: DesktopUpdateActionResult
   );
 }
 
-// A download/install request can resolve to "up-to-date" when the offered version
-// turned out not to be newer (stale updater state). That is not an error, so the UI
-// should show an informational notice instead of silently resetting the button.
 export function getDesktopUpdateAlreadyCurrentNotice(
   result: DesktopUpdateActionResult,
 ): string | null {
@@ -233,10 +223,6 @@ export function shouldRecommendManualDesktopDownload(state: DesktopUpdateState |
   return Boolean(state && state.installFailureCount >= 2 && state.releaseUrl);
 }
 
-// Stable identity for an in-app update failure, used to avoid toasting the same
-// download/install error twice (e.g. once from the click handler and again when
-// the install watchdog pushes the recovered state). Returns null for states that
-// have no actionable manual-download fallback (checks, successes, in-progress).
 export function getDesktopUpdateErrorSignature(state: DesktopUpdateState | null): string | null {
   if (!state || (state.errorContext !== "download" && state.errorContext !== "install")) {
     return null;

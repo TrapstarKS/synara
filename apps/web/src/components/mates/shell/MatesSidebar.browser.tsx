@@ -1,9 +1,3 @@
-// FILE: MatesSidebar.browser.tsx
-// Purpose: Browser coverage for the Mates sidebar's foot: one Connectors row in place of Stop all,
-//          reading "MCP connected" only while a connector is connected, and opening Settings ›
-//          Connectors on this computer from a click or the keyboard.
-// Layer: Browser UI test
-
 import "../../../index.css";
 
 import { ProjectId, type McpConnector } from "@synara/contracts";
@@ -67,7 +61,7 @@ async function renderSidebar(options: {
   const screen = await render(
     <QueryClientProvider client={client}>
       <div style={{ width: 300, height: 480, overflow: "auto" }}>
-        <MatesSidebar />
+        <MatesSidebar sessions={[]} />
       </div>
     </QueryClientProvider>,
   );

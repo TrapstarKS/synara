@@ -1,8 +1,5 @@
 import { Schema } from "effect";
 
-/**
- * GitCommandError - Git command execution failed.
- */
 export class GitCommandError extends Schema.TaggedErrorClass<GitCommandError>()("GitCommandError", {
   operation: Schema.String,
   command: Schema.String,
@@ -15,22 +12,11 @@ export class GitCommandError extends Schema.TaggedErrorClass<GitCommandError>()(
   }
 }
 
-/**
- * Environment for a Git command whose output is matched against Git's English
- * messages (see `isNotAGitRepositoryResult`). A localized Git translates those
- * lines, so the match would miss. Never use it for a command whose output is
- * shown to the user: it would force the English text on them.
- */
+/** Use for commands whose output is matched against Git's English messages; never where the output is shown to the user. */
 export const GIT_ENGLISH_MESSAGES_ENV: Readonly<Record<string, string>> = Object.freeze({
   LC_ALL: "C",
 });
 
-/**
- * True when a finished Git probe reports a plain folder: exit 128 with the
- * "not a git repository" fatal line. Every other non-zero exit (a repository
- * Git refuses to open, for example) is a probe failure, not absence. Run the
- * command with `GIT_ENGLISH_MESSAGES_ENV` so the line is not translated.
- */
 export function isNotAGitRepositoryResult(result: {
   readonly code: number;
   readonly stderr: string;
@@ -38,16 +24,6 @@ export function isNotAGitRepositoryResult(result: {
   return result.code === 128 && result.stderr.toLowerCase().includes("not a git repository");
 }
 
-/**
- * True when a Git command failed because its working folder does not exist.
- *
- * A structured platform error (what the process spawner reports) is decided by
- * its own reason, so a folder or command whose name contains "enoent" cannot
- * change the answer and a missing `git` binary or an unreadable folder stays a
- * failure. Only an error without one falls back to the text of `detail`, minus
- * a leading command line; the rendered `message` is never read because it
- * embeds the cwd and command.
- */
 export function isMissingGitCwdError(error: GitCommandError): boolean {
   const reason = platformErrorReason(error.cause);
   if (reason !== null) {
@@ -77,9 +53,6 @@ function platformErrorReason(
   return typeof _tag === "string" && typeof module === "string" ? { _tag, module } : null;
 }
 
-/**
- * GitCheckoutDirtyWorktreeError - Checkout would overwrite local files.
- */
 export class GitCheckoutDirtyWorktreeError extends Schema.TaggedErrorClass<GitCheckoutDirtyWorktreeError>()(
   "GitCheckoutDirtyWorktreeError",
   {
@@ -94,9 +67,6 @@ export class GitCheckoutDirtyWorktreeError extends Schema.TaggedErrorClass<GitCh
   }
 }
 
-/**
- * GitHubCliError - GitHub CLI execution or authentication failed.
- */
 export class GitHubCliError extends Schema.TaggedErrorClass<GitHubCliError>()("GitHubCliError", {
   operation: Schema.String,
   detail: Schema.String,
@@ -131,9 +101,6 @@ export class GitLabCliError extends Schema.TaggedErrorClass<GitLabCliError>()("G
   }
 }
 
-/**
- * TextGenerationError - Commit or PR text generation failed.
- */
 export class TextGenerationError extends Schema.TaggedErrorClass<TextGenerationError>()(
   "TextGenerationError",
   {
@@ -148,9 +115,6 @@ export class TextGenerationError extends Schema.TaggedErrorClass<TextGenerationE
   }
 }
 
-/**
- * GitManagerError - Stacked Git workflow orchestration failed.
- */
 export class GitManagerError extends Schema.TaggedErrorClass<GitManagerError>()("GitManagerError", {
   operation: Schema.String,
   detail: Schema.String,
@@ -161,9 +125,6 @@ export class GitManagerError extends Schema.TaggedErrorClass<GitManagerError>()(
   }
 }
 
-/**
- * GitManagerServiceError - Errors emitted by stacked Git workflow orchestration.
- */
 export type GitManagerServiceError =
   | GitManagerError
   | GitCommandError

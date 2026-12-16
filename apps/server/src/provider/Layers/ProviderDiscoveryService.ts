@@ -107,8 +107,6 @@ function isolateMalformedModelDescriptors(input: {
   );
 }
 
-// Antigravity's model catalog belongs to the account and is the same in every project, so every
-// project shares one cached catalog instead of starting a discovery session per folder.
 function withoutDiscoveryCwd<T extends { readonly cwd?: string | undefined }>(
   input: T,
 ): Omit<T, "cwd"> & { readonly cwd?: undefined } {
@@ -135,17 +133,10 @@ const make = Effect.gen(function* () {
   const serverConfig = yield* ServerConfig;
   const serverSettings = yield* ServerSettingsService;
   const providerHealth = yield* ProviderHealth;
-  // One catalog cache for every provider: adapters that spawn a CLI/ACP process
-  // per listModels call share stale-while-revalidate, single-flight, and
-  // failure-replay behaviour with adapters that reuse a running process.
-  // Snapshots persist to stateDir so a restart reopens the picker with
-  // last-known models instead of a fresh discovery wait.
   const catalogCachePath = resolveProviderModelCatalogCachePath({
     stateDir: serverConfig.stateDir,
   });
   const persistedCatalogs = yield* readProviderModelCatalogCache(catalogCachePath);
-  // Writes serialize through a queue so concurrent cache mutations can't race
-  // the atomic file write.
   const catalogWriteQueue =
     yield* Queue.unbounded<ReadonlyArray<PersistedModelCatalogEntryInput>>();
   const writeCatalogSnapshot = (entries: ReadonlyArray<PersistedModelCatalogEntryInput>) =>
@@ -157,9 +148,7 @@ const make = Effect.gen(function* () {
         }),
       ),
     );
-  // Registered before the writer fiber: finalizers run LIFO, so at scope close
-  // the writer is interrupted first and this then drains anything still queued.
-  // The newest snapshot always reaches disk even on shutdown.
+  // Finalizers run LIFO, so the writer is interrupted first and this then drains what is still queued.
   yield* Effect.addFinalizer(() =>
     Effect.suspend(() => {
       // Queue.takeAll would block on an empty queue; takeUnsafe drains
@@ -178,8 +167,6 @@ const make = Effect.gen(function* () {
   yield* Effect.forkScoped(
     Effect.forever(
       Effect.flatMap(Queue.take(catalogWriteQueue), (first) => {
-        // Coalesce bursts: each queued item is a full snapshot, so drain to the
-        // newest before writing (e.g. several providers discovered at boot).
         let latest = first;
         for (
           let taken = Queue.takeUnsafe(catalogWriteQueue);
@@ -263,7 +250,6 @@ const make = Effect.gen(function* () {
         ? applyProviderStartOptions(
             resolved,
             providerStartOptionsFromInstance(instance),
-            // Pi loads the selected SDK in-process, so always use host settings.
             parsed.instanceId !== undefined || instance.driver === "pi",
           )
         : resolved;
@@ -286,8 +272,6 @@ const make = Effect.gen(function* () {
       const capabilities = adapter.getComposerCapabilities
         ? yield* adapter.getComposerCapabilities()
         : disabledCapabilitiesForProvider(resolved.provider);
-      // The unified Synara skills catalog backs skill discovery for every
-      // provider, including ones without native skill support.
       return {
         ...capabilities,
         supportsSkillMentions: true,
@@ -380,8 +364,6 @@ const make = Effect.gen(function* () {
       if (resolved.provider !== "claudeAgent") {
         return yield* adapter.listCommands(resolved);
       }
-      // Server-owned like the session start options, so discovery lists the
-      // same commands a new Claude session will actually have.
       const settings = yield* serverSettings.getSettings.pipe(
         Effect.orElseSucceed(() => gateBetaOnlyProviders(DEFAULT_SERVER_SETTINGS)),
       );
@@ -477,8 +459,6 @@ const make = Effect.gen(function* () {
             isolateMalformedModelDescriptors({ provider: resolved.provider, result }),
           ),
         );
-      // OMP owns a five-minute CLI catalog cache. Do not layer the shared
-      // thirty-minute fresh window or persisted catalogs over that cadence.
       if (resolved.provider === "omp") {
         return yield* discover(resolved);
       }
@@ -496,11 +476,7 @@ const make = Effect.gen(function* () {
                 status.provider === "claudeAgent" && status.instanceId === resolved.instanceId,
             )?.version ?? null)
           : undefined;
-      // OpenCode-family discovery shells out to the CLI, which reads its own
-      // config file. Editing that file (for example renaming a model) changes
-      // nothing else in the key, so fold in a fingerprint of the file the CLI
-      // will actually read. Without this, the fresh window and the persisted
-      // snapshot keep serving the old names across restarts.
+      // The CLI reads its own config file; fingerprint it so edits (e.g. renaming a model) invalidate cached catalogs across restarts.
       const configFingerprint =
         resolved.provider === "opencode"
           ? yield* Effect.tryPromise(() =>

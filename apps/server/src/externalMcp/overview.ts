@@ -1,4 +1,5 @@
 import type { ExternalMcpCapability } from "@synara/contracts";
+import { canSendFollowUp } from "@synara/shared/externalMcpToolAccess";
 
 interface OverviewProjectInput {
   readonly id: string;
@@ -80,7 +81,7 @@ export function buildExternalMcpOverviewNextSteps(
     ...(capabilities.has("tasks:read-project")
       ? ["Discover existing project threads with synara_list_threads."]
       : []),
-    ...(capabilities.has("tasks:write")
+    ...(capabilities.has("tasks:write") || canSendFollowUp(capabilities)
       ? ["Continue an existing thread with synara_send_message, keeping its model and context."]
       : []),
     ...(capabilities.has("automations:read")

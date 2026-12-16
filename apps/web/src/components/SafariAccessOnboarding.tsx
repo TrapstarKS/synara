@@ -232,7 +232,6 @@ function Step({ n, children }: { n: number; children: ReactNode }) {
   );
 }
 
-/** Safari's icon handing a key to Synara's, with the macOS switch that allows it. */
 function SafariAccessScene() {
   const { t } = useTranslation();
   const appIconClassName = "size-14 select-none drop-shadow-[0_8px_16px_rgba(0,0,0,0.18)]";

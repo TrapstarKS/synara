@@ -1,5 +1,3 @@
-// Purpose: Admits owner shells and approved remote devices to desktop updater RPCs.
-// Layer: Server transport; resource leases and provider credentials cannot grant this authority.
 import { randomUUID } from "node:crypto";
 
 import {
@@ -40,8 +38,6 @@ type DesktopUpdateThreadWork = Pick<
   readonly claudeCacheReview?: Pick<PendingClaudeCacheReview, "status"> | null | undefined;
 };
 
-// ProviderService projects idle ready providers as running too; only turn/start evidence blocks.
-// Live provider sessions are checked separately; this preserves projected intent and pending work.
 export function hasDesktopUpdateThreadWork(thread: DesktopUpdateThreadWork): boolean {
   return (
     !thread.deletedAt &&
@@ -55,7 +51,6 @@ export function hasDesktopUpdateThreadWork(thread: DesktopUpdateThreadWork): boo
   );
 }
 
-// Provider background tasks may outlive the foreground turn and an adapter's session-list entry.
 export function hasDesktopUpdateProviderWork(
   sessions: ReadonlyArray<Pick<ProviderSession, "threadId" | "status" | "activeTurnId">>,
   knownThreadIds: ReadonlyArray<ThreadId>,
@@ -63,7 +58,6 @@ export function hasDesktopUpdateProviderWork(
   listRetainedSessions?: ProviderServiceShape["listRetainedSessions"],
 ): Effect.Effect<boolean> {
   return Effect.gen(function* () {
-    // Failed stops are not routable live sessions, but still own unproven process cleanup.
     if (listRetainedSessions && (yield* listRetainedSessions()).length > 0) return true;
     if (
       sessions.some(
@@ -120,7 +114,6 @@ export const CurrentDesktopUpdateAuthority = ServiceMap.Reference<string | undef
   { defaultValue: () => undefined },
 );
 
-// Only the verified Remote gateway's RPC bridge calls this; attachment/resource binding does not.
 export function authorizeRemoteDesktopUpdateSession(sessionId: string): () => void {
   const authority = `remote:${randomUUID()}`;
   approvedRemoteSessions.set(sessionId, authority);

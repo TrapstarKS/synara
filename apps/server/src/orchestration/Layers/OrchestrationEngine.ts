@@ -101,12 +101,12 @@ import { REQUIRED_SNAPSHOT_PROJECTORS } from "./ProjectionSnapshotQuery.ts";
 import {
   OrchestrationEngineService,
   type OrchestrationEngineShape,
+  type OrchestrationDispatchContext,
 } from "../Services/OrchestrationEngine.ts";
 
 const ORCHESTRATION_DISPATCH_TIMEOUT_MS = 45_000;
 const ORCHESTRATION_COMMAND_CONCURRENCY = 4;
 const PROJECTION_RECOVERY_RETRY_DELAYS_MS = [100, 500, 2_000, 10_000, 30_000] as const;
-/** Coalesce/skip full projection rebuilds when large state DBs make repair multi-minute. */
 const PROJECTION_REPAIR_COOLDOWN_MS = 120_000;
 const REQUIRED_REPAIR_PROJECTORS = Object.values(ORCHESTRATION_PROJECTOR_NAMES);
 const CHECKPOINT_REVERT_LIFECYCLE_ACTIVITY_KINDS: ReadonlySet<string> = new Set([
@@ -138,8 +138,6 @@ function hasCompactableThreadDetail(thread: OrchestrationReadModel["threads"][nu
   );
 }
 
-// Payloads are immutable JSON. Long tool output strings can be counted without
-// copying them. Bound work for deeply nested inputs and stop at the eviction limit.
 function estimatePayloadChars(value: Schema.Json, budget: number, depth = 0): number {
   if (typeof value === "string") return value.length;
   if (value === null || typeof value !== "object") return 8;
@@ -156,8 +154,6 @@ function estimatePayloadChars(value: Schema.Json, budget: number, depth = 0): nu
   return chars;
 }
 
-// Only idle activities enter this cache. Weak keys follow the lifetime of the
-// projected activity, including replacement of a progress row with the same id.
 const idleActivityChars = new WeakMap<OrchestrationThreadActivity, number>();
 
 function estimateThreadDetailChars(thread: OrchestrationReadModel["threads"][number]): number {
@@ -198,7 +194,6 @@ type CommandExecutionState = "queued" | "in-flight" | "abandoned";
 type DispatchTimeoutDecision = { kind: "abandon" } | { kind: "wait" };
 type OrchestrationEnginePhase = "running" | "quiescing" | "draining" | "stopped";
 
-// Finalization claims server-staged snapshots at the same transaction boundary as its message.
 function commandAttachmentClaim(command: OrchestrationCommand): {
   attachments: ReadonlyArray<ChatAttachment>;
   threadId: ThreadId;
@@ -231,6 +226,7 @@ interface CommandEnvelope {
   /** A person dispatched it: background-lane work is lifted to the user lane. */
   userInitiated: boolean;
   attachmentPrincipal: ManagedAttachmentPrincipal;
+  readLiveSteerTurn: OrchestrationDispatchContext["readLiveSteerTurn"];
   result: Deferred.Deferred<{ sequence: number }, OrchestrationDispatchError>;
   executionState: Ref.Ref<CommandExecutionState>;
   deadlineAtMs: number;
@@ -277,8 +273,6 @@ function commandToAggregateRef(command: OrchestrationCommand): {
   }
 }
 
-// Space and project metadata events share the synchronous "shell" projection path: they
-// are cheap, sidebar-visible rows that must be queryable the moment the command commits.
 function isShellMetadataEvent(event: OrchestrationEvent): event is ShellMetadataOrchestrationEvent {
   return (
     event.type === "space.created" ||
@@ -309,8 +303,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
   } as const;
 
   let commandReadModel = createEmptyReadModel(new Date().toISOString());
-  // Insertion-ordered LRU of idle threads carrying compactable detail in
-  // `commandReadModel` mapped to their estimated detail size in characters.
   const detailThreadOrder = new Map<ThreadId, number>();
 
   const compactIdleCommandReadModelDetail = (
@@ -333,7 +325,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
       if (!isCommandReadModelThreadActive(thread) && hasCompactableThreadDetail(thread)) {
         const chars = estimateThreadDetailChars(thread);
         if (chars > DEFAULT_MAX_RETAINED_COMMAND_READ_MODEL_DETAIL_CHARS) {
-          // A single oversized chat cannot fit even after evicting every neighbour.
           (threadsToCompact ??= new Set()).add(thread.id);
         } else {
           detailThreadOrder.set(thread.id, chars);
@@ -375,8 +366,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
     model: OrchestrationReadModel,
     threadIds: ReadonlyArray<ThreadId>,
   ) {
-    // The command cache can lack the checkpoints or messages a rewind uses to
-    // find its new latest turn. The hot projection owns the surviving turns.
     const latestTurns = new Map(
       yield* Effect.forEach(threadIds, (threadId) =>
         projectionSnapshotQuery
@@ -405,10 +394,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
     outstanding: 0,
     idle: initiallyIdle,
   });
-  // Preparation stays in the aggregate workers. Only callers ready to enter
-  // the atomic decision/commit/publication section compete here. Priority is
-  // nonpreemptive: it cannot interrupt the current holder, bypass a same-key
-  // predecessor, or make a command ready while all four workers are preparing.
   type MaintenanceTicket = { readonly priority: number; readonly ready: Deferred.Deferred<void> };
   const maintenanceWaiters: MaintenanceTicket[] = [];
   let activeMaintenanceTicket: MaintenanceTicket | undefined;
@@ -437,8 +422,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
                 }
                 activeMaintenanceTicket = undefined;
                 if (maintenanceWaiters.length === 0) return;
-                // Equal priorities retain registration order. Select the next
-                // holder before signaling it, so newcomers cannot steal its lease.
                 let nextIndex = 0;
                 for (let index = 1; index < maintenanceWaiters.length; index++) {
                   if (
@@ -472,8 +455,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
   const projectionLastFailure = yield* Ref.make<string | null>(null);
   const projectionRecoveryScope = yield* Scope.make("sequential");
   yield* Effect.addFinalizer(() => Scope.close(projectionRecoveryScope, Exit.void));
-  // Full projection repair is multi-minute on large state DBs. Coalesce concurrent
-  // callers onto one rebuild and skip thrash when a repair just completed.
   type ProjectionRepairError = OrchestrationDispatchError | OrchestrationEventStoreError;
   const projectionRepairInFlight = yield* Ref.make<Deferred.Deferred<
     OrchestrationReadModel,
@@ -481,9 +462,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
   > | null>(null);
   const lastSuccessfulProjectionRepairAtMs = yield* Ref.make(0);
 
-  // Reactors can dispatch commands while consuming these events. Waiting for
-  // a slow subscriber here would occupy command workers and block progress. Keep a
-  // bounded live window; subscribers recover overflow from the durable log.
+  // Reactors dispatch while consuming events; waiting on a slow subscriber would block command workers, so keep a bounded live window.
   const publishCommittedEvent = (event: OrchestrationEvent) =>
     eventPublicationLock
       .withPermits(1)(
@@ -606,8 +585,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
       });
     });
 
-  // When persisted command reconciliation detects a projection gap, supervise retries while idle instead of waiting
-  // for unrelated future traffic to rediscover the dirty cursor.
   const scheduleProjectionCatchUp: (input: {
     readonly eventType: OrchestrationEvent["type"];
     readonly sequence: number;
@@ -670,9 +647,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
       }
     }).pipe(
       Effect.ensuring(Ref.set(projectionCatchUpInFlight, false)),
-      // A dirty notification can arrive while the previous supervisor is
-      // completing. Recheck after surrendering its claim; interruption skips
-      // this tail so scope closure cannot launch another recovery fiber.
       Effect.andThen(Ref.get(projectionDirty)),
       Effect.flatMap((dirty) => (dirty ? scheduleProjectionCatchUp(input) : Effect.void)),
     );
@@ -688,21 +662,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
         Ref.get(projectionRetryAttempts),
         Ref.get(projectionLastFailure),
       ]);
-      // Lag is measured directly from the cursor table so a projector that
-      // stalled without tripping the recovery dirty flag (or whose cursor row
-      // was deleted by an interrupted repair) is still visible here. Only the
-      // snapshot-fence cursors are lag-scored: the live path advances each
-      // per-projector cursor only when its predicate matches (checkpoints
-      // rejects every live event), so individual cursors legitimately trail
-      // the journal between bootstraps and scoring them would report a healthy
-      // system as permanently degraded. Missing rows follow that same fence
-      // scope: predicate-specific cursors are legitimately absent until their
-      // first matching event, while a missing required fence cursor makes the
-      // snapshot sequence incomplete. A read
-      // failure must not masquerade as health: the probe still answers (a
-      // failing /health body is worse than a degraded one), but reports
-      // state "unknown" so a database outage is distinguishable from both a
-      // healthy system and a diagnosed lag.
+      // Only snapshot-fence cursors are lag-scored since per-projector cursors legitimately trail; a failed read reports "unknown", not healthy.
       const lag = yield* Effect.gen(function* () {
         const highWaterSequence = yield* eventStore.getHighWaterSequence();
         const stateRows = yield* sql<{
@@ -748,8 +708,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
       const degraded =
         dirty || lag.missingProjectors.length > 0 || Object.keys(lag.lagByProjector).length > 0;
       return {
-        // A failed probe with the dirty flag set is still a known degradation;
-        // "unknown" is reserved for a failed probe with no other evidence.
         state: degraded ? "degraded" : lag.probeFailed ? "unknown" : "healthy",
         inFlight,
         retryAttempts,
@@ -766,9 +724,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
       SELECT last_applied_sequence AS sequence FROM projection_state
       WHERE projector = 'projection.hot'
     `;
-    // Command rows belong to the hot phase. A lagging shell cursor must neither
-    // discard newer command state nor prevent a shell-only refresh from removing
-    // purged rows. The transport snapshot keeps its separate, conservative fence.
+    // Command rows belong to the hot phase: a lagging shell cursor must not discard newer command state.
     const commandSequence = Math.max(
       nextCommandReadModel.snapshotSequence,
       hotRows[0]?.sequence ?? 0,
@@ -841,8 +797,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
       ),
     );
 
-  // The aggregate worker serializes this lookup with rewinds. Memoize only
-  // the last turn per thread so streaming never scans history per token.
   const lastAssistantTurn = new Map<ThreadId, { turnId: TurnId; removed: boolean }>();
   const isAssistantTurnRemovedUnderLock = Effect.fnUntraced(function* (
     threadId: ThreadId,
@@ -883,8 +837,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
           : Effect.succeed(commandReadModel);
         if (!command.asyncUserInputResponse) return modelWithSourcePlan;
 
-        // Both identities are reserved in the durable transcript. A source plan
-        // can also be present, so overlay the messages on the hydrated model.
         const messageIds = new Set([
           command.asyncUserInputResponse.messageId,
           command.message.messageId,
@@ -959,9 +911,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
           );
       }
       case "thread.message.assistant.delta": {
-        // The command model only holds messages touched since startup. The
-        // first delta for any other message reads that exact row, so a late
-        // delta for a message finalized before a restart cannot reopen it.
+        // The command model holds only messages touched since startup; the first delta reads the row so a late delta cannot reopen it.
         const thread = commandReadModel.threads.find((entry) => entry.id === command.threadId);
         if (!thread || thread.messages.some((entry) => entry.id === command.messageId)) {
           return Effect.succeed(commandReadModel);
@@ -988,8 +938,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
           );
       }
       case "thread.message.assistant.complete":
-        // Read the exact message, including a resumed message older than the
-        // transcript window. This avoids loading a whole thread to finalize it.
         return messageRepository
           .getByThreadAndMessageId({ threadId: command.threadId, messageId: command.messageId })
           .pipe(
@@ -1008,8 +956,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
               return model.pipe(
                 Effect.map((readModel) => {
                   const thread = readModel.threads.find((entry) => entry.id === command.threadId);
-                  // A missing projection row must not discard text still in cache.
-                  // SQL failures stay errors; a present row remains authoritative.
                   if (!thread || Option.isNone(message)) return readModel;
                   return overlayThread(readModel, {
                     ...thread,
@@ -1024,9 +970,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
     }
   };
 
-  // Rebuild only the project/space projection rows and snapshot cursors.
-  // Existing thread/chat projection rows stay in place so older installs do not
-  // lose history that is no longer fully represented in orchestration_events.
+  // Existing thread/chat rows stay so older installs do not lose history no longer in orchestration_events.
   const resetDerivedProjectionState = sql.withTransaction(
     Effect.gen(function* () {
       yield* sql`DELETE FROM projection_spaces`;
@@ -1110,17 +1054,11 @@ const makeOrchestrationEngine = Effect.gen(function* () {
       ),
     );
 
-  // Callers must build this effect inside a fiber (see `runEnvelope`): the body
-  // runs synchronously, so anything it throws is only contained when it is raised
-  // while an effect is being evaluated.
+  // Build this effect inside a fiber: the body runs synchronously, so a throw is contained only while an effect is evaluated.
   const processEnvelope = (envelope: CommandEnvelope): Effect.Effect<void, never> => {
     const remainingBudgetMs = Math.max(0, envelope.deadlineAtMs - Date.now());
     const commandFingerprint = fingerprintOrchestrationCommand(envelope.command);
-    // A materialized goal file is a candidate until its command commits: the
-    // write happens before invariants run, so a rejection must drop it instead
-    // of leaving up to the payload bound on disk. `goalFileCommitted` flips only
-    // after the commit transaction resolves — a timed-out command that turns out
-    // to have committed (accepted receipt) keeps its file.
+    // A goal file is a candidate until its command commits; a timed-out command that did commit keeps its file.
     let materializedGoalFilePath: string | undefined;
     let materializedGoalFileWrite: Promise<string> | undefined;
     let goalFileCommitted = false;
@@ -1130,9 +1068,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
       if (goalFileCommitted) {
         return;
       }
-      // An interrupt can land while the write is still in flight — the yield
-      // assignment in the command body then never runs, and unlinking first
-      // would race the write. Await it so the cleanup sees the settled path.
+      // An interrupt can land mid-write; await the write so cleanup sees the settled path before unlinking.
       const pendingWrite = materializedGoalFileWrite;
       if (pendingWrite !== undefined) {
         const settledPath = yield* Effect.promise(() =>
@@ -1149,15 +1085,10 @@ const makeOrchestrationEngine = Effect.gen(function* () {
       if (filePath === undefined) {
         return;
       }
-      // The flag alone cannot prove non-commit: an interrupt delivered inside
-      // the commit transaction can land the write without the flag statement
-      // ever running. The accepted receipt is the source of truth — a command
-      // with one owns its file; only a command with none loses the candidate.
+      // The flag cannot prove non-commit, since an interrupt in the commit transaction can land the write; the accepted receipt decides.
       const receiptExit = yield* Effect.exit(
         commandReceiptRepository.getByCommandId({ commandId: envelope.command.commandId }),
       );
-      // A failed lookup cannot establish non-commit. Leave the candidate for
-      // a later authoritative prune rather than deleting an accepted objective.
       if (receiptExit._tag === "Failure") return;
       const receipt = receiptExit.value;
       if (Option.isSome(receipt) && receipt.value.status === "accepted") {
@@ -1241,8 +1172,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
           return;
         }
         if (existingReceipt.value.status === "accepted") {
-          // Settlement reads a fingerprint-bound receipt and cannot reclaim or
-          // deliver attachments. Its verdict must survive reconnect ownership changes.
           if (!envelope.settleOnly) {
             yield* validateAcceptedAttachmentRetry(envelope.command, envelope.attachmentPrincipal);
           }
@@ -1265,9 +1194,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
         const detail =
           "The connection was interrupted before this message was accepted. Please send it again.";
         const aggregateRef = commandToAggregateRef(envelope.command);
-        // This runs under the same commit lock as normal dispatch. The
-        // receipt fences a delayed original RPC, including one still outside
-        // the engine in startup/normalization when settlement arrived.
         const inserted = yield* maintenanceLock.withPriority(commandPriority(envelope))(
           commandReceiptRepository.insert({
             commandId: envelope.command.commandId,
@@ -1383,16 +1309,9 @@ const makeOrchestrationEngine = Effect.gen(function* () {
       }
 
       if (command.type === "thread.meta.update" && isOversizedThreadGoal(command.goal)) {
-        // A goal is re-injected into every provider turn — a huge inline goal
-        // would bloat each prompt. Materialize it to a per-command file and
-        // persist a resolvable "read this file" reference instead (same
-        // contract Codex uses for oversized input). The per-command filename
-        // keeps a rejected update from overwriting the file a live reference
-        // still points at; the reference only commits if the command does.
+        // A huge inline goal would bloat every provider turn, so persist a read-this-file reference to a per-command file.
         const goalCommand = command;
         const oversizedGoal = command.goal;
-        // Keep the write promise reachable from cleanup: an interrupt during
-        // the await must not unlink underneath a write that still lands.
         const goalFileWrite = materializeThreadGoalFile({
           stateDir: serverConfig.stateDir,
           threadId: goalCommand.threadId,
@@ -1566,7 +1485,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
             command.type === "thread.revert.complete" ||
             command.type === "thread.conversation.rollback.complete"
           ) {
-            // Invalidate before attempting the transaction, including uncertain commits.
             lastAssistantTurn.delete(command.threadId);
           } else if (
             (command.type === "thread.message.assistant.delta" ||
@@ -1584,8 +1502,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
           if (command.type === "thread.turn.start" && command.gatewayCompletionPrecondition) {
             const thread = deciderReadModel.threads.find((entry) => entry.id === command.threadId);
             if (thread) {
-              // Wake admission is serialized with user sends and Stop. Read
-              // the committed message because the command cache omits this timestamp.
               const latestUserMessageAt = yield* messageRepository
                 .getLatestUserMessageAt({ threadId: command.threadId })
                 .pipe(
@@ -1614,8 +1530,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
           }
           let backgroundTaskThreadIds: ReadonlySet<ThreadId> | undefined;
           if (command.type === "thread.archive" && command.includeAgentCreatedChildren) {
-            // Compacted command state omits task activities; read the same persisted
-            // thread-wide counts the client receives in its sidebar shells.
             const candidates = collectArchivedWithThread(
               deciderReadModel.threads,
               command.threadId,
@@ -1650,6 +1564,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
             readModel: deciderReadModel,
             workspacePaths: deciderWorkspacePaths,
             backgroundTaskThreadIds,
+            readLiveSteerTurn: envelope.readLiveSteerTurn,
           });
           const eventBases = Array.isArray(eventBase) ? eventBase : [eventBase];
           const transactionalCommitEffect: Effect.Effect<
@@ -1658,10 +1573,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
             never
           > = Effect.gen(function* () {
             if (command.type === "thread.sidechat.expire") {
-              // The timer may have fired before a live settings update while this
-              // command waited in the queue. Validate at the persistence owner, since
-              // interrupting the caller cannot withdraw an already-admitted envelope.
-              // Standalone compatibility layers retain their original one-hour default.
+              // Validate at the persistence owner: the timer may fire before a live settings update; interrupting the caller cannot withdraw it.
               const expiryMs = Option.isSome(serverSettings)
                 ? sidechatExpiryMs(
                     (yield* serverSettings.value.getSettings.pipe(
@@ -1738,9 +1650,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
               }
             }
 
-            // A checkpoint request must observe a durable cut of native events,
-            // not the timing of two independent live subscriptions. The SQLite
-            // transaction owns both this fence and the command receipt.
             const needsCheckpointFence = eventBases.some(
               (event) =>
                 event.type === "thread.turn-start-requested" ||
@@ -1767,8 +1676,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
                 nextEvent.payload.numTurns > 0 &&
                 nextEvent.payload.removedTurnIds === undefined
               ) {
-                // Older callers can omit the tail identities. Resolve them
-                // against the same ordered rows as the rollback projection.
                 const { threadId, messageId } = nextEvent.payload;
                 const rows = yield* messageRepository.listByThreadId({ threadId });
                 const removedTurnIds = collectTailTurnIds({
@@ -1866,9 +1773,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
             }),
           );
 
-          // The transaction and bounded publication are one cancellation
-          // boundary. A committed model must not lose its publication after
-          // the model has advanced. Waiting for maintenance remains cancellable.
+          // The transaction and bounded publication are one cancellation boundary, so a committed model never loses its publication.
           return yield* Effect.gen(function* () {
             commitAttempted = true;
             const committed = yield* sql
@@ -1900,16 +1805,9 @@ const makeOrchestrationEngine = Effect.gen(function* () {
         ),
       );
 
-      // Commit is durable: the candidate file is now owned by the accepted
-      // update and governed by the post-commit prune, not the failure cleanup.
       goalFileCommitted = true;
 
-      // Goal-file housekeeping only runs once the command committed: the
-      // accepted update decides which files still matter — a fresh oversized
-      // goal keeps only its own file, a goal moved back inline / marked
-      // achieved or a deleted thread drops the directory (also sweeping files
-      // orphaned by rejected materializations). Rejected commands never reach
-      // here, so a failure can't delete a file a live reference still uses.
+      // Goal-file pruning runs only after commit: the accepted update decides which files still matter; rejected commands never reach it.
       const goalFilesDropThreadId =
         command.type === "thread.delete"
           ? command.threadId
@@ -1923,8 +1821,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
             pruneThreadGoalFiles({
               stateDir: serverConfig.stateDir,
               threadId: goalFilesDropThreadId,
-              // Retain the committed goal's reference, including an unchanged
-              // reference saved by Edit goal; achievement/inline goals have none.
               keepFileName:
                 threadGoalFileNameFromReference({
                   stateDir: serverConfig.stateDir,
@@ -1948,11 +1844,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
 
       yield* Deferred.succeed(envelope.result, { sequence: committedCommand.lastSequence });
     }).pipe(
-      // Interrupts never surface as a typed failure, so they need their own
-      // cleanup hook. This finalizer is scoped to the gen, so it runs both when
-      // the timeout race interrupts it and on an external worker interrupt —
-      // after inner transaction finalizers, so the receipt read is definitive:
-      // an accepted receipt means the commit landed and owns the file.
+      // Interrupts are not typed failures, so this finalizer cleans up; it runs after transaction finalizers, so an accepted receipt is definitive.
       Effect.onInterrupt(() => discardUncommittedGoalFile),
       Effect.timeoutOption(remainingBudgetMs),
       Effect.flatMap((outcome) =>
@@ -2105,18 +1997,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
     ),
   );
 
-  /**
-   * Runs one envelope with the worker's structural safety net.
-   *
-   * `processEnvelope` builds its effect synchronously, so a throw raised while
-   * building it (schema/normalization helpers, read-model access, anything added
-   * to that body later) would otherwise propagate into the worker's `flatMap`
-   * before `Effect.ensuring` is attached: the envelope would never be finished
-   * (`outstanding` leaks, `drain` hangs, the caller waits out the dispatch
-   * timeout) and the defect would kill the worker fiber, wedging every later
-   * command. Building it inside `Effect.suspend` turns that into a defect of this
-   * effect, which is contained per envelope so one poisoned command fails alone.
-   */
+  /** Building the effect inside Effect.suspend contains a synchronous throw per envelope, so one poisoned command cannot wedge the worker. */
   const runEnvelope = (envelope: CommandEnvelope): Effect.Effect<void> =>
     Effect.suspend(() => processEnvelope(envelope)).pipe(
       Effect.catchCause((cause): Effect.Effect<void> => {
@@ -2135,8 +2016,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
           Effect.asVoid,
         );
       }),
-      // Last resort: even a defect raised by the handler above (a throwing getter
-      // on the command, say) must not escape into the worker loop.
       Effect.catchCause(
         (cause): Effect.Effect<void> =>
           Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.void,
@@ -2150,8 +2029,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
       return `${aggregate.aggregateKind}:${aggregate.aggregateId}`;
     },
     concurrency: ORCHESTRATION_COMMAND_CONCURRENCY,
-    // Released engine reservations can overlap the closing worker finalizers.
-    // Admission is owned solely by engineAdmissionState, including its reserve.
     capacity: ORCHESTRATION_COMMAND_QUEUE_CAPACITY + ORCHESTRATION_COMMAND_CONCURRENCY,
     priority: commandPriority,
   });
@@ -2204,9 +2081,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
     ),
   );
 
-  // Registered after the workers so LIFO finalization gracefully drains accepted
-  // commands before interrupting the consumers. The event bus closes
-  // only after the worker has finished every durable publication.
+  // Registered after the workers so LIFO finalization drains accepted commands first; the event bus closes after durable publication.
   yield* Effect.addFinalizer(() => stop.pipe(Effect.andThen(PubSub.shutdown(eventPubSub))));
   yield* Effect.log("orchestration engine started").pipe(
     Effect.annotateLogs({ sequence: commandReadModel.snapshotSequence }),
@@ -2278,9 +2153,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
       }),
     );
 
-  // Compatibility bridge for older tests and out-of-tree callers. Production
-  // code should use ProjectionSnapshotQuery directly instead of depending on
-  // the command engine to own a hydrated read model.
   const getReadModel = () => Effect.sync(() => commandReadModel);
   const refreshCommandReadModel: OrchestrationEngineShape["refreshCommandReadModel"] = () =>
     maintenanceLock.withPermits(1)(refreshCommandReadModelFromProjectionState);
@@ -2293,6 +2165,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
         command,
         settleOnly: context?.settleOnly === true,
         userInitiated: context?.userInitiated === true,
+        readLiveSteerTurn: context?.readLiveSteerTurn,
         attachmentPrincipal: context?.attachmentPrincipal ?? LOCAL_LOOPBACK_ATTACHMENT_PRINCIPAL,
         result,
         executionState,
@@ -2331,8 +2204,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
             ] as const;
           },
         ).pipe(
-          // Engine reservations and worker closure have separate lifecycles.
-          // If worker admission loses that race, roll back our reservation once.
           Effect.flatMap((decision) =>
             decision.accepted
               ? worker.tryEnqueue(envelope).pipe(
@@ -2401,8 +2272,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
       );
     });
 
-  // Used by the settings screen to rebuild local indexes without deleting chats.
-  // Also invoked by empty-route / desktop recovery paths — those can stampede.
   const runProjectionRepair: OrchestrationEngineShape["repairState"] = () =>
     maintenanceLock.withPermits(1)(
       Effect.gen(function* () {
@@ -2498,9 +2367,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
           }),
         );
       }).pipe(
-        // Replay can rewrite rows while every cursor lands back where it was, so a
-        // shell snapshot memoized before or during repair (or a partial replay a
-        // failed restore left behind) must not be served or kept until it ends.
+        // Replay can rewrite rows while cursors return to where they were, so no shell snapshot memoized during repair may be served.
         (repair) => projectionSnapshotQuery.withShellSnapshotMemoSuspended?.(repair) ?? repair,
       ),
     );
@@ -2538,7 +2405,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
 
           const exit = yield* Effect.exit(restore(runProjectionRepair()));
           if (Exit.isSuccess(exit)) yield* Ref.set(lastSuccessfulProjectionRepairAtMs, Date.now());
-          // A joiner has its own lifetime. Report leader cancellation as a retryable failure.
           const waiterExit =
             Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
               ? Exit.fail(
@@ -2585,9 +2451,6 @@ const makeOrchestrationEngine = Effect.gen(function* () {
     subscribeDomainEvents,
     dispatch,
     repairState,
-    // Each access creates a fresh PubSub subscription so that multiple
-    // consumers (Effect RPC, ProviderRuntimeIngestion, CheckpointReactor, etc.)
-    // each independently receive all domain events.
     get streamDomainEvents(): OrchestrationEngineShape["streamDomainEvents"] {
       return Stream.unwrap(subscribeDomainEvents);
     },

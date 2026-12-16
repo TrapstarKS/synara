@@ -1714,7 +1714,6 @@ describe("canSnoozeSidebarThread", () => {
   });
 
   it("withholds snooze from every chat while hubs exist and their member lists have not loaded", () => {
-    // Cold start: the hub rows arrived through the stream, so they carry no member list yet.
     const loading = {
       ...input,
       summariesByProjectId: new Map([
@@ -1745,7 +1744,6 @@ describe("canSnoozeSidebarThread", () => {
   });
 
   it("withholds snooze from a coordinator's new worker that no member list names yet", () => {
-    // It appears before its Hub index row, and a closed Hub never sends that row here.
     const newWorker = makeSidebarThreadSummary({
       id: ThreadId.makeUnsafe("new-worker"),
       projectId: repoId,
@@ -1824,7 +1822,6 @@ describe("mayBelongToGroup", () => {
   });
 
   it("reads worker provenance the way the server does", () => {
-    // Another chat's agent made this one, or the coordinator's provider made a subagent.
     expect(
       mayBelongToGroup({
         ...loaded,
@@ -1907,7 +1904,6 @@ describe("partitionSidebarThreadsByProjectIds", () => {
     expect(result.nonGroupThreads).toEqual([mateTask, ordinary]);
     expect(result.groupThreads).toEqual([hubWorker]);
     expect([...result.mateTaskThreadIds]).toEqual([mateTask.id]);
-    // Until the mates are known, the task stays with its Hub.
     const unknown = partitionSidebarThreadsByProjectIds(
       threads,
       new Set([mateId, hubId]),
@@ -1989,7 +1985,6 @@ describe("mergeGroupMemberThreadsIntoProjectBuckets", () => {
       "thread-member",
       "thread-own",
     ]);
-    // Membership adds the thread to the group; it still lives under its own repo.
     expect(merged.get(repoProjectId)?.map((thread) => thread.id)).toEqual([
       memberThread.id,
       otherRepoThread.id,
@@ -2295,7 +2290,6 @@ describe("deriveSidebarProjectData", () => {
     });
     expect(derive(1)?.visibleEntries).toHaveLength(10);
 
-    // Stale persisted paging beyond the real thread count clamps to the last useful page.
     expect(derive(7)).toMatchObject({
       threadListExtraPages: 2,
       canShowMoreThreads: false,
@@ -2766,7 +2760,6 @@ describe("nestAgentCreatedThreadEntries", () => {
       true,
       undefined,
     ]);
-    // g sits under c1, which has a later sibling (c2), so p's stem runs past g.
     expect(entries[2]?.guideContinues).toEqual([true]);
   });
 
@@ -2871,7 +2864,6 @@ describe("nestAgentCreatedThreadEntries", () => {
     const threads = [
       mk("p"),
       { ...mk("done", "p"), latestTurn: finished },
-      // A Kanban draft never ran a turn and stays on the board.
       mk("draft", "p"),
       { ...mk("waiting", "p"), latestTurn: finished, hasPendingUserInput: true },
       { ...mk("recovering", "p"), latestTurn: finished, hasUsageLimitRecovery: true },

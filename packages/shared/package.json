@@ -28,6 +28,10 @@
       "types": "./src/releaseHistory.ts",
       "import": "./src/releaseHistory.ts"
     },
+    "./profileHeatmap": {
+      "types": "./src/profileHeatmap.ts",
+      "import": "./src/profileHeatmap.ts"
+    },
     "./projectImport": {
       "types": "./src/projectImport.ts",
       "import": "./src/projectImport.ts"
@@ -263,6 +267,10 @@
     "./appSnapShortcut": {
       "types": "./src/appSnapShortcut.ts",
       "import": "./src/appSnapShortcut.ts"
+    },
+    "./quickChat": {
+      "types": "./src/quickChat.ts",
+      "import": "./src/quickChat.ts"
     },
     "./browserSession": {
       "types": "./src/browserSession.ts",
@@ -691,6 +699,10 @@
     "./sshRuntime": {
       "types": "./src/sshRuntime.ts",
       "import": "./src/sshRuntime.ts"
+    },
+    "./wsCompactWire": {
+      "types": "./src/wsCompactWire.ts",
+      "import": "./src/wsCompactWire.ts"
     }
   },
   "scripts": {

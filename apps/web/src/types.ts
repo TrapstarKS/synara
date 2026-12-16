@@ -1,7 +1,3 @@
-// FILE: types.ts
-// Purpose: Shared web-app view models for threads, projects, terminal layout, and sidebar rows.
-// Exports: Runtime UI types consumed across store, routes, and components.
-
 import type {
   ModelSelection,
   MessageDispatchOrigin,
@@ -53,14 +49,12 @@ export type ProjectScript = ContractProjectScript;
 
 export interface ChatImageAttachment {
   type: "image";
-  /** Decoded source alias supplied by the host for inline assistant images. */
   sourcePath?: string;
   id: string;
   name: string;
   mimeType: string;
   sizeBytes: number;
   previewUrl?: string;
-  /** Downscaled copy for transcript tiles; `previewUrl` stays the original. */
   thumbnailUrl?: string;
 }
 
@@ -93,7 +87,6 @@ export interface ChatMessage {
   sequence?: number;
   role: "user" | "assistant" | "system";
   text: string;
-  /** Slices of streamed assistant text between row-making provider events. */
   textSegments?: OrchestrationMessageTextSegment[];
   asyncUserInput?: import("@synara/contracts").AsyncUserInput;
   attachments?: ChatAttachment[];
@@ -129,7 +122,6 @@ export interface TurnDiffFileChange {
 
 export interface TurnDiffSummary {
   turnId: TurnId;
-  /** When the provider started the turn (absent on older snapshots). */
   startedAt?: string | undefined;
   completedAt: string;
   status?: string | undefined;
@@ -140,9 +132,6 @@ export interface TurnDiffSummary {
   checkpointTurnCounts?: number[] | undefined;
 }
 
-// Ephemeral client-side progress of the "New worktree" first-send setup
-// sequence (create branch → create worktree → copy changes → copy dependencies →
-// link thread → start session). Rendered as a transient transcript row; never persisted.
 export type WorktreeSetupStepId =
   | "create-branch"
   | "create-worktree"
@@ -163,10 +152,6 @@ export interface WorktreeSetupSnapshot {
   steps: WorktreeSetupStep[];
 }
 
-/**
- * User choice made from the worktree setup card while preparation is in
- * flight: abandon the send entirely, or redirect it to the local checkout.
- */
 export type WorktreeSetupResolutionAction = "cancel" | "work-locally";
 
 export interface Project {
@@ -176,7 +161,6 @@ export interface Project {
   remoteName: string;
   folderName: string;
   localName: string | null;
-  /** Local look in the sidebar and rail; missing or null is the default folder. */
   appearance?: ProjectAppearance | null;
   cwd: string;
   defaultModelSelection: ModelSelection | null;
@@ -187,7 +171,6 @@ export interface Project {
   createdAt?: string | undefined;
   updatedAt?: string | undefined;
   scripts: ProjectScript[];
-  /** Extra source folders of a multi-folder project; `cwd` is the primary one. */
   additionalFolders?: ReadonlyArray<string>;
 }
 
@@ -255,7 +238,6 @@ export interface Thread extends ThreadWorkspaceState {
   goalAchievements?: ThreadGoalAchievement[];
   latestTurn: OrchestrationLatestTurn | null;
   pendingSourceProposedPlan?: OrchestrationLatestTurn["sourceProposedPlan"];
-  /** Pending request; null means consumed/cancelled, undefined means not observed. */
   pendingTurnStartMessageId?: MessageId | null;
   lastVisitedAt?: string | undefined;
   parentThreadId?: ThreadId | null;
@@ -272,12 +254,9 @@ export interface Thread extends ThreadWorkspaceState {
   sidechatExpiredAt?: string | null;
   handoff?: ThreadHandoff | null;
   usageLimitRecovery?: OrchestrationThread["usageLimitRecovery"];
-  /** Latest authoritative event/snapshot carrying the recovery, including cancellation. */
   usageLimitRecoverySequence?: number;
   claudeCacheReview?: PendingClaudeCacheReview | null;
-  /** Client projection cursor shared by shell and detail cache-review updates. */
   claudeCacheReviewSequence?: number;
-  /** Last snapshot/event sequence carrying snooze metadata. */
   snoozeSequence?: number;
   lastKnownPr?: OrchestrationThreadPullRequest | null;
   pullRequests?: ReadonlyArray<OrchestrationThreadPullRequestLink>;
@@ -287,9 +266,7 @@ export interface Thread extends ThreadWorkspaceState {
   hasPendingUserInput?: boolean;
   hasPendingAsyncUserInput?: boolean;
   hasActionableProposedPlan?: boolean;
-  /** Server-authoritative outstanding background tasks; absent from older servers. */
   pendingBackgroundTaskCount?: number;
-  /** Server-derived head of the newest assistant reply; only thread shells carry it. */
   latestReplyPreview?: string;
   /** Server-derived (shells only): threads this thread's active gateway wait still waits on. */
   waitingOnChildren?: ReadonlyArray<ThreadId>;
@@ -319,10 +296,7 @@ export interface ThreadShell extends ThreadWorkspaceState {
   snoozeReminderAt?: string | null;
   updatedAt?: string | undefined;
   isPinned?: boolean;
-  // Per-thread workspace annotations carried through the normalized projection so
-  // `getThreadFromState` reconstructs them (the shell is the source of truth for a Thread).
-  // These do not arrive on the sidebar shell snapshot, so the snapshot path preserves them
-  // from the previous shell rather than clobbering with `undefined`.
+  // These do not arrive on the sidebar shell snapshot, so the snapshot path keeps them from the previous shell instead of clobbering them.
   pinnedMessages?: PinnedMessage[];
   notes?: string;
   goal?: string;
@@ -343,11 +317,9 @@ export interface ThreadShell extends ThreadWorkspaceState {
   sidechatExpiredAt?: string | null;
   handoff?: ThreadHandoff | null;
   usageLimitRecovery?: OrchestrationThread["usageLimitRecovery"];
-  /** Latest authoritative event/snapshot carrying the recovery, including cancellation. */
   usageLimitRecoverySequence?: number;
   claudeCacheReview?: PendingClaudeCacheReview | null;
   claudeCacheReviewSequence?: number;
-  /** Last snapshot/event sequence carrying snooze metadata. */
   snoozeSequence?: number;
   lastKnownPr?: OrchestrationThreadPullRequest | null;
   pullRequests?: ReadonlyArray<OrchestrationThreadPullRequestLink>;
@@ -357,9 +329,7 @@ export interface ThreadShell extends ThreadWorkspaceState {
   hasPendingUserInput?: boolean;
   hasPendingAsyncUserInput?: boolean;
   hasActionableProposedPlan?: boolean;
-  /** Server-authoritative outstanding background tasks; absent from older servers. */
   pendingBackgroundTaskCount?: number;
-  /** Server-derived head of the newest assistant reply; absent when there is none. */
   latestReplyPreview?: string;
   /** Server-derived: threads this thread's active gateway wait still waits on. */
   waitingOnChildren?: ReadonlyArray<ThreadId>;
@@ -427,7 +397,6 @@ export interface SidebarThreadSummary {
   handoff?: ThreadHandoff | null;
   lastKnownPr?: OrchestrationThreadPullRequest | null;
   pullRequests?: ReadonlyArray<OrchestrationThreadPullRequestLink>;
-  /** Plain-text head of the newest assistant reply, for list rows. */
   latestReplyPreview?: string;
   /** Threads this thread's active gateway wait still waits on; absent when it waits on none. */
   waitingOnChildren?: ReadonlyArray<ThreadId>;
@@ -435,7 +404,6 @@ export interface SidebarThreadSummary {
   usageLimitRecovery?: OrchestrationThread["usageLimitRecovery"];
 }
 
-/** Lightweight composer identity that ignores live turn/status churn. */
 export interface ComposerThreadMentionSource {
   id: ThreadId;
   projectId: ProjectId;

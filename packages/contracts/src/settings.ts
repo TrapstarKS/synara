@@ -14,7 +14,6 @@ const CustomModels = Schema.Array(Schema.String.check(Schema.isMaxLength(256))).
 );
 export const DEFAULT_CODEX_ACCOUNT_ID = "default";
 
-// How long an idle side chat stays usable before the server expires it.
 export const SidechatExpiry = Schema.Literals(["1h", "24h", "never"]);
 export type SidechatExpiry = typeof SidechatExpiry.Type;
 export const THREAD_TITLE_MAX_WORDS_OPTIONS = [3, 4, 5, 6, 7, 8] as const;
@@ -167,8 +166,7 @@ export const ClaudeServerProviderSettings = Schema.Struct({
   launchArgs: Schema.String.check(Schema.isMaxLength(4096)).pipe(
     Schema.withDecodingDefault(() => ""),
   ),
-  // Claude Code keeps Artifact publishing (and `/design`, `/slides`) off for
-  // Agent SDK sessions unless the host opts in.
+  // Claude Code keeps Artifact publishing (and `/design`, `/slides`) off for Agent SDK sessions unless the host opts in.
   enableArtifacts: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   // Spawns Claude Code with `--chrome` so the Claude in Chrome extension's
   // browser tools are available. Toggled from Settings or `/chrome`.
@@ -280,8 +278,6 @@ const DisabledSkillNames = Schema.Array(Schema.String.check(Schema.isMaxLength(2
   Schema.withDecodingDefault(() => []),
 );
 
-// User-level skill toggles. Skills are keyed by lowercased name because the
-// unified catalog dedupes provider copies of the same skill by name.
 export const SkillsServerSettings = Schema.Struct({
   disabled: DisabledSkillNames,
 });
@@ -337,14 +333,10 @@ export type DesktopBackgroundUpdateMode = typeof DesktopBackgroundUpdateMode.Typ
 // write it when the user changes a new chat's model, effort, speed or access mode,
 // and follow other clients' changes live through settings updates.
 export const NewThreadDefaults = Schema.Struct({
-  // The last selection used on each provider instance, so switching provider
-  // restores that provider's own model and options.
   modelSelectionByProvider: Schema.Record(ProviderInstanceId, ModelSelection).pipe(
     Schema.withDecodingDefault(() => ({})),
   ),
-  // The provider instance a new chat starts on; null until one is chosen.
   activeProvider: Schema.NullOr(ProviderInstanceId).pipe(Schema.withDecodingDefault(() => null)),
-  // Null until chosen; new chats then start in DEFAULT_RUNTIME_MODE.
   runtimeMode: Schema.NullOr(RuntimeMode).pipe(Schema.withDecodingDefault(() => null)),
   // The orchestra worker a new chat starts with; null means orchestra mode is off.
   orchestraWorker: Schema.NullOr(ModelSelection).pipe(Schema.withDecodingDefault(() => null)),
@@ -401,7 +393,6 @@ export const ServerSettings = Schema.Struct({
   sourceControlCustomInstructions: SourceControlCustomInstructions.pipe(
     Schema.withDecodingDefault(() => ""),
   ),
-  // Ends the description of a pull request Synara creates with a "Created with Synara" link.
   gitAttributionEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
   textGenerationModelSelection: ModelSelection.pipe(
     Schema.withDecodingDefault(() => ({
@@ -426,8 +417,6 @@ export const ServerSettings = Schema.Struct({
   skills: SkillsServerSettings.pipe(Schema.withDecodingDefault(() => ({}))),
   mates: MatesServerSettings.pipe(Schema.withDecodingDefault(() => ({}))),
   newThreadDefaults: NewThreadDefaults.pipe(Schema.withDecodingDefault(() => ({}))),
-  // When the first-run welcome tour was completed or skipped. Server-backed so a
-  // browser-storage reset does not replay setup on an already configured install.
   onboardingCompletedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
   desktopBackgroundUpdate: DesktopBackgroundUpdateMode.pipe(
     Schema.withDecodingDefault(() => "off"),
@@ -437,8 +426,6 @@ export type ServerSettings = typeof ServerSettings.Type;
 
 export const DEFAULT_SERVER_SETTINGS: ServerSettings = Schema.decodeSync(ServerSettings)({});
 
-// Public settings are structurally separate so the RPC contract can remain an
-// explicitly redacted boundary if server-only settings gain more fields later.
 export const ServerSettingsView = ServerSettings;
 export type ServerSettingsView = typeof ServerSettingsView.Type;
 
@@ -583,7 +570,6 @@ export const ServerSettingsPatch = Schema.Struct({
   ),
   newThreadDefaults: Schema.optionalKey(
     Schema.Struct({
-      // Each named provider instance's selection is replaced whole; the others are kept.
       modelSelectionByProvider: Schema.optionalKey(
         Schema.Record(ProviderInstanceId, ModelSelection),
       ),

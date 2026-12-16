@@ -78,7 +78,6 @@ export function useThreadRecap(rawInput: UseThreadRecapInput): UseThreadRecapRes
   const latestSourceSignatureByThreadIdRef = useRef<Partial<Record<ThreadId, string>>>({});
   const thread = input.thread ?? null;
   const cacheEntry = thread ? cacheByThreadId[thread.id] : undefined;
-  // Keep recap input derivation off the render hot path unless a visible panel can generate.
   const shouldPrepareRecapSource = input.enabled && input.latestTurnSettled && thread !== null;
   const idleMs = resolveThreadRecapIdleMs({
     hasExistingRecap: Boolean(cacheEntry?.text),

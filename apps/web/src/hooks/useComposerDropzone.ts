@@ -1,8 +1,3 @@
-// FILE: useComposerDropzone.ts
-// Purpose: Share composer paste/drop handling for image attachments and file references.
-// Layer: Web composer hook
-// Exports: useComposerDropzone
-
 import { useEffect, useRef, type ClipboardEvent, type DragEvent } from "react";
 
 import { CHAT_FILE_REFERENCE_DRAG_TYPE } from "~/lib/chatReferences";
@@ -109,8 +104,6 @@ function hasContainsMethod(value: unknown): value is { contains: (target: unknow
   );
 }
 
-// Drag events bubble through every child under the bound dropzone. Treat only
-// transitions across the dropzone boundary as state changes.
 export function isComposerDropzoneInternalDragTransition(
   currentTarget: unknown,
   relatedTarget: unknown,
@@ -182,7 +175,6 @@ export function useComposerDropzone(input: {
         readonly genericFiles: "fallthrough";
       };
   readonly appendReferenceText?: ((text: string) => void) | undefined;
-  /** Local paths from desktop OS/editor drops that should become @mentions. */
   readonly appendPathMentions?: ((paths: readonly string[]) => void) | undefined;
   /** Reports a desktop drop that cannot be resolved to a local path. */
   readonly onDropError?: ((message: string) => void) | undefined;
@@ -323,8 +315,6 @@ export function useComposerDropzone(input: {
       focusComposer?.();
       return;
     }
-    // Desktop OS drops: resolve absolute paths so folders become @mentions
-    // instead of unreadable attachment blobs (#351).
     const dropped = splitDroppedComposerFiles({
       files: event.dataTransfer.files,
       items: event.dataTransfer.items,
@@ -376,11 +366,7 @@ export function useComposerDropzone(input: {
   };
 }
 
-// The drag-depth cell is a caller-shared mutable counter (a ref in spirit,
-// but typed as a plain object across component boundaries). Writing it via a
-// module helper states that contract explicitly and keeps the mutation out of
-// the compiled hook body, which React Compiler would otherwise reject as an
-// argument mutation.
+// Writing via a module helper keeps the mutation out of the compiled hook body, which React Compiler would reject as an argument mutation.
 function writeDragDepth(depth: { current: number }, value: number): void {
   depth.current = value;
 }

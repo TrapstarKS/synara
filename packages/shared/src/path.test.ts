@@ -6,6 +6,7 @@ import {
   joinWorkspaceRelativePath,
   nativePathsMayAlias,
   normalizeNativeGlobPath,
+  stripFileUrlDriveSlash,
   workspaceRelativePathOf,
 } from "./path";
 
@@ -52,6 +53,18 @@ describe("isWorkspaceRelativePathSafe", () => {
   it("rejects empty and whitespace-only values", () => {
     expect(isWorkspaceRelativePathSafe("")).toBe(false);
     expect(isWorkspaceRelativePathSafe("   ")).toBe(false);
+  });
+});
+
+describe("stripFileUrlDriveSlash", () => {
+  it.each([
+    ["/C:/dir", "C:/dir"],
+    ["/c:\\dir", "c:\\dir"],
+    ["/Users/a", "/Users/a"],
+    ["//host/C:/dir", "//host/C:/dir"],
+    ["C:/dir", "C:/dir"],
+  ])("maps %s to %s", (pathname, expected) => {
+    expect(stripFileUrlDriveSlash(pathname)).toBe(expected);
   });
 });
 

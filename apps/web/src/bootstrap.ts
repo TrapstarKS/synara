@@ -1,6 +1,3 @@
-// FILE: bootstrap.ts
-// Purpose: Completes synchronous renderer storage migration before any app store can hydrate.
-
 import "./storageOriginMigration";
 
 import { readExecutionContext } from "./lib/hosts/executionContext";
@@ -21,8 +18,6 @@ import { deactivateHost } from "./lib/hosts/activeHost";
 import { bootstrapSignedOutScreen } from "./authSignedOut";
 import { bootstrapPairingSession } from "./pairingBootstrap";
 
-// Starts downloading and V8-compiling the post-connect boot chunks + CSS while
-// `bootstrapExecutionContext()` waits for the backend WebSocket handshake.
 function preloadBootAssets(): void {
   const meta = document.querySelector<HTMLMetaElement>('meta[name="synara-boot-preload"]');
   if (!meta?.content) return;
@@ -67,8 +62,6 @@ if (!bootstrapSignedOutScreen()) {
         executionContextReady = true;
       });
       preloadBootAssets();
-      // Let styles load alongside the stateless UI modules. Yield between modules so
-      // the backend handshake and the main import can take priority.
       void import("./bootWarmupCss").catch(() => undefined);
       void (async () => {
         if (executionContextReady) return;

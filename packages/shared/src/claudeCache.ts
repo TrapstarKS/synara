@@ -6,7 +6,6 @@ import type { ClaudeCacheObservation } from "@synara/contracts";
 export const CLAUDE_LARGE_CONTEXT_TOKENS = 100_000;
 export const CLAUDE_RESUME_REVIEW_IDLE_SECONDS = 70 * 60;
 
-/** Re-evaluate persisted evidence without making a request or extending its TTL. */
 export function assessClaudeCache(
   observation: ClaudeCacheObservation | undefined,
   nowMs: number,

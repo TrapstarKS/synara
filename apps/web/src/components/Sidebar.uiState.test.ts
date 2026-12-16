@@ -148,7 +148,6 @@ describe("Sidebar.uiState", () => {
       chatSectionExpanded: true,
       chatThreadListExtraPages: 2,
       projectThreadListExtraPagesByCwd: {
-        // Duplicate cwds that normalize to the same key keep the deepest paging.
         [normalizeSidebarProjectThreadListCwd("/Users/tester/Code/demo")]: 3,
         [normalizeSidebarProjectThreadListCwd("/Users/tester/Code/other")]: 2,
       },

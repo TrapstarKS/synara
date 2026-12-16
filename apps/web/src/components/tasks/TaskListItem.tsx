@@ -41,7 +41,6 @@ export function TaskListItem({
 }: {
   row: TaskRowModel;
   selected: boolean;
-  /** Opens the card, which also holds the hand-off form. */
   onSelect: () => void;
   now: Date;
   onUpdate: (input: TodoUpdateInput) => void;
@@ -56,7 +55,6 @@ export function TaskListItem({
   const rename = useTaskRename(todo, onUpdate);
   const isDone = status.kind === "done";
   const canUnlink = useTaskCanUnlink(todo, status.kind, now);
-  // Linked to a chat that still exists, even before its summary loads ("Starting").
   const isDelegated = todo.threadId !== null && !status.chatMissing;
   const meta = describeTaskMeta(
     status,
@@ -64,7 +62,6 @@ export function TaskListItem({
     t,
   );
   const agent = thread && !isDone ? thread.modelSelection : null;
-  // Only the priorities worth a mark; the card shows every level.
   const flagsPriority = !isDone && (todo.priority === "urgent" || todo.priority === "high");
 
   const toggleDone = (event: MouseEvent) => {
@@ -106,8 +103,6 @@ export function TaskListItem({
   };
 
   return (
-    // Mouse convenience: the whole row opens the card. Keyboard users reach the same through
-    // the title button, which is the row's accessible control.
     <div
       role="listitem"
       aria-current={selected ? "true" : undefined}

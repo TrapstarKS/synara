@@ -273,7 +273,6 @@ describe("resolveSaveAttemptRequestId", () => {
       generateRequestId,
     });
     expect(first).toBe("req-new");
-    // A save after a success (or an edited draft after a failure) is a new attempt.
     const second = resolveSaveAttemptRequestId({
       failed: { requestId: "req-old", fingerprint: "fp-1" },
       fingerprint: "fp-2",
@@ -482,8 +481,6 @@ describe("buildGroupConfigureInput", () => {
     });
     expect("coordinatorName" in clean).toBe(false);
 
-    // The stored "alpha Coordinator" is the generated default for group "alpha",
-    // so a rename carries the new group name verbatim (no suffix is appended).
     const renamed = buildGroupConfigureInput({
       projectId,
       requestId: "req",
@@ -608,7 +605,6 @@ describe("saveGroupSettings", () => {
       projectName: "alpha",
       defaultModelSelection: null,
     });
-    // Another writer saved first: the server is now one revision ahead.
     const serverRevision = baseConfig.revision + 1;
     const configure = vi.fn((payload: { expectedRevision?: number | undefined }) => {
       if (payload.expectedRevision !== serverRevision) {

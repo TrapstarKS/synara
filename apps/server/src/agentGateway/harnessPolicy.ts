@@ -16,18 +16,11 @@ export interface SynaraHarnessCapabilities {
   readonly gatewayControlAvailable: boolean;
   readonly automationAuthoring?: "tool-descriptions";
   readonly enableComputerControl?: boolean | undefined;
-  /** The `synara_show_visual` tool is offered by this session. */
   readonly inlineVisuals?: boolean | undefined;
 }
 
-/** Whether this server offers inline visuals; the gateway catalog uses the same gate. */
 const INLINE_VISUALS_ENABLED = isServerBetaFeatureEnabled(INLINE_VISUALS_BETA_FEATURE);
 
-/**
- * Render one truthful policy. Providers without a safely thread-scoped MCP
- * connection still receive host identity, but are never told they can mutate
- * Synara resources.
- */
 export function renderSynaraHarnessPolicy(capabilities: SynaraHarnessCapabilities): string {
   const controlPolicy = capabilities.gatewayControlAvailable
     ? [
@@ -152,10 +145,6 @@ export function takeSynaraHarnessPolicyForSession(
   ].join("\n");
 }
 
-/**
- * Provider-aware delivery guard. The transport flag must only become true
- * after a provider has installed thread-scoped gateway tools successfully.
- */
 export function takeSynaraHarnessPolicyForProviderSession(
   state: SynaraHarnessPolicyDeliveryState,
   input: {

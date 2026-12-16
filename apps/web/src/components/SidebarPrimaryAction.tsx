@@ -33,9 +33,7 @@ export function SidebarPrimaryAction({
   coachmark,
   tourAnchor,
 }: {
-  // Accepts both Lucide adapters and raw react-icons glyphs (rendered via SidebarGlyph).
   icon: ComponentType<{ className?: string }>;
-  /** Optional optical correction for glyphs whose artwork fills more of its view box. */
   iconClassName?: string;
   label: string;
   coachmark?: Pick<ComponentProps<typeof OneTimeCoachmark>, "storageKey" | "title" | "description">;

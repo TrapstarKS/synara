@@ -263,7 +263,6 @@ describe("desktop update button state", () => {
     expect(
       getDesktopUpdateDownloadPercent({ ...baseState, status: "downloading", downloadPercent: -8 }),
     ).toBe(0);
-    // Percentage stays hidden outside the active download (e.g. ready to install).
     expect(
       getDesktopUpdateDownloadPercent({ ...baseState, status: "downloaded", downloadPercent: 100 }),
     ).toBeNull();
@@ -410,8 +409,6 @@ describe("isDesktopUpdateInstallInFlight", () => {
         },
       }),
     ).toBe(false);
-    // Both an immediate handoff failure and the watchdog preserve the artifact
-    // as downloaded so Retry can install it without downloading again.
     const failedState: DesktopUpdateState = {
       ...baseState,
       status: "downloaded",

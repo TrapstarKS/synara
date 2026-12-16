@@ -1,8 +1,3 @@
-// FILE: AcpAdapterSessionSupport.ts
-// Purpose: Shares ACP adapter bookkeeping that is independent of a provider's transport details.
-// Layer: Provider ACP adapter support
-// Exports: provider-independent ACP session bookkeeping and turn-local item scoping helpers.
-
 import * as nodePath from "node:path";
 import { isObject } from "effect/Predicate";
 
@@ -74,7 +69,6 @@ function isAcpPlanMode(mode: AcpSessionMode, planAliases: ReadonlyArray<string>)
   return findAcpModeByAliases([mode], planAliases) !== undefined;
 }
 
-/** Omitted turn modes are normal execution turns, never inherited Plan turns. */
 export function resolveAcpTurnInteractionMode(
   interactionMode: ProviderInteractionMode | undefined,
 ): ProviderInteractionMode {
@@ -129,7 +123,6 @@ export interface AcpThreadLock {
   <A, E, R>(threadId: string, effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R>;
 }
 
-// Serializes lifecycle mutations per thread while allowing unrelated ACP sessions to proceed.
 export function makeAcpThreadLock(): Effect.Effect<AcpThreadLock> {
   return SynchronizedRef.make(new Map<string, Semaphore.Semaphore>()).pipe(
     Effect.map((locksRef) => {
@@ -156,7 +149,6 @@ export function makeAcpThreadLock(): Effect.Effect<AcpThreadLock> {
   );
 }
 
-// Resolves outstanding permission requests before an ACP child is closed.
 export function settleAcpPendingApprovalsAsCancelled(
   pendingApprovals: ReadonlyMap<
     unknown,
@@ -170,7 +162,6 @@ export function settleAcpPendingApprovalsAsCancelled(
   );
 }
 
-// Resolves outstanding elicitation requests so shutdown cannot strand their handlers.
 export function settleAcpPendingUserInputsAsEmptyAnswers(
   pendingUserInputs: ReadonlyMap<
     unknown,
@@ -184,7 +175,6 @@ export function settleAcpPendingUserInputsAsEmptyAnswers(
   );
 }
 
-// Accepts only finite, non-negative USD totals from ACP cost notifications.
 export function readAcpUsdCost(cost: Acp.Cost | null | undefined): number | undefined {
   if (!cost || cost.currency.toUpperCase() !== "USD" || !Number.isFinite(cost.amount)) {
     return undefined;
@@ -210,14 +200,6 @@ export function finalizeAcpActiveTurnCost(context: { latestSessionCostUsd: numbe
     : {};
 }
 
-// Holds the active-turn window open until session/update events that were
-// already enqueued when the prompt response resolved have been fully handled
-// by the adapter's notification consumer, so they settle with their turn
-// attribution (and recorded failed-tool detail) intact. Snapshotting the
-// runtime's enqueued count and waiting for the adapter's processed count to
-// catch up is immune to stream chunk buffering and in-flight handlers, unlike
-// a queue-size probe. Returns immediately when the consumer kept up; bounded
-// so a chatty stream cannot stall settlement past the cap.
 export function waitForAcpQueuedTurnEventsDrained(input: {
   readonly sessionUpdatesEnqueuedCount: Effect.Effect<number>;
   readonly sessionUpdatesProcessed: () => number;
@@ -231,6 +213,19 @@ export function waitForAcpQueuedTurnEventsDrained(input: {
       yield* Effect.sleep(input.pollMs);
     }
   });
+}
+
+export function readAcpTurnOutcomeAfterDrain(
+  context: {
+    readonly activeTurnHadAssistantContent: boolean;
+    readonly activeTurnFailedToolDetail: string | undefined;
+  },
+  drained: Effect.Effect<void>,
+) {
+  return Effect.map(drained, () => ({
+    hadAssistantContent: context.activeTurnHadAssistantContent,
+    failedToolDetail: context.activeTurnFailedToolDetail,
+  }));
 }
 
 export function forkAcpAdapterTurnIdleWatchdog(input: {
@@ -448,7 +443,6 @@ export function setAcpDiscoveryCacheEntry<T>(cache: Map<string, T>, key: string,
   }
 }
 
-// A stale segment can close before any visible assistant text arrives.
 export function isRenderableAcpAssistantDelta(input: {
   readonly streamKind?: string | undefined;
   readonly text: string;
@@ -472,7 +466,6 @@ export function shouldIgnoreAcpInterrupt(
   requested: TurnId | undefined,
   active: TurnId | undefined,
 ): boolean {
-  // A turn-specific stop is stale during startup, before a new id is known.
   return requested !== undefined && requested !== active;
 }
 
@@ -511,7 +504,6 @@ export function scopeAcpRuntimeItemIdForTurn(
   return `${provider}:${turnId}:${itemId}`;
 }
 
-// Preserves the provider-native tool id while making the public runtime id turn-local.
 export function scopeAcpToolCallStateForTurn(
   provider: string,
   turnId: TurnId,

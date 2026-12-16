@@ -2,9 +2,6 @@ import type { ProjectManagedWorkerSettleOutcome } from "@synara/contracts";
 
 export const PROJECT_AGENT_WORKER_HEALTH_INTERVAL_MS = 60_000;
 
-// Stuck detection thresholds (checked by inspectWorkerHealth on the health
-// loop). A worker counts as stuck when it runs quiet for longer than
-// QUIET_MS, or waits on an approval/user input for longer than WAITING_MS.
 export const WORKER_STUCK_RUNNING_QUIET_MS = 10 * 60_000;
 export const WORKER_STUCK_WAITING_MS = 5 * 60_000;
 
@@ -18,31 +15,18 @@ export const HUB_ROLLUP_WAITING_DEADLINE_MS = 30 * 60_000;
 // and notifies (never interrupts a running tool).
 export const WORKER_TOOL_OVERTIME_MS = 45 * 60_000;
 
-// A worker the coordinator created must show a session or a started turn
-// within this grace window; afterwards it is treated as stuck (one counted
-// re-dispatch attempt, then "Waiting on you").
 export const WORKER_NEVER_STARTED_MS = 3 * 60_000;
 
-// Programmatic stall-recovery ladder, run by the health loop (no model). Step 1
-// nudges at the silent threshold; step 2 interrupts and re-dispatches the
-// recorded task prompt after REDELIVER_DELAY_MS more quiet; the cap bounds
-// automatic recoveries per thread before it is flagged "Waiting on you".
 export const WORKER_RECOVERY_NUDGE_TEXT =
   "Automatic check from Synara's monitor: you have produced no output for 10 minutes. Post a one-line status, then continue or report a blocker.";
 export const WORKER_RECOVERY_REDELIVER_DELAY_MS = 5 * 60_000;
 export const WORKER_RECOVERY_MAX_ATTEMPTS = 2;
-// Orchestration commands the ladder dispatches carry this prefix so the settle
-// reactor can tell recovery-caused interrupts/steers from worker-owned events.
 export const WORKER_RECOVERY_COMMAND_PREFIX = "agent-recovery:";
 
 export function isFailedWorkerSessionStatus(status: string | null | undefined): boolean {
   return status === "error" || status === "interrupted" || status === "stopped";
 }
 
-// Once a worker records a terminal settle outcome its monitoring is done —
-// later settle-class events (a replayed stop, a health-loop status pass) must
-// not post a second row. Waiting outcomes are not terminal: the worker can
-// still settle for real afterwards.
 const TERMINAL_WORKER_SETTLE_OUTCOMES: ReadonlySet<ProjectManagedWorkerSettleOutcome> = new Set([
   "completed",
   "stopped",
@@ -85,9 +69,6 @@ export function isManagedWorkerThread(input: {
   return input.assignedThreadIds.has(input.threadId);
 }
 
-// Settle events that should wake the coordinator even from a non-worker group
-// thread: a thread ending in error or needing the user is actionable; a normal
-// user turn in a group chat is not.
 const WORKER_ALERT_EVENT_TYPES = new Set([
   "worker.error",
   "worker.interrupted",
@@ -99,8 +80,6 @@ const WORKER_ALERT_EVENT_TYPES = new Set([
   "worker.never-started",
   "worker.tool-overtime",
   "worker.needs-you",
-  // Request-side waiting signals (the provider raised the request — the
-  // response-requested event types fire when the USER answers instead).
   "approval.requested",
   "user-input.requested",
 ]);
@@ -109,9 +88,6 @@ export function isWorkerAlertEvent(eventType: string): boolean {
   return WORKER_ALERT_EVENT_TYPES.has(eventType);
 }
 
-// Ladder bookkeeping steps post their compact rows but never wake the
-// coordinator model — only a give-up ("Waiting on you") or a real settle
-// earns a coordinator turn.
 export const WORKER_WAKE_EVENT_TYPES: ReadonlySet<string> = new Set([
   "thread.turn-diff-completed",
   "worker.completed",
@@ -126,9 +102,6 @@ export const WORKER_WAKE_EVENT_TYPES: ReadonlySet<string> = new Set([
   "worker.needs-you",
 ]);
 
-// A session whose projection says "running" but is absent from the live
-// provider-session list is only flagged dead past this grace — fresh
-// dispatches can lag the adapter listing by a few seconds.
 export const WORKER_DISCONNECT_GRACE_MS = 90_000;
 
 // A provider can drop a session from its live list for a moment while it
@@ -156,7 +129,6 @@ export function isWorkerDisconnectConfirmed(input: {
 
 export function formatWorkerWatchLine(input: {
   readonly title: string;
-  /** Lets the coordinator address a running worker (synara_send_message) without a lookup. */
   readonly threadId?: string | undefined;
   readonly status: string | null | undefined;
   readonly lastError: string | null | undefined;
@@ -215,9 +187,6 @@ export function classifyWorkerSettlement(input: {
   return "updated";
 }
 
-// One compact row posted into the coordinator thread per notable worker
-// event. `settle` rows mark the worker settled (they count toward the batch
-// roll-up); `stuck` rows report a stuck episode without settling it.
 export interface WorkerMonitorNotice {
   readonly kind: "settle" | "stuck";
   readonly outcome: ProjectManagedWorkerSettleOutcome | null;
@@ -377,10 +346,7 @@ export function formatWorkerBatchRollup(input: {
   readonly threads: ReadonlyArray<{
     readonly title: string;
     readonly outcome: ProjectManagedWorkerSettleOutcome;
-    /** Structured `synara_project_report_result` summary — preferred over the
-     * generic outcome label when present. */
     readonly result?: string | null;
-    /** Tracked PR URL for the worker thread, appended when known. */
     readonly pr?: string | null;
     /** Blocked on approval/input past the roll-up deadline; the roll-up went
      * out without waiting for it. */
@@ -445,8 +411,7 @@ export function formatWorkerSettlementReport(input: {
   });
   const error = input.lastError?.trim() || "none";
   const lastReply = input.lastAssistantText?.trim() || "(none)";
-  // No volatile fields (timestamps): identical thread state must produce the
-  // identical report so the unchanged-skip in upsertSystemDocument matches.
+  // No volatile fields: identical thread state must produce an identical report so upsertSystemDocument's unchanged-skip matches.
   return [
     "# Worker report",
     "",

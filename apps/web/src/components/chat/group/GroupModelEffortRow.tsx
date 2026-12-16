@@ -51,9 +51,6 @@ function useGroupModelCatalog(input: {
     selectedProvider: input.selection.provider,
     selectedProviderInstanceId: input.selectedProviderInstanceId,
     discoveryEnabled: input.pickerOpen,
-    // Warm discovery for the row's provider so dynamic effort levels are known
-    // even when the model picker itself never opens; an open picker warms
-    // every visible provider like the composer's does.
     prefetchProviders: resolveGroupModelCatalogPrefetchProviders(
       input.pickerOpen,
       input.selection.provider,
@@ -143,7 +140,6 @@ export function withAutoCompactWindow(
   );
 }
 
-// The account a group role runs in: the one its selection names, else the provider's default.
 function useSelectionProviderInstanceId(
   settings: AppSettings,
   selection: ModelSelection,

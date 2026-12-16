@@ -1,7 +1,3 @@
-// FILE: SidebarStatusTrailingGlyph.tsx
-// Purpose: Keep thread status and draft glyphs identical across classic and Activity sidebar rows.
-// Layer: Sidebar UI primitive
-
 import { StatusDot } from "~/components/ui/status-chip";
 import { ClockIcon, LinkIcon, PencilIcon } from "~/lib/icons";
 import { cn } from "~/lib/utils";
@@ -18,7 +14,6 @@ import { formatShortTimestamp } from "~/timestampFormat";
 import { peerConnectionStateLabel } from "~/lib/peers/peerConnectionStateLabel";
 import { useStore } from "../store";
 
-/** The blue unread dot; `label` names it where the unread thing is not a completion. */
 export function SidebarUnreadCompletionGlyph({
   className,
   label,
@@ -37,7 +32,6 @@ export function SidebarUnreadCompletionGlyph({
   );
 }
 
-/** Quiet marker for a chat whose composer holds a message the user has not sent yet. */
 export function SidebarDraftGlyph({ className }: { className?: string }) {
   const { t } = useTranslation();
 

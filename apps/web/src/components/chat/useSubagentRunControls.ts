@@ -1,9 +1,3 @@
-// FILE: useSubagentRunControls.ts
-// Purpose: Per-run subagent controls (run in background, stop) shared by the composer
-//          strip and the right-dock Subagents pane, so both dispatch through one seam.
-// Layer: Chat hooks
-// Exports: useSubagentRunControls
-
 import type { ThreadId } from "@synara/contracts";
 import { useCallback } from "react";
 
@@ -52,11 +46,7 @@ export function useSubagentRunControls(stripSourceThreadId: ThreadId | null) {
     [environmentApi, stripSourceThreadId],
   );
 
-  // Devin tasks can outlive the parent turn and use the existing task-stop command.
-  // Other providers resolve the child through their targeted interrupt seam.
-  // Target the canonical child id derived from the strip source thread —
-  // item.threadId can still be the raw tool_use_id while client-side thread
-  // resolution lags, which the server would reject as an unknown thread.
+  // Use the canonical child id: item.threadId can still be the raw tool_use_id, which the server rejects as an unknown thread.
   const stopSubagent = useCallback(
     async (item: SubagentRunTarget) => {
       const dispatchCommand = readEnvironmentDispatchCommand(environmentApi);

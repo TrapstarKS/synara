@@ -110,11 +110,7 @@ export function TaskAgentPanel({
   const model =
     formatModelDisplayName(storedModelDisplaySlug(summary.modelSelection.model, provider)) ??
     summary.modelSelection.model;
-  // Only the delegated turn's own requests: while a reused chat is still on its earlier
-  // turn (Starting), those belong to other work.
   const approval = status.kind === "needs" ? pendingApprovals[0] : undefined;
-  // The row's status comes from the chat summary; the request itself only arrives with the
-  // chat's details, which may lag or never load here. Without it, the chat is where to act.
   const asksQuestion =
     status.kind === "needs" &&
     !approval &&
@@ -122,7 +118,6 @@ export function TaskAgentPanel({
   const awaitsOk = status.kind === "needs" && !approval && !asksQuestion;
   const markDone = () => onUpdate({ id: todo.id, completed: true });
 
-  // The agent's icon and one line open each block; the model and place are its tooltip.
   const headline = (text: string, className?: string) => (
     <div
       className="flex min-w-0 items-center gap-2"
@@ -161,8 +156,6 @@ export function TaskAgentPanel({
             ))}
           </TaskWell>
           <TaskActionRow>
-            {/* Not while Starting: a reused chat may still be on its earlier turn, and Stop
-                interrupts whatever turn is active. */}
             {status.kind === "running" ? (
               <TaskPillButton disabled={isStopping} onClick={() => void stop()}>
                 {t("chat:stop")}
@@ -174,7 +167,6 @@ export function TaskAgentPanel({
       ) : null}
 
       {approval?.approvalScope ? (
-        // Computer and device consent have their own scoped choices; keep the full panel.
         <ComposerPendingApprovalPanel
           approval={approval}
           pendingCount={pendingApprovals.length}

@@ -85,9 +85,6 @@ function ConnectionsRemoteAccess({
       </div>
     );
 
-  // Only an authoritative signed-out answer asks for a sign-in. An unanswered
-  // read (launch, wake from sleep, a network blip) keeps this section neutral,
-  // so a live session is never presented as a lost one.
   if (account.signedOut === true)
     return (
       <SettingsSection title="Connections">
@@ -173,7 +170,6 @@ function ConnectionsRemoteAccess({
 function ConnectionsSsh() {
   const navigate = useNavigate();
   const flavor = desktopFlavorFromProtocol(window.location.protocol, import.meta.env.DEV);
-  // Remote releases publish no SSH runtime; the server refuses SSH setup there too.
   const showSshSetup =
     !!window.desktopBridge &&
     flavor !== "remote" &&

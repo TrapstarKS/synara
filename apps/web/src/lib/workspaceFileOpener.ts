@@ -1,14 +1,3 @@
-// FILE: workspaceFileOpener.ts
-// Purpose: Context + helpers that let file references rendered deep in the
-//          chat tree (markdown links, mention chips, work-log rows) open in an
-//          in-app workspace file viewer (right-dock file pane or editor pane)
-//          instead of an external editor.
-// Layer: Web UI helpers
-// Exports: WorkspaceFileOpenerContext, useWorkspaceFileOpener,
-//          resolveWorkspaceFileOpenTarget, resolveScratchPreviewFileOpenTarget,
-//          resolveDockFileOpenTarget,
-//          openWorkspaceFileReference, prefetchWorkspaceFile
-
 import { isSupportedLocalPreviewFilePath } from "@synara/shared/localPreviewFiles";
 import {
   isLocalAbsolutePath,
@@ -51,7 +40,6 @@ export interface WorkspaceFileOpener {
     beforeOpen?: () => void,
     position?: { x: number; y: number },
   ) => Promise<boolean>;
-  /** Optional hover warm-up for the file contents + syntax highlighter. */
   prefetchFile?: (path: string) => void;
 }
 
@@ -61,8 +49,6 @@ export function useWorkspaceFileOpener(): WorkspaceFileOpener | null {
   return useContext(WorkspaceFileOpenerContext);
 }
 
-// Trailing `:line` / `:line:col` suffix carried by resolved markdown file links.
-// The in-app viewer previews whole files, so the position is dropped.
 const FILE_POSITION_SUFFIX_PATTERN = /:\d+(?::\d+)?$/;
 const TRAILING_PATH_SEPARATOR_PATTERN = /[\\/]+$/;
 const SYNARA_PUBLIC_ASSET_PATH_PREFIXES = [
@@ -83,15 +69,6 @@ function resolveSynaraPublicAssetOpenTarget(path: string, workspaceRoot: string 
   return isWorkspaceRelativePathSafe(relativePath) ? relativePath : null;
 }
 
-/**
- * Maps directory references that can be identified without a filesystem probe
- * to the workspace-relative path expected by the Explorer. The workspace root
- * is always known to be a directory; descendants are treated as directories
- * only when the reference keeps an explicit trailing separator.
- *
- * An empty string means the workspace root itself. Null means the reference is
- * not a known in-workspace directory and should continue through file opening.
- */
 export function resolveWorkspaceDirectoryOpenTarget(
   rawPath: string,
   workspaceRoot: string | null,
@@ -103,8 +80,7 @@ export function resolveWorkspaceDirectoryOpenTarget(
   if (withoutPosition.length === 0) {
     return null;
   }
-  // Relative Markdown links can retain harmless "." segments after cwd is
-  // joined. Keep ".." intact so the containment checks still reject traversal.
+  // Keep ".." intact so the containment checks still reject traversal.
   const directoryPath = withoutPosition
     .replaceAll("\\", "/")
     .split("/")
@@ -123,12 +99,6 @@ export function resolveWorkspaceDirectoryOpenTarget(
   return workspaceRelativePathOf(withoutTrailingSeparators, workspaceRoot);
 }
 
-/**
- * Maps a chat file reference (workspace-relative, or absolute as produced by
- * `resolveMarkdownFileLinkTarget`, optionally with a `:line:col` suffix) to the
- * workspace-relative path the file-read RPC expects. Returns null when the
- * reference points outside the workspace.
- */
 export function resolveWorkspaceFileOpenTarget(
   rawPath: string,
   workspaceRoot: string | null,
@@ -147,8 +117,7 @@ export function resolveWorkspaceFileOpenTarget(
   if (workspaceRelativePath) {
     return workspaceRelativePath;
   }
-  // CentralIcon assets are linked in chat as Vite root URLs
-  // (`/central-icons-...`) but the file viewer needs the repo path.
+  // CentralIcon assets are linked in chat as Vite root URLs but the file viewer needs the repo path.
   return resolveSynaraPublicAssetOpenTarget(withoutPosition, workspaceRoot);
 }
 
@@ -170,8 +139,6 @@ export function resolveScratchPreviewFileOpenTarget(rawPath: string): string | n
   return isSupportedLocalPreviewFilePath(withoutPosition) ? withoutPosition : null;
 }
 
-// Right-dock file panes can show workspace files plus absolute local paths.
-// Relative paths still require a workspace; absolute paths are read as-is.
 export function resolveDockFileOpenTarget(
   rawPath: string,
   workspaceRoot: string | null,
@@ -228,7 +195,6 @@ export async function openWorkspaceFileReference(
   );
 }
 
-/** Opens a workspace path with the preferred external editor, if one is available. */
 export function openWorkspacePathExternally(path: string): Promise<void> {
   const api = readNativeApi();
   if (!api) {
@@ -358,16 +324,10 @@ export function prefetchWorkspaceFile(
   workspaceRoot: string,
   relativePath: string,
 ): void {
-  // Images, videos and PDFs stream through the local-image HTTP route, so there is no
-  // text read to warm and no syntax highlighter to load.
   if (isSupportedLocalPreviewFilePath(relativePath)) {
     return;
   }
-  // Bare filenames (no directory) usually do not exist at the workspace root and
-  // make the read RPC fall back to a tracked-index lookup, which can build the
-  // workspace index. Skip warming those on hover so a pointer sweep over many
-  // such references never triggers repeated index builds; the click-to-open
-  // path still resolves them on demand.
+  // Bare filenames make the read RPC fall back to a tracked-index lookup that can build the workspace index, so skip hover warm-up.
   if (!relativePath.includes("/")) {
     return;
   }

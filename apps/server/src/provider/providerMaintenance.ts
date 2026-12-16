@@ -50,7 +50,6 @@ export interface ProviderMaintenanceCommandAction {
   readonly executable: string;
   readonly args: ReadonlyArray<string>;
   readonly lockKey: string;
-  /** Put the selected provider binary's directory first so its package manager matches. */
   readonly pathPrepend?: string;
 }
 
@@ -77,7 +76,6 @@ export interface PackageManagedProviderMaintenanceDefinition {
     readonly args: (installSource: ProviderInstallSource) => ReadonlyArray<string>;
     readonly lockKey: string;
     readonly strategy: "always" | "matching-path";
-    /** Explicit source for native installs. Null delegates update truth to the provider CLI. */
     readonly latestVersionSource?: ProviderLatestVersionSource | null;
     readonly excludedInstallSources?: ReadonlyArray<ProviderInstallSource>;
     readonly isCommandPath?: (commandPath: string, env?: NodeJS.ProcessEnv) => boolean;
@@ -194,8 +192,6 @@ export function isCodexStandaloneCommandPath(
  * update can pin it explicitly.
  */
 export function deriveNpmGlobalPrefix(commandPath: string): string | null {
-  // normalizeCommandPath preserves length, so indices map back onto the
-  // original string, keeping its casing and separators intact.
   const normalized = normalizeCommandPath(commandPath);
   const unixIndex = normalized.indexOf("/lib/node_modules/");
   if (unixIndex > 0) {
@@ -412,8 +408,6 @@ function makeNativeProviderMaintenanceCapabilities(
   return makeProviderMaintenanceCapabilities({
     provider: definition.provider,
     packageName: installSource === "homebrew" ? null : definition.npmPackageName,
-    // Prefer explicit upstream metadata for channels like third-party Homebrew taps,
-    // then fall back to the package manager channel when its public API is usable.
     latestVersionSource: resolveLatestVersionSourceForInstallSource(definition, installSource),
     updateExecutable: executable ?? definition.nativeUpdate.executable,
     updateArgs: definition.nativeUpdate.args(installSource),
@@ -451,7 +445,6 @@ function makeProviderMaintenanceForInstallSource(input: {
   readonly homebrewPackage?: ProviderHomebrewPackageDefinition | null;
   readonly executable?: string | null;
   readonly pathPrepend?: string | null;
-  /** Path that matched install-source detection, used to pin the install tree. */
   readonly commandPath?: string | null;
 }): ProviderMaintenanceCapabilities {
   const { definition, installSource, homebrewPackage, executable, pathPrepend, commandPath } =
@@ -798,9 +791,6 @@ export function createProviderVersionAdvisory(input: {
     status: advisory.status,
     currentVersion: input.currentVersion,
     latestVersion,
-    // Knowable when a registry can be queried, or when a latest version was already
-    // resolved. Self-updating CLIs satisfy neither, so their status is pinned to
-    // "unknown" and must not be presented as "an update is waiting".
     latestVersionKnowable: capabilities.latestVersionSource !== null || latestVersion !== null,
     updateCommand: capabilities.update?.command ?? null,
     canUpdate: capabilities.update !== null,

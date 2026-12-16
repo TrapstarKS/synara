@@ -199,7 +199,6 @@ describe("Synara harness policy", () => {
     );
     assert.isNull(takeSynaraHarnessPolicyForSession(state, { gatewayControlAvailable: true }));
 
-    // The text-part form ACP adapters inject obeys the same once-per-session latch.
     const partState: { harnessPolicyDelivered?: boolean } = {};
     const input = { provider: "cursor", scopedGatewayConnectionAvailable: true } as const;
     assert.include(
@@ -294,7 +293,6 @@ describe("Synara harness policy", () => {
   it("withholds device guidance from sessions with no gateway control", () => {
     const policy = renderSynaraHarnessPolicy({ gatewayControlAvailable: false });
 
-    // Promising tools this session cannot reach would be a lie.
     assert.notInclude(policy, "device_list");
     assert.notInclude(policy, "device_describe_ui");
   });

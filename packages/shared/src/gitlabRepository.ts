@@ -103,9 +103,7 @@ export function parseGitLabMergeRequestUrl(
 // `host/path` shape, so `gitLabRepositoryKey` and `gitlabRepositoryReference` agree.
 
 export interface GitLabProjectRef {
-  /** Lowercased web host. Keeps a port only when an HTTP(S) remote named one; SSH ports are not web ports. */
   readonly host: string;
-  /** Namespace path with subgroups and the project, without `.git` (`group/sub/app`). */
   readonly path: string;
 }
 
@@ -179,7 +177,6 @@ export function parseGitLabProjectRemoteUrl(
   return projectRef(normalizeHost(host), normalizePath(path));
 }
 
-/** GitLab.com, or a host named after GitLab (`gitlab.example.com`, `gitlab-ce.corp.net`). */
 export function isLikelyGitLabHost(host: string): boolean {
   const labels = hostWithoutPort(host.trim().toLowerCase()).split(".");
   return labels.some((label) => label.startsWith("gitlab"));
@@ -201,12 +198,10 @@ export function parseGitLabRepositoryReference(
   );
 }
 
-/** True for `host/namespace/project` references; false for GitHub `owner/repo`. */
 export function isGitLabRepositoryReference(reference: string | null | undefined): boolean {
   return parseGitLabRepositoryReference(reference) !== null;
 }
 
-/** The service a repository reference lives on, for agent prompts that name where its text came from. */
 export function repositoryHostingServiceName(
   reference: string | null | undefined,
 ): "GitHub" | "GitLab" {

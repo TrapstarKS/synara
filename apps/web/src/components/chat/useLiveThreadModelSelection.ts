@@ -56,12 +56,10 @@ const threadModelSelectionSync = createThreadModelSelectionSync({
 
 export function useLiveThreadModelSelection(input: {
   threadId: ThreadId;
-  /** The selection stored on the server thread; absent for a chat not created yet. */
   serverModelSelection: ModelSelection | null | undefined;
   sessionInstanceId?: ProviderInstanceId | undefined;
   /** What a send would store: the composer's normalized selection. */
   composerModelSelection: ModelSelection;
-  /** Where picks are stored instead of the thread (a mate chat: the mate's engine). */
   sync?: ThreadModelSelectionSync;
 }) {
   const { threadId, serverModelSelection, sessionInstanceId, composerModelSelection } = input;
@@ -125,7 +123,6 @@ export function useLiveThreadModelSelection(input: {
     });
     return () => {
       stopListening();
-      // Leaving the chat stores a pick still waiting out its pause instead of dropping it.
       sync.flush(threadId);
     };
   }, [sync, threadId]);

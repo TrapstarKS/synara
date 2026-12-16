@@ -110,7 +110,6 @@ const recordCompletions = (dependencies: CompletionDeliveryDependencies) =>
         let resultJson = row.resultJson;
         if (resultJson === null) {
           const turns = yield* projectionTurns.listByThreadId({ threadId: childThreadId });
-          // The initial message owns the run, never whichever turn is latest at poll time.
           const turn = turns.find(
             (entry) => entry.pendingMessageId === row.initialMessageId && entry.turnId !== null,
           );
@@ -134,7 +133,6 @@ const recordCompletions = (dependencies: CompletionDeliveryDependencies) =>
             !(yield* repository.hasCompletedRun(row.childThreadId, turn.turnId))
           )
             return;
-          // A goal keeps the child working past its initial run, which is all this reports.
           const goalRun = yield* repository.hasGoalHistory(
             row.childThreadId,
             turn?.completedAt ?? failure?.completedAt ?? new Date().toISOString(),
@@ -196,7 +194,6 @@ const recordCompletions = (dependencies: CompletionDeliveryDependencies) =>
         // Replays must use the frozen result's timestamp, never the current clock.
         const createdAt = result.completedAt ?? row.createdAt;
         if (available) {
-          // The decider checks archive state inside the command queue too.
           yield* orchestrationEngine.dispatch({
             type: "thread.activity.append",
             commandId: CommandId.makeUnsafe(`gateway-completion:${row.childThreadId}`),
@@ -390,7 +387,6 @@ const resumeCreators = (dependencies: CompletionDeliveryDependencies) =>
     return pendingWakes.length > 0;
   });
 
-/** Re-read durable state on every pass; no in-memory terminal-event ownership. */
 export const deliverGatewayCompletions = (dependencies: CompletionDeliveryDependencies) =>
   Effect.gen(function* () {
     const hadPendingCompletions = yield* recordCompletions(dependencies);

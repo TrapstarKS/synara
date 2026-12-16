@@ -1,7 +1,3 @@
-// FILE: composerDraftModels.ts
-// Purpose: Normalizes provider-scoped model selections and resolves effective composer models.
-// Exports: Model state helpers used by persistence, actions, and the public facade.
-
 import {
   CHATGPT_REASONING_EFFORT_OPTIONS,
   GROK_REASONING_EFFORT_OPTIONS,
@@ -800,7 +796,6 @@ export function legacyToModelSelectionByProvider(
   modelOptions: ProviderModelOptions | null | undefined,
 ): ModelSelectionByProviderInstance {
   const result: ModelSelectionByProviderInstance = {};
-  // Add entries from the options bag (for non-active providers)
   if (modelOptions) {
     for (const provider of COMPOSER_PROVIDER_KINDS) {
       const options = modelOptions[provider];
@@ -817,7 +812,6 @@ export function legacyToModelSelectionByProvider(
       }
     }
   }
-  // Add/overwrite the active selection (it's authoritative for its provider)
   if (modelSelection) {
     result[modelSelectionStorageKey(modelSelection)] = modelSelection;
   }
@@ -876,10 +870,6 @@ export function deriveEffectiveComposerModelState(input: {
     input.selectedProvider,
     input.selectedProviderInstanceId,
   );
-  // OMP selections are explicit, potentially opaque selectors, not catalog
-  // rankings. Keep the requested model ahead of older selections and defaults,
-  // including obsolete picker-only role keys: the picker explains the required
-  // selection, and the OMP send boundary rejects them rather than substituting.
   if (input.selectedProvider === "omp") {
     const requestedSelection =
       (selectionMatchesSelectedInstance(activeSelection) ? activeSelection : null) ??
@@ -904,8 +894,6 @@ export function deriveEffectiveComposerModelState(input: {
         activeSelection.model,
       )
     : null;
-  // pi and omp serve fully dynamic catalogs, so a draft model can be absent
-  // from the option list; keep it ahead of the first-catalog-entry fallback.
   const unlistedDraftModel =
     input.selectedProvider === "pi" || input.selectedProvider === "omp" ? selectedDraftModel : null;
   const selectedModel =
@@ -943,20 +931,11 @@ export function resolvePreferredComposerModelSelection(input: {
     | undefined;
   threadModelSelection: ModelSelection | null | undefined;
   projectModelSelection: ModelSelection | null | undefined;
-  /**
-   * Agent and account picked in Settings for new chats (see resolveNewChatDefault).
-   * Applies only when nothing else decides the provider; draft, thread, and
-   * project selections keep their own account. Omitted means codex.
-   */
   newChatDefault?: NewChatDefault | null | undefined;
   resolveProviderForInstanceId?: (
     instanceId: ProviderInstanceId,
   ) => ProviderKind | null | undefined;
 }): ModelSelection {
-  // The draft's selection is the user's most recently used target: a fresh draft
-  // is seeded from the sticky (last-used) state, so this precedence is what
-  // makes a new chat reopen with the model and options used last time. Project
-  // and global defaults only apply when nothing has been used yet.
   const activeInstanceId = input.draft?.activeProvider ?? null;
   const activeDraftSelection = activeInstanceId
     ? input.draft?.modelSelectionByProvider[activeInstanceId]
@@ -984,7 +963,6 @@ export function resolvePreferredComposerModelSelection(input: {
           ),
         )
       : undefined;
-  // Ignore an account that resolves to a different agent than the default one.
   const defaultAccountInstanceId =
     defaultInstanceId &&
     (input.resolveProviderForInstanceId?.(defaultInstanceId) ??
@@ -1026,7 +1004,6 @@ export function resolvePreferredComposerModelSelection(input: {
     preferredInstanceId,
   );
 
-  // Pi and OMP have no static default model, so an empty draft falls back to Codex.
   const fallbackProvider =
     preferredProvider === "pi" || preferredProvider === "omp" ? "codex" : preferredProvider;
   const fallbackInstanceId =

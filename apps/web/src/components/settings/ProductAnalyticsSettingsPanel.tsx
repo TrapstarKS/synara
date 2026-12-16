@@ -9,7 +9,6 @@ import { Button } from "~/components/ui/button";
 import { IS_REMOTE_DESKTOP } from "~/branding";
 import { setFeedbackLogConsent } from "~/lib/feedbackLog";
 
-// Keep the persisted choice visible while reads or writes fail.
 export function ProductAnalyticsSettingsPanel() {
   const bridge = productAnalyticsBridge();
   const client = useQueryClient();

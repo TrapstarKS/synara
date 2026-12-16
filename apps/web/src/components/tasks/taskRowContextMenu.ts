@@ -34,12 +34,9 @@ export function missionIdOfMenuAction(action: TaskRowMenuAction): TodoMissionId 
 
 export function buildTaskRowContextMenu(
   input: {
-    /** Linked to a chat that still exists. */
     isDelegated: boolean;
     isDone: boolean;
-    /** False while a delegation is still starting, before its link has settled. */
     canUnlink: boolean;
-    /** Has a chat link at all, even to a chat that was deleted. */
     hasLink: boolean;
     /** The missions it can move between; none on a server without missions. */
     missions?: readonly TodoMission[] | undefined;
@@ -71,7 +68,6 @@ export function buildTaskRowContextMenu(
                   separatorBefore: true,
                 },
               ]),
-          // A link to a chat that was deleted can still be cleared.
           ...(hasLink && canUnlink
             ? [
                 {

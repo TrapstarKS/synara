@@ -35,7 +35,6 @@ export function resolveGitHubUpdateSource(
   };
 }
 
-// Human-facing releases page used only by the manual-download fallback.
 export function buildGitHubReleasesPageUrl(source: GitHubUpdateSource, tag?: string): string {
   const path =
     tag && tag.trim().length > 0

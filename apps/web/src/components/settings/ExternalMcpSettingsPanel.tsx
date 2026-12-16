@@ -77,6 +77,7 @@ export function ExternalMcpSettingsPanel(props: { active: boolean }) {
   const [allowDecisions, setAllowDecisions] = useState(false);
   const [allowHubRead, setAllowHubRead] = useState(false);
   const [allowHubWrite, setAllowHubWrite] = useState(false);
+  const [allowMessages, setAllowMessages] = useState(false);
   const [allowLocal, setAllowLocal] = useState(false);
   const [allowFullAccess, setAllowFullAccess] = useState(false);
   const [allowComputerControl, setAllowComputerControl] = useState(false);
@@ -105,6 +106,7 @@ export function ExternalMcpSettingsPanel(props: { active: boolean }) {
     if (allowDecisions) next.push("decisions:use");
     if (allowHubRead || allowHubWrite) next.push("hubs:read");
     if (allowHubWrite) next.push("hubs:write");
+    if (allowMessages) next.push("tasks:message");
     if (allowLocal) next.push("runtime:local");
     if (allowFullAccess) next.push("runtime:full-access");
     if (allowComputerControl) next.push("computer:control");
@@ -118,6 +120,7 @@ export function ExternalMcpSettingsPanel(props: { active: boolean }) {
     allowHubRead,
     allowHubWrite,
     allowLocal,
+    allowMessages,
     allowProjectRead,
     allowTaskWrite,
   ]);
@@ -136,6 +139,7 @@ export function ExternalMcpSettingsPanel(props: { active: boolean }) {
         expiresInDays: 30,
       }),
     onSuccess: (result) => {
+      setAllowMessages(false);
       setManualOpen(false);
       setSetup(result);
       void queryClient.invalidateQueries({ queryKey: INTEGRATIONS_QUERY_KEY });
@@ -370,6 +374,21 @@ export function ExternalMcpSettingsPanel(props: { active: boolean }) {
                   checked={allowProjectRead}
                   onCheckedChange={setAllowProjectRead}
                   aria-label={t("settings:readOtherProjectTasks")}
+                />
+              </div>
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <div className="text-ui leading-snug font-medium">
+                    {t("settings:externalPermission_sendMessages")}
+                  </div>
+                  <div className="mt-0.5 text-ui-sm leading-relaxed text-muted-foreground">
+                    {t("settings:externalPermission_sendMessagesDescription")}
+                  </div>
+                </div>
+                <Switch
+                  checked={allowMessages}
+                  onCheckedChange={setAllowMessages}
+                  aria-label={t("settings:externalPermission_sendMessages")}
                 />
               </div>
               <div className="flex items-start justify-between gap-4">

@@ -18,7 +18,6 @@ import type { TodoServiceError } from "../Errors.ts";
 
 export interface TodoServiceShape {
   readonly list: () => Effect.Effect<TodoListResult, TodoServiceError>;
-  /** Idempotent per id: retrying a create returns the stored to-do unchanged. */
   readonly create: (input: TodoCreateInput) => Effect.Effect<Todo, TodoServiceError>;
   readonly update: (input: TodoUpdateInput) => Effect.Effect<Todo, TodoServiceError>;
   /**

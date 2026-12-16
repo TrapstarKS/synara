@@ -10,12 +10,6 @@ import {
   TurnId,
 } from "./baseSchemas";
 
-// Personal to-dos shown in the Tasks view. A to-do can stand alone, carry a project
-// label, or be delegated to an agent chat — in which case `threadId` links the chat
-// whose live status the client derives. The thread's model, folder, and worktree
-// live on the thread itself, so the to-do never duplicates delegation settings.
-
-/** WsRpcError code the server uses to refuse Tasks where it is not enabled. */
 export const TASKS_UNAVAILABLE_ERROR_CODE = "TASKS_UNAVAILABLE";
 
 export const TODO_TITLE_MAX_LENGTH = 500;
@@ -38,10 +32,8 @@ function isCalendarDay(value: string): boolean {
   );
 }
 
-/** A calendar day in the user's local time (`YYYY-MM-DD`), not an instant. */
 export const TodoDueDate = Schema.String.check(
   Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/),
-  // The pattern alone accepts 2026-02-31 or 2026-13-01, which sort and display apart.
   Schema.makeFilter(isCalendarDay),
 );
 export type TodoDueDate = typeof TodoDueDate.Type;
@@ -80,12 +72,7 @@ export const Todo = Schema.Struct({
   projectId: Schema.NullOr(ProjectId),
   dueDate: Schema.NullOr(TodoDueDate),
   threadId: Schema.NullOr(ThreadId),
-  /**
-   * The linked chat's latest turn when the to-do was handed to it. Until a newer turn
-   * appears, that chat's state (an earlier reply, approval, or run) is not this to-do's.
-   */
   delegationBaseTurnId: Schema.NullOr(TurnId),
-  /** When threadId was last set; a fresh link's chat may not have reached every window yet. */
   linkedAt: Schema.NullOr(TodoIsoDateTime),
   completedAt: Schema.NullOr(TodoIsoDateTime),
   createdAt: TodoIsoDateTime,

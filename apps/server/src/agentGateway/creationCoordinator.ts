@@ -79,7 +79,6 @@ import type { AwaitRegistration } from "./awaitThreads.ts";
 import type { GatewayWaitRow, PinnedWaitScope } from "./awaitRepository.ts";
 
 const CREATION_REPLAY_WAIT_MS = 60_000;
-/** Told to the creator with the result, because whether a wave resumes it varies per turn. */
 export const CREATOR_RESUME_NEXT =
   "Synara resumes this thread with the results once every initial run has finished. Do not wait or poll: finish any other work, then end your turn. Call synara_wait_for_threads only if this same turn must use the results.";
 export const CREATOR_WAIT_NEXT =
@@ -156,15 +155,9 @@ export interface ThreadCreationRecapInput {
   readonly callerThreadId: string;
   readonly callerTurnId: string;
   readonly result: SynaraCreateThreadsResult;
-  /** Set when the threads were created on another paired computer. */
   readonly remote?: { readonly environmentId: string; readonly hostName: string };
 }
 
-/**
- * Append the transcript recap card to the caller's own turn. The ids are
- * derived from the operation (and its computer) so a retry never adds a
- * second card; a failed append only warns.
- */
 export function appendThreadCreationRecap(
   orchestrationEngine: Pick<OrchestrationEngineShape, "dispatch">,
   input: ThreadCreationRecapInput,
@@ -220,7 +213,6 @@ interface CreationCoordinatorDependencies {
   readonly git: GitCoreShape;
   readonly providerDiscovery: ProviderDiscoveryServiceShape;
   readonly operationRepository: AgentGatewayOperationRepositoryShape;
-  /** Lets a turn started by a wake arm the next one; without it only human turns can. */
   readonly projectionTurns?: Pick<ProjectionTurnRepositoryShape, "getByTurnId">;
   readonly externalMcpRepository?: ExternalMcpRepositoryShape;
   readonly awaitedDispatch?: AwaitedDispatch;
@@ -379,13 +371,6 @@ interface CreationOperationStore {
   ) => Effect.Effect<void, Error>;
 }
 
-/**
- * Build the durable, exactly-once thread-creation coordinator.
- *
- * The coordinator owns its per-caller-turn locks and all git/orchestration
- * compensation state. Keeping that state beside the saga prevents the MCP
- * transport and unrelated tools from becoming accidental recovery owners.
- */
 export const makeCreateThreadsHandler = Effect.fn(function* (
   dependencies: CreationCoordinatorDependencies,
 ) {
@@ -435,8 +420,6 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
         ),
     );
 
-  // How many automatic resumes led to this turn without a human message in between.
-  // An unknown link counts as the limit, so a chain that cannot be verified stops.
   const resumeChainLength = (callerThreadId: ThreadId, callerTurnId: string) =>
     Effect.gen(function* () {
       if (!projectionTurns) return 0;
@@ -456,7 +439,6 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
       }
       return MAX_GATEWAY_RESUME_CHAIN;
     }).pipe(
-      // Creation never fails on this lookup: an unreadable chain simply does not arm.
       Effect.catch((error) =>
         Effect.logWarning("gateway resume chain lookup failed", { callerThreadId, error }).pipe(
           Effect.as(MAX_GATEWAY_RESUME_CHAIN),
@@ -599,8 +581,6 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
         ...(callerTurnId ? { callerTurnId } : {}),
         requestId: input.requestId,
       })}`;
-      // Hub routing metadata belongs to admission, not standalone creation or
-      // its durable retry identity.
       const fingerprint = stableGatewayDigest(
         {
           ...input,
@@ -757,13 +737,8 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
         );
       }
       let resumeContextJson: string | undefined;
-      // A batch a local thread creates for itself resumes that thread by default.
-      // Hub work, external integrations and other computers keep their own delivery.
       const creatorOwned = context.kind === "provider-session" && !context.remoteCaller;
-      // Asking only for passive delivery keeps its meaning: the result waits for the next turn.
       const passiveOnly = input.threads.some((spec) => spec.notifyCreatorOnComplete === true);
-      // An active goal restarts the creator after every turn, so ending the turn early
-      // would only spin it until the batch finishes; it waits within its turn instead.
       const goalDriven =
         caller != null && "modelSelection" in caller && Boolean(activeThreadGoal(caller)?.trim());
       // An awaited batch (awaitResult) already continues the creator through its registered
@@ -797,7 +772,6 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
             latestUserMessageAt: armable.latestUserMessageAt,
           });
         } else if (input.resumeCreatorOnComplete) {
-          // The default falls back to waiting; only an explicit request is refused.
           return yield* Effect.fail(
             new GatewayToolError(
               "capability_denied",
@@ -936,8 +910,6 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
           }
           const inheritedRuntimeMode =
             context.kind === "hub-work" ? context.inheritedRuntimeMode : undefined;
-          // An inherited default may need a stricter mode on a different provider.
-          // Explicit requests still reach validation unchanged.
           const compatibleInheritedRuntimeMode =
             inheritedRuntimeMode !== undefined &&
             autoRuntimeModeSelectionIssue({
@@ -1029,9 +1001,7 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
               );
             }
             const requestedRef = spec.baseRef ?? spec.baseBranch ?? "HEAD";
-            // Named refs are shared across linked worktrees, while HEAD is checkout-local.
-            // Always resolve same-project requests from the caller's selected checkout so
-            // an explicit baseRef:"HEAD" cannot silently jump back to the primary checkout.
+            // Named refs are shared across linked worktrees but HEAD is checkout-local, so resolve from the caller's checkout.
             const sourceCwd =
               caller?.projectId === projectId
                 ? (caller.worktreePath ?? project.workspaceRoot)
@@ -1145,9 +1115,7 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
             projectScripts: project.scripts,
             worktreeRef,
             copyChangesFrom,
-            // Deterministic like the planned path: an exact-plan retry must
-            // resolve to the same branch, and recovery reclaims it by name.
-            // The 8-hex-digit token keeps it a temporary synara/* branch.
+            // Deterministic so an exact-plan retry resolves to the same branch and recovery can reclaim it by name.
             newBranch:
               environment === "worktree" && sharedWorktree === null
                 ? `${WORKTREE_BRANCH_PREFIX}/${stableGatewayDigest({ operationId, index, resource: "worktree-branch" }, 8)}`
@@ -1237,22 +1205,14 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                         .removeWorktree({
                           cwd: worktree.cwd,
                           path: worktree.path,
-                          // Ownership was never recorded for this path: creation failed
-                          // right after the worktree appeared, or the interruptible setup
-                          // script failed or was interrupted. Copied baseline changes and
-                          // partial setup output make a non-forced removal fail by
-                          // construction.
+                          // Ownership was never recorded for this path; copied baseline changes and partial setup output make a non-forced removal fail.
                           force: true,
                         })
                         .pipe(
                           Effect.flatMap(() =>
                             worktree.branch === null
                               ? Effect.void
-                              : // The branch is this operation's own deterministic
-                                // synara/* name and its worktree was just force-removed.
-                                // A non-forced delete would fail whenever the pinned
-                                // ref is not merged into the root HEAD (e.g. PR heads),
-                                // stranding the name and blocking exact-plan retries.
+                              : // Branch is the operation's own synara-prefixed name; a non-forced delete fails when the pinned ref (e.g. a PR head) is unmerged.
                                 git.deleteBranch({
                                   cwd: worktree.cwd,
                                   branch: worktree.branch,
@@ -1307,10 +1267,7 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                 ),
             { discard: true },
           );
-          // Do not make a task terminal before cleanup has been attempted. The
-          // durable capacity view treats planned/created tasks and non-terminal
-          // failed compensation as active, so projector lag and restart cannot
-          // briefly admit a replacement while this task may still be running.
+          // Do not mark the task terminal before cleanup is attempted, or projector lag and restart could admit a replacement while it still runs.
           yield* operationStore.markTaskStatus(operationId, "failed").pipe(
             Effect.catch((error) =>
               Effect.logWarning("agent gateway could not mark external task failed", {
@@ -1615,9 +1572,7 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                     }),
                   ),
                 );
-                // The setup script can run for minutes, so it must stay
-                // interruptible: the abort signal kills the child process and
-                // the tracked, still-ownerless worktree is compensated away.
+                // The setup script can run for minutes, so it stays interruptible: abort kills the child and the ownerless worktree is compensated.
                 yield* Effect.tryPromise({
                   try: (signal) =>
                     runWorktreeSetupScript(entry.projectScripts, trackedWorktree.path, signal),
@@ -1760,9 +1715,7 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                   : {}),
                 createdAt: gatewayIsoNow(),
               });
-              // The dispatch can outlive the caller turn. Recheck after it returns so
-              // a child started in that final race window is compensated as part of
-              // the same durable operation instead of being left detached.
+              // The dispatch can outlive the caller turn; recheck so a child started in that race window is compensated, not left detached.
               yield* context.assertAuthority();
 
               yield* operationStore.markTaskStatus(operationId, "created");
@@ -1785,14 +1738,11 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                 environment: entry.environment,
                 branch,
                 worktreePath,
-                // Ready-to-use markdown target for `message_user` replies
-                // and thread mentions; renders as a clickable thread link.
                 link: `thread://${entry.ids.threadId}`,
                 status: "task_dispatched" as const,
               };
             });
-          // A single worker already belongs to this request fiber. For a batch,
-          // join or interrupt every started worker before compensation snapshots ownership.
+          // For a batch, join or interrupt every started worker before compensation snapshots ownership.
           const results = yield* prepared.length <= 1
             ? restore(Effect.forEach(prepared, dispatchWorker))
             : Effect.gen(function* () {

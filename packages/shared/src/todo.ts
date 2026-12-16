@@ -5,10 +5,6 @@
 
 import type { Todo, TodoMissionId, TodoUpdateInput } from "@synara/contracts";
 
-/**
- * Applies a partial update. `completed` stamps completedAt once (re-completing keeps
- * the original instant) and clears it on reopen; `updatedAt` is the caller's.
- */
 export function applyTodoPatch(todo: Todo, patch: TodoUpdateInput, updatedAt: string): Todo {
   const completedAt =
     patch.completed === undefined

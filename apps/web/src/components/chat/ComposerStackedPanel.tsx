@@ -1,8 +1,3 @@
-// FILE: ComposerStackedPanel.tsx
-// Purpose: Shared chrome for panels stacked above the composer input.
-// Layer: Chat composer layout primitive
-// Exports: ComposerStackedPanel and divider token for inner stacked-panel rows.
-
 import { type HTMLAttributes, type ReactNode, type Ref } from "react";
 
 import { cn } from "~/lib/utils";
@@ -18,11 +13,9 @@ interface ComposerStackedPanelProps extends HTMLAttributes<HTMLDivElement> {
   attachedToPrevious?: boolean;
   /** Drops the hairline outline, keeping only the translucent surface (empty-landing tray). */
   borderless?: boolean;
-  /** Keeps a complete outline and bottom corners when separated from the input. */
   detached?: boolean;
 }
 
-/** Single owner for composer-stacked panel frame, border, radius, and surface chrome. */
 export function ComposerStackedPanel({
   children,
   className,

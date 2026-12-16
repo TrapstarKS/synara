@@ -13,7 +13,7 @@ import {
   type HostedBotsSynaraThread,
   ThreadId,
 } from "@synara/contracts";
-import { EXTERNAL_MCP_TOOL_ACCESS } from "@synara/shared/externalMcpToolAccess";
+import { EXTERNAL_MCP_TOOL_CAPABILITIES } from "@synara/shared/externalMcpToolAccess";
 import { runtimeModeEscalatesPrivilege } from "@synara/shared/runtimeMode";
 import { Effect, Exit, Layer, Option, Schema } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
@@ -54,7 +54,7 @@ const CALLER_SECRET_MIN_CHARS = 32;
 // plus runtime:* so the binding's runtime/env ceilings can be granted. Not validated against
 // the integration's current grant: that intersection applies per call (BOT-95).
 const BOT_BINDING_CAPABILITY_CEILING: ReadonlySet<ExternalMcpCapability> = new Set([
-  ...Object.values(EXTERNAL_MCP_TOOL_ACCESS).map((policy) => policy.capability),
+  ...EXTERNAL_MCP_TOOL_CAPABILITIES,
   "runtime:local",
   "runtime:full-access",
 ]);
@@ -121,9 +121,6 @@ export const makeExternalMcpService = Effect.gen(function* () {
       ),
     );
 
-  // Scope "all" resolves the allowed set from the live project projection on
-  // every verification, so projects added after the integration was created
-  // are granted automatically.
   const toVerified = (
     integration: ExternalMcpIntegrationRecord,
   ): Effect.Effect<ExternalMcpVerifiedClient, ExternalMcpError> =>
@@ -236,6 +233,13 @@ export const makeExternalMcpService = Effect.gen(function* () {
         return yield* toExternalMcpError(
           "invalid_scope",
           'The "tasks:create" capability requires "projects:read".',
+          400,
+        );
+      }
+      if (capabilities.includes("tasks:message") && !capabilities.includes("tasks:read")) {
+        return yield* toExternalMcpError(
+          "invalid_scope",
+          'The "tasks:message" capability requires "tasks:read".',
           400,
         );
       }
@@ -820,6 +824,9 @@ export const makeExternalMcpService = Effect.gen(function* () {
           `A bot binding cannot hold: ${outside.join(", ")}.`,
           403,
         );
+      }
+      if (capabilities.includes("tasks:message") && !capabilities.includes("tasks:read")) {
+        return yield* invalidBinding('The "tasks:message" capability requires "tasks:read".');
       }
       if (input.runtimeCeiling === "full-access" && !capabilities.includes("runtime:full-access")) {
         return yield* invalidBinding('A full-access runtime ceiling needs "runtime:full-access".');

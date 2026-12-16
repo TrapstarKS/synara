@@ -11,7 +11,6 @@ import type { SynaraDesktopFlavor } from "@synara/shared/desktopIdentity";
 export { UI_LOCALES, UI_LOCALE_REGISTRY, UI_LANGUAGE_PREFERENCES };
 export type { UiLanguagePreference, UiLocale };
 
-/** Only catalog identities may reach a namespace-aware translator; other strings are data. */
 export function isUiMessageKey(
   message: string,
   namespaces: Readonly<Record<string, unknown>>,

@@ -67,7 +67,7 @@ describe("externalMcpToolAccess", () => {
       "synara_forget_memory",
     ]);
     for (const name of memoryWrites) expect(externalMcpToolAccess(name)).toBe("approval");
-    expect(EXTERNAL_MCP_TOOL_POLICY_VERSION).toBe(6);
+    expect(EXTERNAL_MCP_TOOL_POLICY_VERSION).toBe(7);
   });
 
   it("lists the instruction file read under instructions:read (BOT-20, BOT-24, BOT-102)", () => {
@@ -81,6 +81,22 @@ describe("externalMcpToolAccess", () => {
     expect(externalMcpToolAccess("synara_computer_click")).toBe("off");
     expect(externalMcpToolAccess("toString")).toBe("off");
     expect(externalMcpToolAccess("")).toBe("off");
+  });
+
+  it("distinguishes follow-ups from full task control", () => {
+    expect(allowedExternalMcpTools(["tasks:message"])).toEqual([]);
+    const followUps = allowedExternalMcpTools(["tasks:message", "tasks:read"]);
+    expect(followUps).toContain("synara_send_message");
+    expect(followUps).not.toContain("synara_interrupt_thread");
+    expect(allowedExternalMcpTools(["tasks:write"])).toEqual([
+      "synara_send_message",
+      "synara_interrupt_thread",
+    ]);
+    expect(
+      allowedExternalMcpTools(["tasks:write", "tasks:message", "tasks:read"]).filter(
+        (tool) => tool === "synara_send_message",
+      ),
+    ).toHaveLength(1);
   });
 
   it("filters allowed tools by capability", () => {

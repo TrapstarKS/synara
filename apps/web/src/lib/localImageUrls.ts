@@ -1,22 +1,18 @@
-// FILE: localImageUrls.ts
-// Purpose: Builds authenticated local-image URLs for markdown image/video previews and downloads.
-// Layer: Web utility
-// Exports: local image/video URL detection and builders
-// Depends on: wsHttpUrl (so desktop requests carry the legacy startup token used by attachments)
-//             and @synara/shared/localPreviewFiles for the canonical route + extension allowlist.
-
 import {
   SUPPORTED_LOCAL_IMAGE_EXTENSION_REGEX,
   SUPPORTED_LOCAL_VIDEO_EXTENSION_REGEX,
 } from "@synara/shared/localPreviewFiles";
-import { isLocalAbsolutePath, isWindowsAbsolutePath } from "@synara/shared/path";
+import {
+  isLocalAbsolutePath,
+  isWindowsAbsolutePath,
+  stripFileUrlDriveSlash,
+} from "@synara/shared/path";
 import { parseFileUrlHref } from "@synara/shared/fileUrls";
 
 import { resolveExecutionResource } from "./wsHttpUrl";
 
 export function normalizeMarkdownImagePath(src: string): string {
-  // "/C:/x" (from file:///C:/x or `</C:/x>`) is a Windows drive path.
-  return decodeMarkdownImagePath(src).replace(/^\/(?=[A-Za-z]:[\\/])/, "");
+  return stripFileUrlDriveSlash(decodeMarkdownImagePath(src));
 }
 
 function decodeMarkdownImagePath(src: string): string {
@@ -31,8 +27,6 @@ function decodeMarkdownImagePath(src: string): string {
   }
 }
 
-// Shared locality rule for markdown media: the extension must match the kind's
-// allowlist and the source must be a filesystem path, not a URL with a scheme.
 function isLocalMarkdownMediaSrc(src: string | undefined, extensionRegex: RegExp): src is string {
   if (!src) {
     return false;
@@ -41,8 +35,7 @@ function isLocalMarkdownMediaSrc(src: string | undefined, extensionRegex: RegExp
   if (!extensionRegex.test(normalized)) {
     return false;
   }
-  // Treat Windows-style absolute paths (e.g. `C:\foo\bar.png`) as local even though
-  // their drive prefix would otherwise look like a URI scheme.
+  // A Windows drive prefix such as C:\ would otherwise look like a URI scheme, so treat these as local paths.
   if (isWindowsAbsolutePath(normalized)) {
     return true;
   }
@@ -73,11 +66,8 @@ export function buildLocalImageUrl(input: {
   /** Raw canonical host path has already been decoded; never interpret percent escapes twice. */
   readonly canonicalPath?: string | undefined;
   readonly download?: boolean;
-  // Accept an explicit `undefined` (not just absent) so callers can forward an
-  // optional `previewGrant: string | null | undefined` straight through under
-  // exactOptionalPropertyTypes. Internally falsy grants are simply omitted below.
+  // Accept an explicit undefined so callers can forward string, null or undefined under exactOptionalPropertyTypes.
   readonly grant?: string | null | undefined;
-  /** Changes the preview URL so an explicit reload bypasses browser caching. */
   readonly cacheKey?: string | number | undefined;
 }): string {
   return resolveExecutionResource({

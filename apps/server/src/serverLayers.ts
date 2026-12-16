@@ -608,11 +608,7 @@ export function makeServerRuntimeServicesLayer(
   ).pipe(Layer.provideMerge(serverSettingsLayer), Layer.provideMerge(NodeServices.layer));
 }
 
-/**
- * Compose the two top-level server graphs around one credential layer. Provider
- * adapters issue tokens from this registry and the HTTP gateway verifies those
- * same tokens, so constructing them independently would break scoped MCP.
- */
+/** Provider adapters issue tokens from this registry and the HTTP gateway verifies them, so both graphs share one credential layer. */
 export function makeServerApplicationLayers() {
   const agentGatewayCredentialsLayer = AgentGatewayCredentialsWithSecretsLive;
   // One connector instance owns the ChatGPT path secret and tunnel; provider

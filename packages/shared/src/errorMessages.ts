@@ -10,9 +10,7 @@
 // of truth and cannot silently drift apart when the wording is edited.
 export const THREAD_NOT_ARCHIVED_INVARIANT_MARKER = "is not archived for command";
 
-// A duplicate approval can race the authoritative interaction update back to
-// the browser. The server still rejects the duplicate, while the client treats
-// this marker as an instruction to refresh the already-settled request.
+// A duplicate approval can race the authoritative update back to the browser; the client uses this marker to refresh the settled request.
 export const APPROVAL_ALREADY_ANSWERED_INVARIANT_MARKER = "was already answered.";
 
 // Gateways answer an oversized body with a 413 page; resending the same history

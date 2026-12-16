@@ -1,8 +1,3 @@
-// FILE: chatRouteRecovery.ts
-// Purpose: Gives route restore flows one authoritative backend refresh before falling back.
-// Layer: Routing support
-// Exports: empty-startup snapshot recovery helper shared by chat index and thread routes.
-
 import type { NativeApi } from "@synara/contracts";
 
 import { LAST_ROUTE_KEY } from "./appNavigation";

@@ -1,8 +1,3 @@
-// FILE: ExpandedImageOverlay.tsx
-// Purpose: Shared fullscreen image preview overlay.
-// Layer: Chat and composer UI component
-// Exports: ExpandedImageOverlay
-
 import { useLayoutEffect, useState } from "react";
 
 import { LocalImageErrorCard, useLocalImageDownloadClick } from "~/components/LocalImagePreview";
@@ -20,7 +15,6 @@ interface ExpandedImageOverlayProps {
   readonly onNavigate: (direction: -1 | 1) => void;
 }
 
-/** Retry remounts only this image, preserving the overlay and its navigation. */
 function ExpandedImageContent({
   source,
   name,

@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// FILE: verify-packaged-desktop-startup.ts
-// Purpose: Launches a packaged desktop payload from an isolated temporary tree before upload.
-// Layer: Release verification script
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import {
@@ -260,7 +257,6 @@ export function verifyPackagedRuntimeDependencies(
     "apps/server/dist/runtimeDependencySmoke.mjs",
   );
   const env: NodeJS.ProcessEnv = { ...isolatedEnvironment, ELECTRON_RUN_AS_NODE: "1" };
-  // A workspace loader or NODE_PATH could conceal a missing packaged dependency.
   delete env.NODE_OPTIONS;
   delete env.NODE_PATH;
   const result = spawnSync(runtime.executable, [entry], {
@@ -375,7 +371,6 @@ function waitForExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
 async function terminateProcessTree(child: ChildProcess): Promise<void> {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === "win32") {
-    // Bounded: a taskkill that cannot finish must not hold the smoke open.
     spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], {
       stdio: "ignore",
       windowsHide: true,

@@ -691,10 +691,6 @@ describe("buildTurnDiffSummaryByAssistantMessageId", () => {
   });
 
   it("does not leak a summary to an unrelated message even when ids look similar", () => {
-    // Regression for the "Files changed on wrong thread" bug: before the fix,
-    // the server synthesized `assistant:<turnId>` ids that could collide with
-    // the real message id of a different turn. Anchoring by the matching turn's
-    // response segment prevents the card from attaching to unrelated rows.
     const result = buildTurnDiffSummaryByAssistantMessageId({
       turnDiffSummaries: [makeSummary({ turnId: "turn-files-changed" })],
       messages: [
@@ -775,8 +771,6 @@ describe("deriveTurnDiffSummaryIndex", () => {
       messages: settledMessages(),
       inferredCheckpointTurnCountByTurnId: checkpointCounts,
     });
-    // The store rebuilds the message array per flush; only the streaming message's
-    // text moved, which nothing in the lookup reads.
     const second = derive({
       turnDiffSummaries,
       messages: settledMessages().map((entry) => (entry.id === "a-2" ? { ...entry } : entry)),
@@ -882,16 +876,12 @@ describe("deriveTurnDiffSummaryIndex", () => {
       inferredCheckpointTurnCountByTurnId: inferred(["turn-1"]),
     });
 
-    // The diff for turn-1 anchors on the last assistant row of its user segment, so a
-    // later user message must not move it.
     const after = derive({
       turnDiffSummaries,
       messages: [...settledMessages(), message("u-3", "user", null)],
       inferredCheckpointTurnCountByTurnId: inferred(["turn-1"]),
     });
 
-    // A new user turn with no assistant row yet moves nothing the lookup reads, so the
-    // map survives the flush and the settled turn keeps its undo anchor.
     expect(after).toBe(before);
     expect(after.byAssistantMessageId.get(MessageId.makeUnsafe("a-1"))?.turnId).toBe(
       TurnId.makeUnsafe("turn-1"),
@@ -920,7 +910,6 @@ describe("deriveTurnDiffSummaryIndex", () => {
 
     expect(otherThread).not.toBe(firstThread);
     expect(otherThread.byAssistantMessageId).not.toBe(firstThread.byAssistantMessageId);
-    // Each thread keeps its own entry, so returning to one reuses what it built.
     expect(firstThreadAgain).toBe(firstThread);
   });
 
@@ -1294,12 +1283,9 @@ describe("deriveMessagesTimelineRows", () => {
       assistantTurnInProgress: true,
       assistantCopyStreaming: true,
     });
-    // Before the last request, or tagged with another turn: settled chrome.
     expect(messageRow(live, "earlier")?.assistantTurnInProgress).toBe(false);
     expect(messageRow(live, "other-turn")?.assistantTurnInProgress).toBe(false);
 
-    // Without a turn id yet (revert, reconnect, a follow-up before its turn
-    // exists) nothing changes.
     const noTurnId = deriveMessagesTimelineRows({
       ...baseInput,
       isWorking: true,
@@ -1333,8 +1319,6 @@ describe("deriveMessagesTimelineRows", () => {
       ],
     });
     const row = messageRow(rows, "untagged");
-    // Terminal, so it owns the turn's chrome once the turn ends, but it does not
-    // fold or show that chrome while the turn is still live.
     expect(row?.showAssistantCopyButton).toBe(true);
     expect(row?.assistantTurnInProgress).toBe(true);
     expect(row?.collapsedTurnItems).toBeUndefined();
@@ -1356,8 +1340,6 @@ describe("deriveMessagesTimelineRows", () => {
         }),
       ],
     });
-    // The Environment panel and Subagents dock list them; the transcript keeps
-    // them inside "Worked for", still one row per launch group.
     expect(rows.filter((row) => row.kind === "work")).toEqual([]);
     const done = messageRow(rows, "done")!;
     expect(collapsedSignature(done)).toEqual(["work:a", "narration:narration", "work:c"]);
@@ -1409,7 +1391,6 @@ describe("deriveMessagesTimelineRows", () => {
     ).not.toBe(true);
   });
 
-  // Launch turn, then two responses woken by background subagents finishing.
   const wokenResponseEntries = (options: { lastStreaming: boolean }): TimelineEntry[] => [
     userEntry("u1", "2026-01-01T00:00:00Z"),
     assistantEntry("plan", "2026-01-01T00:00:01Z", { turnId: "t1", text: "Launching" }),
@@ -1454,7 +1435,6 @@ describe("deriveMessagesTimelineRows", () => {
       "work:done-2",
       "work:check-2",
     ]);
-    // The completion line is gone: the woken turn's header says what woke it.
     expect(rows.some((row) => row.kind === "work")).toBe(false);
     expect(messageRow(rows, "launched")?.turnHeader?.resumedBy).toBeNull();
     expect(messageRow(rows, "report-1")?.turnHeader?.resumedBy).toEqual([
@@ -1463,18 +1443,13 @@ describe("deriveMessagesTimelineRows", () => {
     expect(formatTurnHeaderLabel(messageRow(rows, "report-2")!.turnHeader!)).toBe(
       "Resumed: “Second” finished · 3.0s",
     );
-    // A woken response's clock starts when the subagent finished, not when the
-    // previous reply did.
     expect(messageRow(rows, "report-1")?.durationStart).toBe("2026-01-01T00:01:00Z");
 
-    // A reply the background tasks carried on ends only once, on its last answer.
     expect(messageRow(rows, "launched")?.assistantResponseContinues).toBe(true);
     expect(messageRow(rows, "report-1")?.assistantResponseContinues).toBe(true);
     expect(messageRow(rows, "report-2")?.assistantResponseContinues).toBeUndefined();
-    // Each response still owns its terminal answer (turn header, changed files).
     expect(messageRow(rows, "launched")?.showAssistantCopyButton).toBe(true);
     expect(messageRow(rows, "report-2")?.showAssistantCopyButton).toBe(true);
-    // Copy takes the whole reply from its last answer.
     expect(messageRow(rows, "report-2")?.assistantReplyCopyText).toBe(
       "Launched 2 subagents.\n\nReport 1\n\nReport 2",
     );
@@ -1514,7 +1489,6 @@ describe("deriveMessagesTimelineRows", () => {
       expect(header?.kind === "working-header" && header.resumedBy).toEqual([
         { description: "Second", outcome: "finished" },
       ]);
-      // It sits right after the previous turn, where the completion line was.
       const previous = rows[headerIndex - 1];
       expect(previous?.kind === "message" && previous.message.id).toBe("report-1");
       expect(rows.some((row) => row.kind === "work" && row.id === "entry-done-2")).toBe(false);
@@ -1746,8 +1720,6 @@ describe("deriveMessagesTimelineRows", () => {
     });
     expect(liveRows.find((row) => row.kind === "working-header")?.createdAt).toBe(at(10));
 
-    // The stale end lies between the two wakes: validate against the latest
-    // wake first, then extend only the start to include both completed tasks.
     expect(messageRow(rows, "report")?.turnHeader).toMatchObject({
       elapsed: "20s",
       endedAt: at(30),
@@ -1841,16 +1813,11 @@ describe("deriveMessagesTimelineRows", () => {
       "work:w2",
     ]);
     expect(terminal!.inlineWorkEntries).toBeUndefined();
-    // Timed from the user message, not from the last intermediate narration.
     expect(terminal!.turnHeader?.elapsed).toBe("6.0s");
     expect(rows.some((row) => row.kind === "work")).toBe(false);
   });
 
   it("folds settled message-segments into the collapsed group instead of stranding the turn", () => {
-    // Streaming delivery splits a settled assistant message whose deltas were
-    // interleaved with tool rows into message-segment slices. Those slices must
-    // not stop the fold scan, or everything earlier in the turn renders above
-    // the "Worked for..." disclosure.
     const segmented: ChatMessage = {
       id: MessageId.makeUnsafe("seg-msg"),
       role: "assistant",
@@ -1917,7 +1884,6 @@ describe("deriveMessagesTimelineRows", () => {
       "narration:seg-msg",
       "work:w2",
     ]);
-    // The segmented message folds once and keeps its original reference.
     const narration = terminal!.collapsedTurnItems!.find(
       (item) => item.kind === "narration" && item.id === "seg-msg",
     );
@@ -1963,9 +1929,6 @@ describe("deriveMessagesTimelineRows", () => {
   });
 
   it("times the collapsed disclosure from the turn start, not the last intermediate assistant message", () => {
-    // Mirrors a provider failure + retry: the first attempt's assistant message
-    // completes 22m20s in, the retry answers 40s later. The disclosure folds
-    // the whole run, so the timer must cover it too — not just the retry tail.
     const rows = deriveMessagesTimelineRows({
       ...baseInput,
       timelineEntries: [
@@ -1992,7 +1955,6 @@ describe("deriveMessagesTimelineRows", () => {
   });
 
   it("times a request-less subagent run from its turn, not from its single message", () => {
-    // A subagent child thread has no user message: the message clock spans 1ms.
     const rows = deriveMessagesTimelineRows({
       ...baseInput,
       timelineEntries: [
@@ -2019,7 +1981,6 @@ describe("deriveMessagesTimelineRows", () => {
   });
 
   it("times a stopped turn to its interruption and marks it stopped", () => {
-    // The preamble settles 5.8s in; the user stops the turn 16s in.
     const rows = deriveMessagesTimelineRows({
       ...baseInput,
       timelineEntries: [
@@ -2148,7 +2109,6 @@ describe("deriveMessagesTimelineRows", () => {
       }),
     });
 
-    // The stop line closes the turn after everything it showed.
     expect(rows.map((row) => row.kind)).toEqual(["message", "work", "inline-visual"]);
     expect(rows[1]).not.toHaveProperty("turnEndMarker");
     expect(rows[2]).toMatchObject({
@@ -2193,7 +2153,6 @@ describe("deriveMessagesTimelineRows", () => {
             startedAt: "2026-01-01T00:00:00.100Z",
             completedAt: "2026-01-01T00:00:04Z",
           }),
-          // The provider opens the woken turn only when it replies, in a burst.
           makeSummary({
             turnId: "t2",
             startedAt: "2026-01-01T00:01:02.900Z",
@@ -2736,8 +2695,6 @@ describe("deriveMessagesTimelineRows", () => {
   });
 
   it("folds a settled turn while background subagents are still running", () => {
-    // SYN-143: an idle parent with live background subagents used to stay
-    // half-folded, leaving a "Used N tools" summary above its answer.
     const rows = deriveMessagesTimelineRows({
       ...baseInput,
       activeTurnId: TurnId.makeUnsafe("t1"),
@@ -2964,10 +2921,6 @@ describe("deriveMessagesTimelineRows", () => {
       byteLength: 2048,
       sha256: "a".repeat(64),
     };
-    // From the persisted activities, as the transcript receives them: the
-    // provider's own record of the tool call while its arguments still stream
-    // in, the server's record once the visual is stored, and a record whose
-    // payload no client could render (a path, not a visual id).
     const streamingCall: OrchestrationThreadActivity = {
       id: EventId.makeUnsafe("tool-call"),
       tone: "tool",
@@ -2992,7 +2945,6 @@ describe("deriveMessagesTimelineRows", () => {
       ],
       TurnId.makeUnsafe("t1"),
     );
-    // Partial input never renders; only the stored visual does.
     expect(derived.map((entry) => [entry.id, entry.inlineVisual !== undefined])).toEqual([
       ["tool-call", false],
       ["visual-1", true],
@@ -3026,7 +2978,6 @@ describe("deriveMessagesTimelineRows", () => {
 
     expect(rows.map((row) => row.kind)).toEqual(["message", "inline-visual", "message"]);
     expect(rows[1]).toMatchObject({ kind: "inline-visual", visual: visualPayload });
-    // Narration and work on both sides of the visual still fold into the header.
     expect(collapsedSignature(messageRow(rows, "a1")!)).toEqual([
       "work:w1",
       "narration:a0",
@@ -3068,7 +3019,6 @@ describe("deriveMessagesTimelineRows", () => {
     ];
     const rows = deriveMessagesTimelineRows({ ...baseInput, timelineEntries: settled });
 
-    // Chronology holds: each turn's visuals, then its answer, then the next request.
     expect(rows.map((row) => (row.kind === "message" ? String(row.message.id) : row.id))).toEqual([
       "u1",
       "entry-chart",
@@ -3085,20 +3035,15 @@ describe("deriveMessagesTimelineRows", () => {
         (row): row is Extract<MessagesTimelineRow, { kind: "inline-visual" }> =>
           row.kind === "inline-visual" && row.id === `entry-${id}`,
       )!;
-    // The first visual of each turn renders that turn's header; later visuals
-    // and the answer follow it, and the answer no longer renders it.
     expect(visualRow("chart").turnHeaderSource?.message.id).toBe(MessageId.makeUnsafe("a1"));
     expect(visualRow("table").turnHeaderSource).toBeUndefined();
     expect(messageRow(rows, "a1")).toMatchObject({ turnHeaderRowId: "entry-chart" });
     expect(visualRow("trend").turnHeaderSource?.message.id).toBe(MessageId.makeUnsafe("a2"));
     expect(messageRow(rows, "a2")).toMatchObject({ turnHeaderRowId: "entry-trend" });
-    // Tool details stay in the header's disclosure.
     expect(collapsedSignature(messageRow(rows, "a1")!)).toEqual(["work:w1", "narration:a0"]);
-    // A text-only turn keeps its header on its answer.
     expect(messageRow(rows, "a3")!.turnHeaderRowId).toBeUndefined();
     expect(messageRow(rows, "a3")!.turnHeader?.elapsed).toBeTruthy();
     expect(collapsedSignature(messageRow(rows, "a3")!)).toEqual(["work:w3"]);
-    // Find opens folded narration on the row that renders the disclosure.
     expect(resolveThreadFindJumpTarget(rows, { messageId: MessageId.makeUnsafe("a0") })).toEqual({
       rowIndex: rows.indexOf(visualRow("chart")),
       visibleMessageId: MessageId.makeUnsafe("a1"),
@@ -3106,8 +3051,6 @@ describe("deriveMessagesTimelineRows", () => {
       collapsedNarrationMessageId: MessageId.makeUnsafe("a0"),
     });
 
-    // While a turn runs, a visual its reply has not placed yet waits for that
-    // reply instead of showing above it and then moving into the text.
     const live = deriveMessagesTimelineRows({
       ...baseInput,
       isWorking: true,
@@ -3161,11 +3104,9 @@ describe("deriveMessagesTimelineRows", () => {
     const rows = deriveMessagesTimelineRows({ ...baseInput, timelineEntries: entries });
 
     expect(rows.find((row) => row.kind === "inline-visual")).toBeUndefined();
-    // The answer keeps its own turn header, as a text-only turn does.
     expect(messageRow(rows, "a1")!.turnHeaderRowId).toBeUndefined();
     expect(messageRow(rows, "a1")!.turnHeader?.elapsed).toBeTruthy();
     expect(collectInlineVisuals(entries).get(visualId)?.title).toBe("placed");
-    // A quotation in another turn cannot move or suppress the original figure.
     const quoted = deriveMessagesTimelineRows({
       ...baseInput,
       timelineEntries: [
@@ -3179,7 +3120,6 @@ describe("deriveMessagesTimelineRows", () => {
       ],
     });
     expect(quoted.find((row) => row.kind === "inline-visual")?.id).toBe("entry-placed");
-    // An intermediate narration that will be folded cannot own the visible placement.
     const narrated = deriveMessagesTimelineRows({
       ...baseInput,
       timelineEntries: [
@@ -3325,9 +3265,6 @@ describe("deriveMessagesTimelineRows", () => {
       ],
     });
 
-    // The monitor pill must stay its own work row: merging it into the
-    // assistant's leading/inline work entries (or its collapsed turn) hides it
-    // on conversation-only surfaces.
     const monitorRow = rows.find(
       (row): row is Extract<MessagesTimelineRow, { kind: "work" }> =>
         row.kind === "work" &&
@@ -3708,7 +3645,6 @@ describe("findLiveToolCallTarget", () => {
     expect(
       target([groupRow("g1", [tool("w1"), failed, tool("w3", running)]), workingRow]),
     ).toMatchObject({ chunkId: "w3", entry: "w3", tone: "running" });
-    // A failure older than the newest finished call no longer speaks.
     expect(target([groupRow("g1", [failed, tool("w3")]), workingRow])).toBeNull();
   });
 
@@ -3881,10 +3817,7 @@ describe("live tail claim", () => {
   it("is the working row's claim, only while the indicator reads Thinking", () => {
     const rows = [messageRowOf("u1", "user"), claimingWorkingRow];
     expect(resolveLiveTailClaim(rows, true)).toBe(claim);
-    // Loading, startup, delivery checks and waiting labels claim nothing: the
-    // run renders settled in history.
     expect(resolveLiveTailClaim(rows, false)).toBeNull();
-    // No working row (turn over, or worktree setup replacing it): nothing is live.
     expect(resolveLiveTailClaim([messageRowOf("u1", "user")], true)).toBeNull();
     expect(resolveLiveTailClaim([claimingWorkingRow, messageRowOf("u1", "user")], true)).toBeNull();
   });
@@ -3987,8 +3920,6 @@ describe("live tail claim", () => {
   });
 
   it("keeps a derivation for every thread whose detail is still held", () => {
-    // The caches follow the input arrays, so nothing is dropped by a fixed
-    // capacity and nothing outlives the thread detail that owns those arrays.
     const threads = Array.from({ length: 12 }, (_, index) => {
       const messages: ChatMessage[] = [
         {

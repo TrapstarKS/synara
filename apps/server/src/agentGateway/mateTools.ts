@@ -95,7 +95,6 @@ export function makeMateTools(dependencies: {
       turnId: context.callerTurnId,
     });
 
-  /** A mate chat locked by the Alto gate hears why, with the code a client can match. */
   const requireCaller = (context: ToolContext) =>
     resolveCaller(context).pipe(
       Effect.mapError((error) =>

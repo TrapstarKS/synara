@@ -13,7 +13,6 @@ import {
 import { SidebarIconButton } from "./SidebarIconButton";
 import { Menu, MenuItem, MenuTrigger } from "./ui/menu";
 
-/** Rail presentation; Sidebar retains updater subscription and action ownership. */
 export function DesktopUpdateRailButton({
   state,
   installing,

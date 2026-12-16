@@ -41,13 +41,10 @@ import { appendPullRequestAttribution } from "../gitAttribution.ts";
 
 const MAX_PROGRESS_TEXT_LENGTH = 500;
 const OPEN_PR_LOOKUP_LIMIT = 10;
-// Any-state lookups scan more PRs so the newest merged/closed PR still surfaces.
 const PR_LOOKUP_ALL_STATES_LIMIT = 20;
 type StripProgressContext<T> = T extends any ? Omit<T, "actionId" | "cwd" | "action"> : never;
 type GitActionProgressPayload = StripProgressContext<GitActionProgressEvent>;
 
-// GitManager's working PR shape: a GitHubPullRequestSummary whose state/updatedAt are
-// always resolved. Derived from the service summary so the shapes cannot drift field by field.
 interface PullRequestInfo extends Omit<GitHubPullRequestSummary, "state" | "updatedAt"> {
   readonly state: NonNullable<GitHubPullRequestSummary["state"]>;
   readonly updatedAt: string | null;
@@ -117,8 +114,6 @@ interface FailedWorktreeTransferRecovery extends FailedWorktreeHandoffRecovery {
   worktreeRemoved: boolean;
 }
 
-// Host + owner/repo extraction from a PR web URL. Used to query the repository that owns
-// the PR even when the local checkout's remotes point at a fork or a GitHub Enterprise host.
 function parsePullRequestRepositoryFromUrl(
   url: string,
 ): { host: string; owner: string; repo: string } | null {
@@ -271,7 +266,6 @@ function matchesBranchHeadContext(
   return true;
 }
 
-// Normalizes `gh pr view/list` service output into the richer internal PR shape.
 function toPullRequestInfo(pullRequest: GitHubPullRequestSummary): PullRequestInfo {
   return {
     ...pullRequest,
@@ -280,7 +274,6 @@ function toPullRequestInfo(pullRequest: GitHubPullRequestSummary): PullRequestIn
   };
 }
 
-// Detects GitHub's duplicate-PR response from `gh pr create`.
 function isPullRequestAlreadyExistsError(error: unknown): boolean {
   if (!(error instanceof Error)) {
     return false;
@@ -293,7 +286,6 @@ function isPullRequestAlreadyExistsError(error: unknown): boolean {
   );
 }
 
-// Pulls the existing PR URL out of GitHub's duplicate-PR error when present.
 function extractPullRequestUrlFromError(error: unknown): string | null {
   if (!(error instanceof Error)) {
     return null;
@@ -641,9 +633,7 @@ function toPullRequestHeadRemoteInfo(pr: {
   };
 }
 
-// Older gh versions omit the head-repository fields from `pr list` JSON; fall back to what
-// the head selector implies so cross-repo matching still works. Shared by the open-PR and
-// any-state PR lookups.
+// Older gh versions omit head-repository fields from `pr list` JSON; fall back to what the head selector implies.
 function withInferredHeadRemoteInfo(
   pr: PullRequestInfo,
   inferred: PullRequestHeadRemoteInfo,
@@ -1096,7 +1086,6 @@ export const makeGitManager = Effect.gen(function* () {
       cwd: string;
       branch: string | null;
       commitMessage?: string;
-      /** When true, also produce a semantic feature branch name. */
       includeBranch?: boolean;
       filePaths?: readonly string[];
     } & GitTextGenerationParams,
@@ -1503,9 +1492,6 @@ export const makeGitManager = Effect.gen(function* () {
     return yield* gitCore.readFileAtRev(input);
   });
 
-  // Same reason as summarizeDiff below: the badge surfaces need three integers, not the patch.
-  // Deriving them from the very patch readWorkingTreeDiff would have returned keeps the numbers
-  // identical to the ones a client-side parse produced, so no surface changes what it displays.
   const readWorkingTreeDiffStats: GitManagerShape["readWorkingTreeDiffStats"] = Effect.fnUntraced(
     function* (input) {
       if (input.filePath !== undefined) {
@@ -1528,7 +1514,6 @@ export const makeGitManager = Effect.gen(function* () {
     },
   );
 
-  // Resolve the patch server-side so large repository data never makes a client→RPC round trip.
   const summarizeDiff: GitManagerShape["summarizeDiff"] = Effect.fnUntraced(function* (input) {
     const { patch, truncated } = yield* readWorkingTreeDiff({
       cwd: input.cwd,
@@ -1601,8 +1586,6 @@ export const makeGitManager = Effect.gen(function* () {
         };
       }
       const reference = normalizePullRequestReference(input.reference);
-      // Summary + checks ride one `gh pr view` call: one process/API round trip per poll,
-      // and no separate checks failure mode that could discard an otherwise-usable snapshot.
       const { summary, checks } = yield* gitHubCli.getPullRequestWithChecks({
         cwd: input.cwd,
         reference,
@@ -1956,11 +1939,7 @@ export const makeGitManager = Effect.gen(function* () {
           message: null,
         };
       }
-      // `git stash pop` requires a `stash@{N}` reference, but `stashRef` here is the
-      // commit SHA captured via `git rev-parse refs/stash` in `readStashRef`. Apply
-      // the stash by SHA (which `git stash apply` accepts for any stash-shaped
-      // commit) and then drop the matching list entry on success so callers still
-      // observe pop-style semantics.
+      // `git stash pop` needs `stash@{N}` but stashRef is a commit SHA, so apply by SHA and then drop the matching entry.
       const result = yield* gitCore
         .execute({
           operation: "GitManager.handoffThread.stashApply",
@@ -2576,7 +2555,6 @@ The local stash entry was kept for recovery.`,
       ("ref" in worktree.worktree ? worktree.worktree.ref : worktree.worktree.branch);
     const materializedWorktreeBranch = materializedWorktreeStatus.branch ?? null;
     if (materializedWorktreeBranch) {
-      // Publishing is best-effort: handoff should still succeed for local-only repositories.
       yield* gitCore
         .publishBranch({ cwd: worktree.worktree.path, branch: materializedWorktreeBranch })
         .pipe(
@@ -2662,9 +2640,6 @@ The local stash entry was kept for recovery.`,
       yield* gitCore.createBranch({ cwd, branch: resolvedBranch });
       yield* Effect.scoped(gitCore.checkoutBranch({ cwd, branch: resolvedBranch }));
       if (options?.restoreOriginalBranchRef && branch) {
-        // Move the original branch back to its trusted remote/upstream ref so
-        // "create feature branch and continue" actually removes the commits
-        // from the source branch instead of leaving both branches pointing at them.
         yield* gitCore.execute({
           operation: "GitManager.runFeatureBranchStep.restoreOriginalBranch",
           cwd,
@@ -2743,8 +2718,6 @@ The local stash entry was kept for recovery.`,
       );
     });
 
-  // The server setting decides whether a new pull request gets the "Created with Synara"
-  // footer. It never blocks a git action, so an unreadable setting is logged and treated as off.
   const resolvePullRequestAttribution = serverSettings.getSettings.pipe(
     Effect.map((settings) => settings.gitAttributionEnabled),
     Effect.catch((error) =>

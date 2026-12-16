@@ -404,7 +404,6 @@ describe("GroupSettingsDialog", () => {
       environment: "local",
     });
     expect(typeof payload.requestId).toBe("string");
-    // Name unchanged: no rename command dispatched.
     expect(api.orchestration.dispatchCommand).not.toHaveBeenCalled();
   });
 
@@ -674,7 +673,6 @@ describe("GroupSettingsDialog", () => {
     await renderDialog();
     await expect.element(page.getByLabelText("Hub name")).toBeInTheDocument();
 
-    // Another writer's save landed before this pause. Save must still report the conflict.
     const config = overview().config!;
     const pausedAfterOtherSave = overview({
       config: {
@@ -705,7 +703,6 @@ describe("GroupSettingsDialog", () => {
     await page.getByRole("button", { name: "Memory" }).click();
     const textarea = page.getByLabelText("Hub instructions");
     await textarea.fill("Always write tests first.");
-    // Flush the debounced autosave by blurring.
     await page.getByRole("button", { name: "General" }).click();
 
     await vi.waitFor(() => expect(api.projectAgent.writeDocument).toHaveBeenCalled());
@@ -758,7 +755,6 @@ describe("GroupSettingsDialog", () => {
 
     await page.getByRole("button", { name: "Keep hub" }).click();
     await vi.waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
-    // The setup dialog itself must close too — a re-open would re-prompt.
     await vi.waitFor(() => expect(document.body.textContent).not.toContain("Discard this hub?"));
     expect(api.projectAgent.deleteGroup).not.toHaveBeenCalled();
   });

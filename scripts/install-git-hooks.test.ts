@@ -1,8 +1,3 @@
-// FILE: install-git-hooks.test.ts
-// Purpose: Verifies the pre-push hook wiring is developer-only and the hook's push handling.
-// Layer: Repository tooling tests
-// Depends on: scripts/install-git-hooks.ts, .githooks/pre-push and a `git` executable.
-
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   copyFileSync,

@@ -112,7 +112,6 @@ describe("parseGitLabProjectRemoteUrl", () => {
     ["git@gitlab.com:acme/app.git", { host: "gitlab.com", path: "acme/app" }],
     ["https://gitlab.com/acme/app.git", { host: "gitlab.com", path: "acme/app" }],
     ["https://gitlab.com/acme/app", { host: "gitlab.com", path: "acme/app" }],
-    // Nested groups keep every segment.
     [
       "git@gitlab.example.com:group/sub/team/app.git",
       { host: "gitlab.example.com", path: "group/sub/team/app" },
@@ -121,7 +120,6 @@ describe("parseGitLabProjectRemoteUrl", () => {
       "https://gitlab.example.com/group/sub/app.git/",
       { host: "gitlab.example.com", path: "group/sub/app" },
     ],
-    // SSH ports are not web ports; HTTP(S) ports are.
     [
       "ssh://git@gitlab.example.com:2222/group/sub/app.git",
       { host: "gitlab.example.com", path: "group/sub/app" },
@@ -130,7 +128,6 @@ describe("parseGitLabProjectRemoteUrl", () => {
       "https://git.example.com:8443/group/app.git",
       { host: "git.example.com:8443", path: "group/app" },
     ],
-    // Credentials never survive into the reference.
     [
       "https://oauth2:secret-token@GitLab.Example.com/Group/App.git",
       { host: "gitlab.example.com", path: "Group/App" },

@@ -1,9 +1,5 @@
 import { readExecutionContext } from "~/lib/hosts/executionContext";
 import { REMOTE_NATIVE_UNAVAILABLE } from "@synara/shared/remoteCapabilities";
-// FILE: RightDock.tsx
-// Purpose: Tabbed multi-pane right sidebar shell (browser, diff, terminal, sidechat, git).
-// Layer: Chat right-dock UI
-// Depends on: ui/sidebar primitive, right-dock pane metadata, and a caller-provided pane renderer.
 
 import {
   type CSSProperties,
@@ -69,12 +65,6 @@ export const RIGHT_DOCK_DEFAULT_WIDTH = "max(28rem, calc(50vw - 8rem))";
 export const RIGHT_DOCK_WIDTH_STORAGE_KEY = "synara:right-dock-width:v1";
 import { useTranslation } from "~/i18n";
 
-// Pane kinds whose content has a natural width, opened at that size rather than
-// at the even split. The device pane frames a portrait phone, so its useful
-// width is whatever lets the phone reach full height: a ~19.5:9 chassis stays
-// height-bound well past 480px, and opening narrower only shrinks the device
-// while leaving empty space above and below it.
-/** Each pane's slot is a flex row; a pane with a header must stack it in a column itself. */
 export const RIGHT_DOCK_PANE_SLOT_CLASS_NAME = "absolute inset-0 flex min-h-0 w-full";
 
 const RIGHT_DOCK_PREFERRED_WIDTH: Partial<Record<RightDockPaneKind, number>> = {
@@ -91,23 +81,16 @@ interface RightDockProps {
   state: RightDockThreadState;
   minWidth: number;
   defaultWidth: string;
-  /** Share of the shell used until a resized width is saved (defaults to 0.5). */
   openWidthFraction?: number;
   widthStorageKey?: string;
   shouldAcceptWidth: (context: { nextWidth: number; wrapper: HTMLElement }) => boolean;
   paneLabelOverrides?: Record<string, string | undefined>;
-  // Per-pane tab glyph overrides (same shape as label overrides) — e.g. a pull request pane
-  // swapping the generic kind icon for its live state glyph.
   paneIconOverrides?: Record<string, ReactNode | undefined>;
   addMenuKinds: readonly RightDockPaneKind[];
   launcherItems?: readonly RightDockLauncherItem[];
-  /** A plain "+" for hosts whose only addable thing is one kind (no menu to choose from). */
   addAction?: { label: string; onClick: () => void };
-  // Single-pane hosts omit selection so their lone tab label is static; multi-pane chat hosts
-  // provide the callback and keep the normal selectable-tab behavior.
   onSelectPane?: ((paneId: string) => void) | undefined;
   onClosePane: (paneId: string) => void;
-  /** Drops a dragged tab onto another tab's slot. Hosts that omit it get fixed tabs. */
   onMovePane?: ((paneId: string, overPaneId: string) => void) | undefined;
   onCollapse: () => void;
   onOpenChange: (open: boolean) => void;
@@ -157,12 +140,7 @@ function RightDockLauncher(props: {
   );
 }
 
-// Persist which keep-mounted panes (e.g. terminals) have been activated so they
-// stay in the DOM while another tab is selected, pruned to live panes so closed
-// panes drop out and the set never leaks across thread switches. The set is
-// The rendered set is derived synchronously so a kept pane never unmounts for a
-// frame. A layout effect commits that set for the next render without mutating a
-// ref during render (which is unsafe when React replays or abandons work).
+// Rendered set is derived synchronously so a kept pane never unmounts for a frame; a layout effect commits it.
 function useKeepMountedPaneIds(
   panes: readonly RightDockPane[],
   activePane: RightDockPane | null,
@@ -176,8 +154,6 @@ function useKeepMountedPaneIds(
     activePaneId,
     activePaneKind,
   });
-  // Commit the reconciled set during render; reconciling is idempotent, so this settles
-  // in one extra pass instead of a layout-effect re-render.
   if (
     renderedPaneIds.size !== committedPaneIds.size ||
     ![...renderedPaneIds].every((paneId) => committedPaneIds.has(paneId))
@@ -195,18 +171,13 @@ export function RightDock(props: RightDockProps) {
   const onSelectPane = props.onSelectPane;
   const activePaneRuntimeMode = props.activePaneRuntimeMode ?? "live";
   const browserRuntimeMode = props.browserRuntimeMode ?? "live";
-  // The dock is the right-most surface when open, so its header sits under the
-  // fixed Windows caption cluster — reserve the same gutter the chat header uses.
   const desktopTopBarWindowControlsGutterClassName =
     useDesktopTopBarWindowControlsGutterClassName();
-  // Called outside the dock's own SidebarProvider, so this reads the left sidebar: a
-  // maximized dock spans the chat column and reaches the window's left edge once the
-  // left sidebar is collapsed, where its tabs would sit under the macOS traffic lights.
+  // Outside the dock's SidebarProvider this reads the left sidebar; a maximized dock can sit under the macOS traffic lights.
   const desktopTopBarTrafficLightGutterClassName = useDesktopTopBarTrafficLightGutterClassName();
 
   const keepMountedPaneIds = useKeepMountedPaneIds(props.state.panes, activePane);
-  // Measure the shell for the initial width; a saved resize takes precedence on
-  // reopen and thread changes. CSS alone cannot observe the resizable left sidebar.
+  // CSS cannot observe the resizable left sidebar, so the shell is measured for the initial width.
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const expansionKey = props.motionKey ?? "dock";
@@ -229,7 +200,6 @@ export function RightDock(props: RightDockProps) {
     update();
     const observer = new ResizeObserver(update);
     observer.observe(shell);
-    // The chat stays mounted and running underneath, but must leave tab order.
     const siblings = Array.from(shell.children).filter(
       (element): element is HTMLElement => element instanceof HTMLElement && element !== wrapper,
     );
@@ -239,8 +209,7 @@ export function RightDock(props: RightDockProps) {
     }));
     siblings.forEach((element) => {
       element.inert = true;
-      // Electron drag regions can intercept clicks through an overlapping panel.
-      // Hide the covered surface as well as removing it from keyboard navigation.
+      // Electron drag regions can intercept clicks through an overlapping panel, so hide the covered surface too.
       element.style.visibility = "hidden";
     });
     return () => {
@@ -251,7 +220,6 @@ export function RightDock(props: RightDockProps) {
       });
     };
   }, [maximized]);
-  // Closing the dock drops a maximized state, adjusted during render so it never paints.
   const [seenOpen, setSeenOpen] = useState(props.state.open);
   if (props.state.open !== seenOpen) {
     setSeenOpen(props.state.open);
@@ -262,7 +230,6 @@ export function RightDock(props: RightDockProps) {
   const activePaneKind = activePane?.kind ?? null;
   const widthStorageKey = props.widthStorageKey ?? RIGHT_DOCK_WIDTH_STORAGE_KEY;
   const shouldAcceptWidth = props.shouldAcceptWidth;
-  // Keep persisted-width restoration out of unrelated parent/streaming renders.
   const resizable = useMemo(
     () => ({
       minWidth,
@@ -292,7 +259,6 @@ export function RightDock(props: RightDockProps) {
     const updateWidth = (storedWidth: number | null) => {
       const defaultWidth =
         preferredWidth ?? Math.round(shell.getBoundingClientRect().width * openWidthFraction);
-      // A resize saved in a larger window must still leave room for the host composer.
       const savedWidth = storedWidth === null ? null : Math.max(minWidth, storedWidth);
       let openWidth = defaultWidth;
       if (
@@ -321,15 +287,10 @@ export function RightDock(props: RightDockProps) {
     widthStorageKey,
     shouldAcceptWidth,
   ]);
-  // Mounted in id order rather than tab order: reordering the tabs must not move a pane's
-  // DOM node, which would reload an embedded frame (the panes overlap, so order is unseen).
+  // Mounted in id order, not tab order: reordering must not move a pane's DOM node, which would reload an embedded frame.
   const renderedPanes = props.state.panes
     .filter((pane) => pane.id === activePane?.id || keepMountedPaneIds.has(pane.id))
     .toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  // Motion allowance keyed to the current motionKey: a key change (reposition/
-  // remount) derives straight back to "suppressed" in that same render, and the
-  // rAF below re-enables motion once the suppressed frame has painted. Mounting
-  // with the dock open starts suppressed for the same reason.
   const [motionState, setMotionState] = useState<{
     key: RightDockProps["motionKey"];
     allow: boolean;
@@ -346,10 +307,6 @@ export function RightDock(props: RightDockProps) {
     return () => window.cancelAnimationFrame(frameId);
   }, [props.motionKey, shouldSuppressChromeMotion]);
 
-  // Smooth drawer-style easing for the open/close slide. `ease-linear` (the
-  // sidebar default) reads as stepped/janky on the wide dock; this curve front-
-  // loads motion and settles softly. Applied to both the width gap and the
-  // sliding container so they stay in lockstep.
   const chromeMotionClass = shouldSuppressChromeMotion
     ? SIDEBAR_OFFCANVAS_MOTION_SUPPRESSED_CLASS
     : SIDEBAR_OFFCANVAS_MOTION_CLASS;
@@ -492,9 +449,6 @@ export function RightDock(props: RightDockProps) {
             {renderedPanes.map((pane) => {
               const isActive = pane.id === activePane?.id;
               const isVisible = isActive && props.state.open;
-              // Keep-mounted panes that are not the active tab are already
-              // hydrated; browser panes may use an explicit runtime mode so a
-              // floating browser can own the live guest while the dock stays preview-only.
               const runtimeMode: DockPaneRuntimeMode =
                 pane.kind === "browser"
                   ? browserRuntimeMode

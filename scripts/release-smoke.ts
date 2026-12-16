@@ -464,8 +464,6 @@ function verifyDesktopStageLockAuthority(): void {
     "Expected signed Windows packages to carry the independently configured certificate subject DN.",
   );
 
-  // Release CI runs the prepare phase while the portable build, the icon
-  // catalog and the signing step are still ahead, so it must read none of them.
   const prepareStart = buildScript.indexOf("const prepareDesktopStage = ");
   const prepareEnd = buildScript.indexOf("const buildDesktopArtifact = ");
   if (prepareStart < 0 || prepareEnd <= prepareStart)

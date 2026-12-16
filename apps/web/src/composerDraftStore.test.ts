@@ -170,7 +170,6 @@ describe("composerDraftStore project draft thread mapping", () => {
       "ship the snake game",
     );
 
-    // Unrelated context updates keep the staged goal.
     store.setDraftThreadContext(threadId, { branch: "feature/goal" });
     expect(useComposerDraftStore.getState().getDraftThread(threadId)?.goal).toBe(
       "ship the snake game",
@@ -375,7 +374,6 @@ describe("composerDraftStore project draft thread mapping", () => {
       "keep me while server thread hydrates",
     );
 
-    // The send owner consumes the captured prompt; subsequent edits belong to the server task.
     store.clearComposerContent(threadId);
     store.setPrompt(threadId, "newer unsent edit");
     store.addImage(threadId, makeImage({ id: "newer-image", previewUrl: "blob:newer" }));
@@ -591,6 +589,23 @@ describe("composerDraftStore runtime and interaction settings", () => {
     expect(useComposerDraftStore.getState().draftsByThreadId[threadId]?.interactionMode).toBe(
       "debug",
     );
+  });
+
+  it("leaves Plan only when the draft itself selects Plan", () => {
+    const store = useComposerDraftStore.getState();
+    const draftMode = () =>
+      useComposerDraftStore.getState().draftsByThreadId[threadId]?.interactionMode;
+
+    store.leavePlanInteractionMode(threadId);
+    expect(useComposerDraftStore.getState().draftsByThreadId[threadId]).toBeUndefined();
+
+    store.setInteractionMode(threadId, "debug");
+    store.leavePlanInteractionMode(threadId);
+    expect(draftMode()).toBe("debug");
+
+    store.setInteractionMode(threadId, "plan");
+    store.leavePlanInteractionMode(threadId);
+    expect(draftMode()).toBe("default");
   });
 
   it("removes empty settings-only drafts when overrides are cleared", () => {

@@ -32,21 +32,18 @@ import {
 import { useTaskRows, useTodoList, useTodoMutations } from "./useTodos";
 import { useTranslation } from "~/i18n";
 
-/** Finished to-dos shown before "Show all". */
 const DONE_PREVIEW_COUNT = 2;
 
 export default function TasksView() {
   const { t } = useTranslation();
 
   const navigate = useNavigate();
-  // The connected server may not offer Tasks (an older server): back to Kanban.
   const tasksSurfaceEnabled = useTasksSurfaceEnabled();
   useEffect(() => {
     if (!tasksSurfaceEnabled) void navigate({ to: "/kanban", replace: true });
   }, [navigate, tasksSurfaceEnabled]);
   const { todos, missions, missionsSupported, isLoading, isError, refetch } = useTodoList();
   const mutations = useTodoMutations();
-  // Ticks relative times, and lets a just-linked chat settle from Starting to missing.
   const nowMs = useNowMs(true, 15_000);
   const now = useMemo(() => new Date(nowMs), [nowMs]);
   const rows = useTaskRows(todos, now);

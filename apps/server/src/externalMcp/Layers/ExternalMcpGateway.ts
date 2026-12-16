@@ -1,23 +1,29 @@
+import { randomUUID } from "node:crypto";
+
 import {
+  CommandId,
   EXTERNAL_MCP_DEFAULT_WAIT_MS,
   EXTERNAL_MCP_MAX_MESSAGE_CHARS,
   EXTERNAL_MCP_MAX_PROMPT_CHARS,
   EXTERNAL_MCP_MAX_THREAD_KEY_LENGTH,
+  EXTERNAL_MCP_MAX_REQUEST_ID_LENGTH,
   EXTERNAL_MCP_MAX_WAIT_MS,
   ExternalMcpCreateTaskInput,
   ExternalMcpFindOrCreateThreadInput,
   ExternalMcpReadTaskInput,
+  ExternalMcpSendMessageInput,
   ExternalMcpWaitTaskInput,
   ExternalThreadDigestInput,
+  MessageId,
   ProjectId,
   ThreadId,
   type ExternalMcpBotBinding,
   type ExternalMcpCapability,
   type SynaraCreateThreadsResult,
 } from "@synara/contracts";
+import { canSendFollowUp } from "@synara/shared/externalMcpToolAccess";
 import { Effect, Layer, Option, Schema } from "effect";
 import { AutomationService } from "../../automation/Services/AutomationService";
-import { OrchestrationCommandReceiptRepository } from "../../persistence/Services/OrchestrationCommandReceipts";
 import { AutomationRepository } from "../../persistence/Services/AutomationRepository";
 import {
   assertBotWriteGrant,
@@ -25,8 +31,10 @@ import {
   botWriteDeniedAuditDetail,
   EXTERNAL_PUBLISH_INTENT_DESCRIPTION,
   externalWriteText,
+  escapeForgedPublishHeaders,
 } from "../botGrants";
 import {
+  bindingCeilingError,
   resolveExternalCreateTask,
   resolveExternalCreateTaskProject,
 } from "../createTaskDefaults.ts";
@@ -64,10 +72,15 @@ import { GitCore } from "../../git/Services/GitCore.ts";
 import { ServerConfig } from "../../config.ts";
 import { OrchestrationEngineService } from "../../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { OrchestrationCommandReceiptRepository } from "../../persistence/Services/OrchestrationCommandReceipts.ts";
 import { ProjectionTurnRepository } from "../../persistence/Services/ProjectionTurns.ts";
 import { ProviderDiscoveryService } from "../../provider/Services/ProviderDiscoveryService.ts";
 import { AgentGatewayOperationRepository } from "../../agentGateway/Services/AgentGatewayOperationRepository.ts";
-import { makeAgentCreationIds } from "../../agentGateway/creationUtils.ts";
+import {
+  gatewayIsoNow,
+  makeAgentCreationIds,
+  stableGatewayDigest,
+} from "../../agentGateway/creationUtils.ts";
 import { makeCreateThreadsHandler } from "../../agentGateway/creationCoordinator.ts";
 import { recoverInterruptedAgentGatewayOperations } from "../../agentGateway/startupRecovery.ts";
 import { extractBearerToken } from "../../agentGateway/bearerToken.ts";
@@ -90,6 +103,7 @@ import {
   gatewayToolErrorResult,
   GatewayToolError,
   READ_ONLY_TOOL_ANNOTATIONS,
+  WRITE_TOOL_ANNOTATIONS,
   type ExternalClientPrincipal,
   type McpToolEntry,
 } from "../../agentGateway/toolRuntime.ts";
@@ -128,6 +142,7 @@ import {
   type ExternalMcpVerifiedCaller,
   type ExternalMcpVerifiedClient,
 } from "../Services/ExternalMcpService.ts";
+import { resolveExternalMcpRuntimePolicy } from "../runtimePolicy.ts";
 import { makeExternalMcpAuditCompletion } from "../auditCompletion.ts";
 import { makeExternalMcpProviderAvailabilityLoader } from "../providerAvailability.ts";
 import { verifyExternalMcpTransportCredential } from "../credentialVerification.ts";
@@ -275,6 +290,7 @@ const decodeExternalCreateTask = Schema.decodeUnknownEffect(ExternalMcpCreateTas
 const decodeExternalFindOrCreateThread = Schema.decodeUnknownEffect(
   ExternalMcpFindOrCreateThreadInput,
 );
+const decodeExternalSendMessage = Schema.decodeUnknownEffect(ExternalMcpSendMessageInput);
 const decodeExternalReadTask = Schema.decodeUnknownEffect(ExternalMcpReadTaskInput);
 const decodeExternalWaitTask = Schema.decodeUnknownEffect(ExternalMcpWaitTaskInput);
 const decodeExternalThreadDigest = Schema.decodeUnknownEffect(ExternalThreadDigestInput);
@@ -311,9 +327,7 @@ function createdThreadIds(result: McpToolCallResult) {
     if (Array.isArray(payload.threadIds)) {
       return payload.threadIds.filter((value): value is string => typeof value === "string");
     }
-  } catch {
-    // Audit extraction is deliberately best-effort and never stores prompt text.
-  }
+  } catch {}
   return [];
 }
 
@@ -514,9 +528,6 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
       Effect.gen(function* () {
         const snapshot = yield* snapshotQuery.getShellSnapshot();
         const availabilities = yield* loadProviderAvailabilities;
-        // Thread titles are metadata about tasks the integration did not
-        // create, so they stay behind the explicit tasks:read-project scope;
-        // counts alone are safe under projects:read.
         const includeThreadMetadata = context.client.capabilities.has("tasks:read-project");
         const projects = buildExternalMcpOverviewProjects({
           projects: snapshot.projects,
@@ -1101,6 +1112,134 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
       }).pipe(Effect.catch((error) => Effect.succeed(externalErrorResult(error)))),
   };
 
+  const followUpTool = {
+    requiredCapability: "tasks:message",
+    definition: {
+      name: "synara_send_message",
+      description:
+        "Send a follow-up to a permitted task. It queues behind a running turn. Reuse requestId on the same thread to get the original messageId without posting again.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          threadId: { type: "string" },
+          message: { type: "string", maxLength: EXTERNAL_MCP_MAX_PROMPT_CHARS },
+          requestId: { type: "string", maxLength: EXTERNAL_MCP_MAX_REQUEST_ID_LENGTH },
+        },
+        required: ["threadId", "message"],
+        additionalProperties: false,
+      },
+      annotations: {
+        title: "Send a message to a Synara task",
+        ...WRITE_TOOL_ANNOTATIONS,
+        destructiveHint: false,
+        openWorldHint: true,
+      },
+    },
+    handler: (args, context) =>
+      Effect.gen(function* () {
+        if (
+          typeof args.message === "string" &&
+          args.message.length > EXTERNAL_MCP_MAX_PROMPT_CHARS
+        ) {
+          return yield* Effect.fail(
+            new ToolInputError(
+              `Argument "message" must be at most ${EXTERNAL_MCP_MAX_PROMPT_CHARS} characters.`,
+            ),
+          );
+        }
+        const { threadId, message, requestId } = yield* decodeExternalSendMessage(args).pipe(
+          Effect.mapError((cause) => new ToolInputError(errorText(cause))),
+        );
+        const reader = narrowExternalMcpClientToCapability(context.client, "tasks:read");
+        yield* externalMcp.assertTaskRead(reader, threadId);
+        const target = yield* requireThreadShell(threadId);
+        yield* externalMcp.assertProject(reader, target.projectId);
+        yield* assertBotWriteGrant(context, "tasks", target.projectId);
+        const binding = context.caller?.bindings.find(
+          (entry) => entry.projectId === target.projectId,
+        );
+        const runtime = yield* Effect.try({
+          try: () =>
+            resolveExternalMcpRuntimePolicy({
+              requestedEnvironment: target.envMode ?? "local",
+              requestedRuntimeMode: target.runtimeMode,
+              capabilities: binding
+                ? new Set(
+                    binding.capabilities.filter((capability) =>
+                      reader.capabilities.has(capability),
+                    ),
+                  )
+                : reader.capabilities,
+            }),
+          catch: (cause) =>
+            cause instanceof GatewayToolError ? cause : new ToolInputError(errorText(cause)),
+        });
+        if (binding) {
+          const denied = bindingCeilingError(binding, runtime);
+          if (denied) return yield* Effect.fail(denied);
+        }
+
+        const id = requestId
+          ? stableGatewayDigest({
+              integrationId: context.principal.integrationId,
+              threadId,
+              requestId,
+            })
+          : randomUUID();
+        const commandId = CommandId.makeUnsafe(`external:${id}:send`);
+        const messageId = MessageId.makeUnsafe(`external:${id}:message`);
+        const result = mcpToolResultJson({ threadId, messageId });
+        // The engine fingerprints createdAt too. Replay the committed receipt even
+        // when retries race and the second command has a different timestamp.
+        if (requestId && !commandReceipts) {
+          return yield* Effect.fail(
+            new GatewayToolError("service_unavailable", "Durable thread delivery is unavailable."),
+          );
+        }
+        const accepted =
+          requestId && commandReceipts
+            ? commandReceipts
+                .getByCommandId({ commandId })
+                .pipe(
+                  Effect.map(
+                    (receipt) => Option.isSome(receipt) && receipt.value.status === "accepted",
+                  ),
+                )
+            : Effect.succeed(false);
+        if (yield* accepted) return result;
+
+        // Subagent messages steer the running child even in queue mode.
+        if (target.archivedAt || target.parentThreadId !== null) {
+          return yield* Effect.fail(
+            new ToolInputError("Cannot message archived tasks or subagents."),
+          );
+        }
+        yield* context.assertActive();
+        const dispatched = yield* Effect.result(
+          orchestrationEngine.dispatch({
+            type: "thread.turn.start",
+            commandId,
+            threadId,
+            message: {
+              messageId,
+              role: "user",
+              text: escapeForgedPublishHeaders(message),
+              attachments: [],
+            },
+            dispatchMode: "queue",
+            dispatchOrigin: "agent",
+            runtimeMode: target.runtimeMode,
+            interactionMode: target.interactionMode,
+            createdAt: gatewayIsoNow(),
+          }),
+        );
+        if (dispatched._tag === "Failure" && !(yield* accepted)) {
+          return yield* Effect.fail(dispatched.failure);
+        }
+        return result;
+      }).pipe(Effect.catch((error) => Effect.succeed(externalErrorResult(error)))),
+  } satisfies ExternalTool;
+
   const tools: ReadonlyArray<ExternalTool> = [
     overviewTool,
     capabilitiesTool,
@@ -1195,6 +1334,32 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
   ];
   const toolsByName = new Map(tools.map((tool) => [tool.definition.name, tool]));
 
+  // Both grants share a public tool name. Advertise a single schema that matches
+  // the integration's grants, then select the handler again after caller narrowing.
+  const listedTool = (
+    tool: ExternalTool,
+    capabilities: ReadonlySet<ExternalMcpCapability>,
+  ): ExternalTool => {
+    if (tool.definition.name !== followUpTool.definition.name || !canSendFollowUp(capabilities))
+      return tool;
+    if (!capabilities.has("tasks:write")) return followUpTool;
+    return {
+      ...tool,
+      definition: {
+        ...tool.definition,
+        description:
+          tool.definition.description +
+          " With tasks:message, omit requestId only for a queue-only follow-up without mode or intent. Such sends are not deduplicated.",
+        inputSchema: {
+          ...tool.definition.inputSchema,
+          required: followUpTool.definition.inputSchema.required,
+          dependentRequired: { mode: ["requestId"], intent: ["requestId"] },
+        },
+        annotations: followUpTool.definition.annotations,
+      },
+    };
+  };
+
   const handleRequest = (
     request: JsonRpcRequest,
     client: ExternalMcpVerifiedClient,
@@ -1216,7 +1381,10 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
       if (request.method === "ping") return jsonRpcResult(request.id, {});
       if (request.method === "tools/list") {
         return jsonRpcResult(request.id, {
-          tools: filterExternalMcpTools(tools, client.capabilities).map((tool) => tool.definition),
+          tools: filterExternalMcpTools(
+            tools.map((tool) => listedTool(tool, client.capabilities)),
+            client.capabilities,
+          ).map((tool) => tool.definition),
         });
       }
       if (request.method !== "tools/call") {
@@ -1292,7 +1460,30 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
         );
       }
       const effectiveClient = scope.client;
-      const tool = toolsByName.get(toolName);
+      let tool = toolsByName.get(toolName);
+      // A keyed request keeps the original write contract wherever that grant applies.
+      // Only the queue-only contract accepts an unkeyed request. Never retry a denial
+      // under the other grant, or let a different project's binding choose the handler.
+      if (
+        toolName === followUpTool.definition.name &&
+        canSendFollowUp(effectiveClient.capabilities)
+      ) {
+        let useWrite =
+          effectiveClient.capabilities.has("tasks:write") &&
+          (Object.hasOwn(args, "requestId") ||
+            Object.hasOwn(args, "mode") ||
+            Object.hasOwn(args, "intent"));
+        if (useWrite && scope.caller?.bindings.length && Schema.is(ThreadId)(args.threadId)) {
+          const target = yield* snapshotQuery.getThreadShellById(args.threadId);
+          if (Option.isSome(target))
+            useWrite = bindingGrantsCapability(
+              effectiveClient,
+              "tasks:write",
+              target.value.projectId,
+            );
+        }
+        if (!useWrite) tool = followUpTool;
+      }
       if (!tool) {
         yield* auditCompletion.complete({
           auditId,

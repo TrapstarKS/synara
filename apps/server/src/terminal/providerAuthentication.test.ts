@@ -1,4 +1,3 @@
-// Authentication launch proof uses disposable CLI fixtures; it never signs in to real providers.
 import {
   existsSync,
   mkdirSync,
@@ -36,7 +35,6 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-// Lists OpenCode's standalone flag and Antigravity's login subcommand (1.5.17+).
 const CURRENT_HELP =
   "FLAGS\n  --standalone  Run with a private server\n\nSUBCOMMANDS\n  login  Sign in\n";
 
@@ -50,7 +48,6 @@ function fixture(
   const stateDir = path.join(root, "state");
   mkdirSync(homeDir);
   mkdirSync(stateDir);
-  // Deliberately exercise an absolute executable containing spaces and shell metacharacters.
   const binaryPath = path.join(root, "provider ' fixture");
   writeFileSync(
     binaryPath,
@@ -102,7 +99,6 @@ it.skipIf(process.platform === "win32")(
     const input = fixture("devin");
     const patch = prepareProviderAuthenticationSettings(input);
     const settings = patch ? applyServerSettingsPatch(input.settings, patch) : input.settings;
-    // The platform opener the login reaches on PATH records what it was started with.
     const realOpeners = path.join(input.root, "real openers");
     const record = path.join(input.root, "opened.json");
     mkdirSync(realOpeners);
@@ -126,7 +122,6 @@ fs.renameSync(${JSON.stringify(`${record}.tmp`)}, ${JSON.stringify(record)});
     };
     const resolved = await resolveProviderAuthenticationLaunch({ ...input, settings, baseEnv });
     expect(resolved.env.HOME).not.toBe(input.homeDir);
-    // The login opens its page the way agy does, from inside the terminal Synara gives it.
     const link = "https://accounts.google.com/o/oauth2/auth?state=a'b c&x=$HOME";
     const launch = { ...resolved, command: "/bin/sh", args: ["-c", 'open "$1"', "sh", link] };
 
@@ -170,7 +165,6 @@ it.skipIf(process.platform === "win32")(
     const input = fixture("antigravity");
     const patch = prepareProviderAuthenticationSettings(input);
     const settings = patch ? applyServerSettingsPatch(input.settings, patch) : input.settings;
-    // The platform opener on PATH records any attempt to open a browser.
     const realOpeners = path.join(input.root, "real openers");
     const record = path.join(input.root, "opened");
     mkdirSync(realOpeners);
@@ -188,7 +182,6 @@ it.skipIf(process.platform === "win32")(
     expect(resolved.env.SSH_CONNECTION).toBeTruthy();
     expect(resolved.env.PATH).not.toContain("browser-openers");
     expect(resolved.clientOpensSignInLink).toBe(true);
-    // Like agy 1.5: on a desktop it opens the page from PATH; over SSH it only prints the link.
     const agy = path.join(input.root, "agy");
     writeFileSync(
       agy,
@@ -254,7 +247,6 @@ it("lets agy open the default Antigravity account's page in the server's own hom
     baseEnv: { ...input.baseEnv, DISPLAY: ":0" },
   });
 
-  // This account keeps the OS keychain, which agy leaves for a file over SSH.
   expect(launch.env.HOME).toBe(input.homeDir);
   expect(launch.env.SSH_CONNECTION).toBeUndefined();
   expect(launch.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBeUndefined();
@@ -281,7 +273,6 @@ it("has agy print the default account's link without a forwarded display when th
     },
   });
 
-  // A browser on the forwarded display would open next to the one Synara opens.
   expect(launch.env.SSH_CONNECTION).toBe("10.0.0.2 51000 10.0.0.1 22");
   expect(launch.env.DISPLAY).toBeUndefined();
   expect(launch.env.WAYLAND_DISPLAY).toBeUndefined();

@@ -33,7 +33,10 @@ export interface PeerSubscriptionStore {
   syncShellSnapshot(
     environmentId: EnvironmentId,
     snapshot: OrchestrationShellSnapshot,
-    options?: { readonly keepDetailTurnStateThreadIds?: ReadonlySet<ThreadId> },
+    options?: {
+      readonly firstPeerSnapshot: boolean;
+      readonly keepDetailTurnStateThreadIds?: ReadonlySet<ThreadId>;
+    },
   ): void;
   applyShellEvent(
     environmentId: EnvironmentId,
@@ -242,6 +245,11 @@ export class PeerSubscriptionManager {
    */
   resetPeerCursors(environmentId: EnvironmentId): void {
     this.cursors.delete(environmentId);
+    const peer = this.peers.get(environmentId);
+    if (peer) {
+      peer.shellFence = undefined;
+      peer.shellPending = [];
+    }
     for (const subscription of this.threads.get(environmentId)?.values() ?? []) {
       if (!subscription.active) continue;
       subscription.fence = undefined;
@@ -417,12 +425,12 @@ export class PeerSubscriptionManager {
     }
     if (item.kind === "snapshot") {
       const sequence = item.snapshot.snapshotSequence;
+      if (peer.shellFence !== undefined && sequence < peer.shellFence) return;
       const detailAhead = this.threadsWithDetailPast(environmentId, sequence);
-      this.options.store.syncShellSnapshot(
-        environmentId,
-        item.snapshot,
-        detailAhead.size > 0 ? { keepDetailTurnStateThreadIds: detailAhead } : undefined,
-      );
+      this.options.store.syncShellSnapshot(environmentId, item.snapshot, {
+        firstPeerSnapshot: peer.shellFence === undefined,
+        keepDetailTurnStateThreadIds: detailAhead,
+      });
       peer.shellFence = sequence;
       const pending = peer.shellPending;
       peer.shellPending = [];

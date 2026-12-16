@@ -82,7 +82,6 @@ interface WorkspaceIndex {
 interface SearchableWorkspaceEntry extends ProjectEntry {
   normalizedPath: string;
   normalizedName: string;
-  /** Number of path segments; used to break score ties towards shallower entries. */
   depth: number;
 }
 
@@ -128,11 +127,7 @@ function toSearchableWorkspaceEntry(entry: ProjectEntry): SearchableWorkspaceEnt
   };
 }
 
-// Local filesystem search keeps its own normalizer instead of the shared
-// normalizeWorkspaceEntrySearchQuery: here a leading "." is meaningful — it
-// switches the walk to include dotfiles — so only mention/path noise is
-// stripped ("@" and "/" prefixes plus "./" pairs) while a dotfile prefix
-// like ".env" survives.
+// A leading "." switches the walk to include dotfiles, so strip only @ and / prefixes and "./" pairs, keeping ".env".
 function normalizeLocalSearchQuery(input: string): string {
   let query = input.trim();
   while (query.startsWith("@") || query.startsWith("/") || query.startsWith("./")) {
@@ -184,10 +179,7 @@ function scoreEntry(
 
   const { normalizedPath, normalizedName } = entry;
 
-  // Every match on the entry's own name outranks every match that only exists in
-  // its ancestry. A single matching directory ("central-icons-fill") otherwise
-  // promotes each of its thousands of children to the same score, burying the
-  // handful of entries the user actually named.
+  // Rank own-name matches above ancestry-only ones, or one matching directory gives its thousands of children the same score.
   if (normalizedName === query) return 0;
   if (normalizedPath === query) return 1;
   if (normalizedName.startsWith(query)) return 2;
@@ -216,8 +208,6 @@ function compareRankedWorkspaceEntries(
 ): number {
   const scoreDelta = left.score - right.score;
   if (scoreDelta !== 0) return scoreDelta;
-  // Equally scored entries: surface the shallower one first, so a top-level hit
-  // never sits below a deeply nested namesake, then fall back to a stable order.
   const depthDelta = left.entry.depth - right.entry.depth;
   if (depthDelta !== 0) return depthDelta;
   return left.entry.path.localeCompare(right.entry.path);
@@ -256,8 +246,6 @@ function insertRankedEntry(
     return;
   }
 
-  // O(1) fast-reject when the top-K buffer is already full and the candidate
-  // cannot beat the current worst kept entry (avoids binary search + localeCompare).
   if (rankedEntries.length >= limit) {
     const worst = rankedEntries[limit - 1]!;
     if (candidate.score > worst.score) return;
@@ -602,9 +590,7 @@ async function buildWorkspaceIndexFromGit(cwd: string): Promise<WorkspaceIndex |
     return null;
   }
 
-  // `--cached` keeps listing tracked files that were deleted from disk but not
-  // staged (e.g. an agent's `rm`), so they would show up in search and open to
-  // ENOENT. Run both `git ls-files` queries concurrently to halve subprocess latency.
+  // --cached lists tracked files deleted from disk but not staged, which would open to ENOENT; hence the second ls-files query.
   const [listedFiles, deletedFiles] = await Promise.all([
     runProcess(
       "git",
@@ -792,10 +778,7 @@ async function buildWorkspaceIndex(cwd: string): Promise<WorkspaceIndex> {
   };
 }
 
-// Bumped on every invalidation so a build that STARTED before the
-// invalidation can never re-populate the cache with a pre-invalidation
-// snapshot when it completes. One counter per cwd ever invalidated — same
-// cardinality as projects, so the map needs no eviction.
+// Bump on every invalidation so a build that started earlier cannot repopulate the cache with a stale snapshot.
 const workspaceIndexGenerations = new Map<string, number>();
 
 async function getWorkspaceIndex(cwd: string): Promise<WorkspaceIndex> {
@@ -823,8 +806,7 @@ async function getWorkspaceIndex(cwd: string): Promise<WorkspaceIndex> {
       return next;
     })
     .finally(() => {
-      // Only clear our own registration: an invalidation may have replaced it
-      // with a newer in-flight build, which must stay awaitable.
+      // Only clear our own registration: an invalidation may have replaced it with a newer in-flight build, which must stay awaitable.
       if (inFlightWorkspaceIndexBuilds.get(cwd) === nextPromise) {
         inFlightWorkspaceIndexBuilds.delete(cwd);
       }
@@ -839,10 +821,6 @@ export function clearWorkspaceIndexCache(cwd: string): void {
   workspaceIndexGenerations.set(cwd, (workspaceIndexGenerations.get(cwd) ?? 0) + 1);
 }
 
-// Kick off the workspace index build without waiting for it. The search
-// palette calls this when it opens; getWorkspaceIndex caches the in-flight
-// build, so the first real query awaits the same promise instead of paying
-// for a cold index scan on the first keystroke.
 export function prewarmWorkspaceSearchIndex(
   input: ProjectPrewarmSearchIndexInput,
 ): ProjectPrewarmSearchIndexResult {
@@ -875,7 +853,6 @@ function resolveBrowseTarget(input: FilesystemBrowseInput): string {
   );
 }
 
-/** Picker mutation: one new child of an existing absolute parent, never mkdir -p. */
 export async function createWorkspaceFolder({
   parentPath,
   name,
@@ -1017,8 +994,6 @@ export async function searchWorkspaceEntries(
 }
 
 const CONTENT_SEARCH_DEFAULT_LIMIT = 50;
-// Bounds shared with the contracts schema so a request the client considers
-// valid can never fail schema decode here.
 const CONTENT_SEARCH_MAX_LIMIT = PROJECT_SEARCH_CONTENT_MAX_LIMIT;
 const CONTENT_SEARCH_MIN_QUERY_LENGTH = PROJECT_SEARCH_CONTENT_MIN_QUERY_LENGTH;
 const CONTENT_SEARCH_MAX_FILE_BYTES = 512 * 1024;
@@ -1027,7 +1002,6 @@ const CONTENT_SEARCH_TIME_BUDGET_MS = 4_000;
 const CONTENT_SEARCH_LINE_READ_CONCURRENCY = 24;
 const CONTENT_SEARCH_MAX_LINE_LENGTH = PROJECT_SEARCH_CONTENT_MAX_LINE_LENGTH;
 
-// A file is treated as binary when its first 8 KiB contains a null byte.
 const CONTENT_SEARCH_BINARY_SNIFF_BYTES = 8 * 1024;
 
 interface ContentSearchMatch {
@@ -1079,9 +1053,6 @@ async function searchFileContent(
       return null;
     }
 
-    // Read the bounded file in one pre-sized buffer using the size we already
-    // stat'd, avoiding fileHandle.readFile()'s redundant internal fstat + chunk
-    // concatenation, and sniff its prefix in memory.
     const buffer = Buffer.allocUnsafe(stats.size);
     let bytesRead = 0;
     while (bytesRead < stats.size) {
@@ -1119,10 +1090,6 @@ async function searchFileContent(
   }
 }
 
-// Grep-style keyword search over the project's tracked workspace files.
-// Reuses the workspace index (git ls-files when available) so the file set
-// respects .gitignore, then scans file contents with a hard time budget and
-// per-file match caps so a query in a large repository stays responsive.
 export async function searchWorkspaceContent(
   input: ProjectSearchContentInput,
   options?: WorkspaceContentSearchOptions,
@@ -1200,13 +1167,6 @@ export async function searchWorkspaceContent(
   };
 }
 
-// Resolve a workspace-relative reference that omits its leading directories.
-// Agents (and rendered chat links) frequently cite a file by just its basename
-// (e.g. `chatReferences.test.ts`) or a partial tail (`lib/chatReferences.ts`),
-// which resolves to a non-existent path under the workspace root. Match it
-// against the shared workspace index by exact path or `/`-anchored suffix and
-// only resolve when exactly one file matches, so an ambiguous name (many
-// `index.ts`) stays unresolved rather than opening the wrong file.
 function normalizedWorkspaceFileReference(reference: string): string | null {
   const trimmed = reference.trim();
   if (!isWorkspaceRelativePathSafe(trimmed)) {
@@ -1216,9 +1176,6 @@ function normalizedWorkspaceFileReference(reference: string): string | null {
   return normalized.length > 0 && normalized !== "." ? normalized : null;
 }
 
-// The index is immutable once built and replaced wholesale on rebuild, so the
-// basename map can live alongside it instead of being rebuilt over up to 25k
-// entries on every reference-resolution RPC.
 const pathsByBasenameByIndex = new WeakMap<
   WorkspaceIndex,
   ReadonlyMap<string, ReadonlyArray<string>>
@@ -1299,9 +1256,6 @@ export async function resolveWorkspaceFileBySuffix(input: {
   return result.relativePaths[0] ?? null;
 }
 
-// Stat-only probe used before the dock opens a file tab. Absolute references
-// are probed directly (the preview grant already stats them); relative ones
-// stay contained by the workspace root returning "missing" when they escape.
 export async function resolveWorkspaceEntry(
   input: ProjectResolveEntryInput,
 ): Promise<ProjectResolveEntryResult> {
@@ -1372,10 +1326,6 @@ async function directoryHasChildDirectories(absolutePath: string): Promise<boole
   }
 }
 
-// Resolve a client-supplied relative directory against the workspace root and
-// refuse anything that escapes it (absolute paths, "..", "a/../../b", ...).
-// Same containment rule as WorkspacePaths.resolveRelativePathWithinRoot, but
-// the workspace root itself (empty relative path) is a valid listing target.
 function resolveDirectoryWithinRoot(cwd: string, relativePath: string): string {
   if (path.isAbsolute(relativePath) || isWindowsAbsolutePath(relativePath)) {
     throw new Error("Directory path is outside the workspace root.");
@@ -1399,7 +1349,6 @@ export async function listWorkspaceDirectories(
   const resolvedTarget = relativePath
     ? resolveDirectoryWithinRoot(input.cwd, relativePath)
     : input.cwd;
-  // String containment above cannot see symlinks; re-check on canonical paths.
   const targetDirectory = await resolveRealPathWithinRoot(input.cwd, resolvedTarget);
   if (targetDirectory === null) {
     throw new Error("Directory path is outside the workspace root.");
@@ -1452,9 +1401,6 @@ const LOCAL_SEARCH_MAX_DEPTH = 6;
 const LOCAL_SEARCH_DEFAULT_LIMIT = 50;
 const LOCAL_SEARCH_TIME_BUDGET_MS = 600;
 const LOCAL_SEARCH_READDIR_CONCURRENCY = 16;
-// Directory names to skip during recursive local search. These are either
-// high-volume caches or user-private areas that would blow up a walk without
-// producing useful matches for a composer mention.
 const LOCAL_SEARCH_IGNORED_DIRECTORY_NAMES = new Set([
   ".git",
   ".hg",
@@ -1550,8 +1496,6 @@ export async function searchLocalEntries(
     Math.min(input.limit ?? LOCAL_SEARCH_DEFAULT_LIMIT, LOCAL_SEARCH_DEFAULT_LIMIT),
   );
   const includeFiles = input.includeFiles !== false;
-  // When the user explicitly searches for a dotfile prefix (`.ss`, `.en`) surface
-  // hidden entries; otherwise skip them so the walk is bounded and predictable.
   const includeDotfiles = normalizedQuery.startsWith(".");
   const deadline = Date.now() + LOCAL_SEARCH_TIME_BUDGET_MS;
 

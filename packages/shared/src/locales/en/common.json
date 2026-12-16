@@ -1271,5 +1271,8 @@
   "updateFleet_resultStopped_other": "{{count}} stopped",
   "updateFleet_resultMachineNotApplied": "{{machine}}: the update did not apply",
   "updateFleet_resultThisComputer": "This computer",
-  "updateFleet_resultUnknownMachine": "A machine"
+  "updateFleet_resultUnknownMachine": "A machine",
+  "quickChat_shortcutUnavailable": "Quick chat shortcut unavailable",
+  "quickChat_shortcutTaken": "{{shortcut}} is already used by another app.",
+  "quickChat_changeShortcutHint": "Change it in Settings → Keyboard shortcuts."
 }

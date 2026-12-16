@@ -1,7 +1,3 @@
-// FILE: continuationIdentity.ts
-// Purpose: Identifies provider-native session storage independently from account/runtime options.
-// Layer: Server provider utility.
-
 import { homedir } from "node:os";
 import path from "node:path";
 
@@ -195,8 +191,6 @@ export function providerContinuationIdentity(
       const env = { ...process.env, ...claude?.environment };
       const fallbackHome = homedir();
       const explicitHome = claude?.homePath?.trim();
-      // An explicit home deliberately drops an inherited CLAUDE_CONFIG_DIR;
-      // without one, the final merged environment remains authoritative.
       const configuredRoot = explicitHome
         ? claude?.environment?.CLAUDE_CONFIG_DIR?.trim()
         : env.CLAUDE_CONFIG_DIR?.trim();

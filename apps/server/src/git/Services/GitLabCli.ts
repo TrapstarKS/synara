@@ -37,9 +37,7 @@ export type GitLabMergeRequestDetailData = Omit<
   "projectId" | "projectTitle" | "workspaceRoot" | "repository"
 >;
 
-/** One GitLab issue as `glab` reports it, normalized to the inbox's issue fields. */
 export interface GitLabIssueData {
-  /** The project-scoped `iid`, which GitLab shows as `#12`. */
   readonly number: number;
   readonly title: string;
   readonly url: string;
@@ -56,7 +54,6 @@ export interface GitLabIssueData {
 
 export interface GitLabIssueList {
   readonly issues: ReadonlyArray<GitLabIssueData>;
-  /** The project has more issues in this state than one page returned. */
   readonly truncated: boolean;
 }
 
@@ -116,8 +113,6 @@ export interface GitLabCliShape {
     readonly project: GitLabProjectRef;
     readonly number: number;
   }) => Effect.Effect<GitLabIssueData, GitLabCliError>;
-  /** True when `glab` is signed in to the host, which marks a self-hosted host without
-   * "gitlab" in its name as GitLab. Never fails: a missing `glab` is simply false. */
   readonly isAuthenticatedHost: (input: { readonly host: string }) => Effect.Effect<boolean>;
 }
 

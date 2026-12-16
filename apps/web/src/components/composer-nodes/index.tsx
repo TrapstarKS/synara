@@ -1,14 +1,3 @@
-/**
- * Composer Lexical Nodes
- *
- * Custom nodes for the composer editor:
- * - ComposerMentionNode: File/path mentions (@path)
- * - ComposerSkillNode: Skill mentions ($skill or /skill)
- * - ComposerSlashCommandNode: app-level slash commands (/automation, /goal, /computer-use)
- * - ComposerAgentMentionNode: Agent mentions (@alias(task))
- * - ComposerTerminalContextNode: Terminal context blocks
- */
-
 import {
   $applyNodeReplacement,
   DecoratorNode,
@@ -51,8 +40,6 @@ import { ComposerPendingTerminalContextChip } from "../chat/ComposerPendingTermi
 import { createConnectorIconElement } from "../ConnectorIcon";
 import { createMentionChipIconElement, type MentionChipKind } from "../chat/MentionChipIcon";
 import { ProviderIcon } from "../ProviderIcon";
-
-// ── Serialized Types ──────────────────────────────────────────────────
 
 export type SerializedComposerMentionNode = Spread<
   {
@@ -189,8 +176,6 @@ function renderSkillChipDom(container: HTMLElement, name: string): void {
   }
 }
 
-// Slash-command glyphs are static per command, so each one is rendered to markup
-// once and reused for every chip instance / DOM update.
 const slashCommandIconMarkupCache = new Map<ComposerSlashCommand, string>();
 
 function slashCommandIconMarkup(command: ComposerSlashCommand): string {
@@ -246,8 +231,6 @@ function renderAgentMentionChipDom(container: HTMLElement, alias: string, color:
 function ComposerLinkDecorator(props: { url: string }) {
   return <InlineLinkChip url={props.url} />;
 }
-
-// ── ComposerMentionNode ───────────────────────────────────────────────
 
 export class ComposerMentionNode extends TextNode {
   __kind: MentionChipKind;
@@ -370,8 +353,6 @@ export function $createComposerMentionNode(
   return $applyNodeReplacement(new ComposerMentionNode(path, kind, provider, threadId));
 }
 
-// ── ComposerSkillNode ─────────────────────────────────────────────────
-
 export class ComposerSkillNode extends TextNode {
   __skillName: string;
 
@@ -444,8 +425,6 @@ export class ComposerSkillNode extends TextNode {
 export function $createComposerSkillNode(name: string): ComposerSkillNode {
   return $applyNodeReplacement(new ComposerSkillNode(name));
 }
-
-// ── ComposerSlashCommandNode ──────────────────────────────────────────
 
 export class ComposerSlashCommandNode extends TextNode {
   __command: ComposerSlashCommand;
@@ -522,8 +501,6 @@ export function $createComposerSlashCommandNode(
   return $applyNodeReplacement(new ComposerSlashCommandNode(command));
 }
 
-// ── ComposerAgentMentionNode ──────────────────────────────────────────
-
 export class ComposerAgentMentionNode extends TextNode {
   __alias: string;
   __color: string;
@@ -543,7 +520,6 @@ export class ComposerAgentMentionNode extends TextNode {
   }
 
   constructor(alias: string, color: string, key?: NodeKey) {
-    // The text content is just @alias - parentheses are regular text
     super(`@${alias}`, key);
     this.__alias = alias;
     this.__color = color;
@@ -603,8 +579,6 @@ export function $createComposerAgentMentionNode(
 ): ComposerAgentMentionNode {
   return $applyNodeReplacement(new ComposerAgentMentionNode(alias, color));
 }
-
-// ── ComposerLinkNode ──────────────────────────────────────────────────
 
 export class ComposerLinkNode extends DecoratorNode<ReactElement> {
   __url: string;
@@ -791,8 +765,6 @@ export function $createComposerTerminalContextNode(
   return $applyNodeReplacement(new ComposerTerminalContextNode(context));
 }
 
-// ── Type Guards & Utilities ───────────────────────────────────────────
-
 export type ComposerInlineTokenNode =
   | ComposerMentionNode
   | ComposerSkillNode
@@ -816,7 +788,6 @@ export function isComposerInlineTokenNode(
   );
 }
 
-/** All node classes for Lexical registration */
 export const COMPOSER_NODE_CLASSES = [
   ComposerMentionNode,
   ComposerSkillNode,
