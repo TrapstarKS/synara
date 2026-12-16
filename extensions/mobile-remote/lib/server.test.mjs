@@ -897,6 +897,11 @@ test(
     });
     assert.equal(added.status, 200, local.output());
     const [peer] = (await local.readState()).peers;
+    // Pairing responds before the events socket opens. Avoid racing that upgrade with shutdown.
+    await t.waitFor(async () => {
+      const { body } = await local.admin("/peers", "GET");
+      assert.equal(body.peers[0]?.online, true);
+    });
     remote.child.kill("SIGTERM");
     await once(remote.child, "exit");
 
