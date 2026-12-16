@@ -275,6 +275,29 @@ const nextMessage = (socket: WebSocket) => once(socket, "message") as Promise<[R
 const closeCode = async (socket: WebSocket) => ((await once(socket, "close")) as [number])[0];
 
 describe("peer bridge route admission", () => {
+  it("negotiates and opens the same owner-only relay through the mobile proxy", async () => {
+    const bridge = await startFakeBridge();
+    const base = await startBackend(targetFor(bridge));
+    const path = "/ws/peers/env-1/ws";
+    const negotiation = `${httpBase(base)}${path}/negotiate?${NEGOTIATE_QUERY}`;
+    const headers = { authorization: "Bearer client" };
+    expect((await fetch(negotiation, { headers })).status).toBe(403);
+    expect((await handshake(base + path, headers)).status).toBe(403);
+    expect((await handshake(base + path, { origin: "https://evil.example" })).status).toBe(403);
+    expect(bridge.upgrades).toHaveLength(0);
+
+    expect(await (await fetch(negotiation)).json()).toEqual(remoteNegotiation);
+    const { status, socket } = await handshake(base + path);
+    expect(status).toBe(101);
+    expect(bridge.upgrades.map((upgrade) => upgrade.url)).toEqual([
+      "/mobile/bridge/peer-1/ws/bootstrap",
+      "/mobile/bridge/peer-1/ws",
+    ]);
+    const message = nextMessage(socket!);
+    bridge.links.at(-1)!.send("shell");
+    expect((await message)[0].toString()).toBe("shell");
+  });
+
   it("refuses a paired client session before contacting the companion", async () => {
     const bridge = await startFakeBridge();
     const base = await startBackend(targetFor(bridge));

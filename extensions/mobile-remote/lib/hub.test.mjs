@@ -616,9 +616,19 @@ test(
     socket.send("hello");
     assert.equal(String((await echoed)[0]), "hello");
     assert.equal(upgrades.at(-1).url, "/ws?resume=1");
+    const relayPath = "/ws/peers/pc-1/ws";
+    const relayHeaders = { Host: "hub.example.test", Origin: origin, Cookie: selected };
+    const negotiation = await fetch(base + relayPath + "/negotiate", { headers: relayHeaders });
+    assert.equal((await negotiation.json()).path, relayPath + "/negotiate");
+    const relay = new WebSocket(base.replace("http:", "ws:") + relayPath, {
+      headers: relayHeaders,
+    });
+    await once(relay, "open");
+    assert.equal(upgrades.at(-1).url, relayPath);
+    const relayClosed = once(relay, "close");
     const closed = once(socket, "close");
     await admin("/peers/remove", { id: added.id });
-    await closed;
+    await Promise.all([closed, relayClosed]);
     assert.deepEqual((await readStatus()).hosts, []);
     assert.equal((await fetch(base + "/resource", { headers: { Cookie: selected } })).status, 409);
     assert.deepEqual(await page("/thread-1", selected), [302, "/mobile/computers"]);

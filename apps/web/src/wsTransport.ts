@@ -116,6 +116,7 @@ import { RpcClient, RpcClientError, RpcSerialization } from "effect/unstable/rpc
 import * as Socket from "effect/unstable/socket/Socket";
 
 import { APP_VERSION } from "./branding";
+import { isRemoteComputerPage } from "./lib/hosts/remoteComputers";
 import { isWsRequestSafeToAbandonForReload } from "./wsReadOnlyMethods";
 import { isRendererReloadPending } from "./lib/rendererReloadSafety";
 import { isRequestOutcomeUnknown } from "./lib/requestOutcome";
@@ -393,6 +394,9 @@ function delayMs(ms: number, signal: AbortSignal | undefined): Promise<void> {
 
 function resolveRpcUrl(rawUrl: string, path: string): string {
   const url = new URL(rawUrl);
+  if (isPeerRelayPath(url.pathname) && isRemoteComputerPage()) {
+    url.pathname = WS_FEATURE_PATH + url.pathname;
+  }
   // The endpoint is captured at construction so controller requests never inherit a remote prefix.
   const prefix = url.pathname.endsWith(WS_FEATURE_PATH)
     ? url.pathname.slice(0, -WS_FEATURE_PATH.length)

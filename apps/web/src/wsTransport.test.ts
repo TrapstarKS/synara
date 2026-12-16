@@ -1470,6 +1470,28 @@ describe("WsTransport", () => {
     }
   });
 
+  it("keeps both stages of an All devices connection under /ws on a mobile hub", () => {
+    vi.stubGlobal("document", {
+      querySelector: (selector: string) =>
+        selector === 'meta[name="synara-mobile-remote"][content="true"]' ? {} : null,
+    });
+    const peer = "wss://hub.example/peers/pc-1/ws?resume=1";
+    const negotiation = new URL(makeNegotiateHttpUrl(peer));
+    const feature = new URL(makeFeatureSocketUrl(peer, NEGOTIATION_RESULT));
+    expect(negotiation.origin + negotiation.pathname).toBe(
+      "https://hub.example/ws/peers/pc-1/ws/negotiate",
+    );
+    expect(feature.origin + feature.pathname).toBe("wss://hub.example/ws/peers/pc-1/ws");
+    expect(feature.searchParams.get("resume")).toBe("1");
+    expect(feature.searchParams.get("x-synara-server-instance")).toBe(
+      NEGOTIATION_RESULT.serverInstanceId,
+    );
+    expect(new URL(makeNegotiateHttpUrl("wss://hub.example/ws")).pathname).toBe("/ws/negotiate");
+    expect(new URL(makeNegotiateHttpUrl("wss://hub.example/ws/remote/mac/ws")).pathname).toBe(
+      "/ws/remote/mac/ws/negotiate",
+    );
+  });
+
   it("never opens a bootstrap socket on a peer relay whose negotiation is unavailable", async () => {
     vi.useFakeTimers();
     bindWindowTimersToCurrentGlobals();

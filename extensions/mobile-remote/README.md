@@ -113,6 +113,12 @@ The companion proxies the selected computer's UI and WebSocket through the peer'
 
 ### Desktop bridge between computers
 
+On a phone, **All devices** includes the computers paired with the selected desktop.
+The computer picker lists the hub's own pairings. To see a second computer's chats
+without switching, pair it with the selected desktop under **Remote computers**.
+The mobile page negotiates and opens the same owner-only relay at
+`/ws/peers/<environmentId>/ws` so existing hubs can forward the connection.
+
 The desktop app opens a paired computer's threads in its main window, through this chain:
 
 ```text

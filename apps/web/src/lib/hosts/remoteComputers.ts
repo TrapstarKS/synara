@@ -1,7 +1,10 @@
 import type { RemoteComputerDirectory, RemoteComputerSummary } from "@synara/contracts";
 
 export function isRemoteComputerPage(): boolean {
-  return document.querySelector('meta[name="synara-mobile-remote"][content="true"]') !== null;
+  return (
+    typeof document !== "undefined" &&
+    document.querySelector('meta[name="synara-mobile-remote"][content="true"]') !== null
+  );
 }
 
 export function readRemoteComputerDirectory(value: unknown): RemoteComputerDirectory {

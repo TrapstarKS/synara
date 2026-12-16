@@ -32,6 +32,7 @@ import {
   ServerReadAttachmentResult,
   WS_BOOTSTRAP_METHOD,
   WS_COMPATIBILITY_QUERY,
+  WS_FEATURE_PATH,
   WS_METHODS,
   WS_PEER_ACTOR_HUMAN,
   WS_PROTOCOL_EPOCH,
@@ -437,8 +438,17 @@ export const makePeerBridgeRouteLayer = (
         } satisfies PeerAdmission as PeerAdmission;
       });
 
-      yield* router.add(
-        "GET",
+      // Installed mobile hubs forward WebSocket upgrades only under /ws.
+      const addPeerSocketRoute = <E, R>(
+        path: typeof PEER_BRIDGE_WS_PATH | typeof PEER_BRIDGE_NEGOTIATE_PATH,
+        handler: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
+      ) =>
+        Effect.andThen(
+          router.add("GET", path, handler),
+          router.add("GET", `${WS_FEATURE_PATH}${path}`, handler),
+        );
+
+      yield* addPeerSocketRoute(
         PEER_BRIDGE_WS_PATH,
         Effect.gen(function* () {
           const request = yield* HttpServerRequest.HttpServerRequest;
@@ -484,8 +494,7 @@ export const makePeerBridgeRouteLayer = (
       // The renderer's HTTP negotiation, answered by the remote's bootstrap socket over a
       // link of its own. Like `/ws/remote/:hostId/ws/negotiate`, no bootstrap socket is
       // relayed: the request is built here from the parsed query.
-      yield* router.add(
-        "GET",
+      yield* addPeerSocketRoute(
         PEER_BRIDGE_NEGOTIATE_PATH,
         Effect.gen(function* () {
           const request = yield* HttpServerRequest.HttpServerRequest;

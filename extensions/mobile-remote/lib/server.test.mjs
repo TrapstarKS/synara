@@ -578,9 +578,21 @@ test(
     const survivingReply = once(ws, "message");
     ws.send("another stream remains alive");
     assert.equal(String((await survivingReply)[0]), "another stream remains alive");
+    const peerPath = "/ws/peers/pc-1/ws";
+    assert.equal(await bridgeSocket({}, peerPath), 403);
+    assert.equal(await bridgeSocket({ Cookie: bridgeAsPhone }, peerPath), 403);
+    const relay = await bridgeSocket(
+      { Cookie: cookie },
+      peerPath + "?x-synara-protocol-revision=3",
+    );
+    const forwardedRelay = new URL(upgradeUrls.at(-1), "http://local");
+    assert.equal(forwardedRelay.pathname, peerPath);
+    assert.equal(forwardedRelay.searchParams.get("x-synara-protocol-revision"), "3");
+    assert.equal(forwardedRelay.searchParams.get("token"), "desktop-secret");
+    const relayClosed = once(relay, "close");
     const closed = once(ws, "close");
     assert.equal((await post("/mobile/api/logout", {}, cookie)).status, 200);
-    await closed;
+    await Promise.all([closed, relayClosed]);
     assert.equal(
       (await (await fetch(base + "/mobile/api/status", { headers: { Cookie: cookie } })).json())
         .paired,
