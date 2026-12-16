@@ -63,10 +63,10 @@ The Mates page takes HoloBot's layout inside Synara's window:
   and **Remove** (asks first; owner sessions only, since it deletes the mate's Hub); the desktop
   app shows its native menu. **New mate** and **Stop
   all** sit at the bottom. On a narrow screen, open the sidebar from the button beside the mate name.
-  With another computer connected, a filter above the list (**This computer**, then each
-  computer, with an amber dot where a mate waits) picks whose mates are listed: one computer at a
-  time, so a mate never shows twice. A SynMate with no mate yet shows a **New mate** tile beside
-  it.
+  With another computer connected, **All** shows the [mates from each computer](#mates-on-another-computer)
+  together by default. Each tile and row names its computer. Pick a computer above the list
+  to see just its mates. An amber dot marks a computer where a mate needs you. When viewing
+  this computer alone, a SynMate with no other mate shows a **New mate** tile beside it.
 - **Thread.** The selected mate's chat as a messaging thread: your words on the right (in the
   mate's color in a mate's chat), the mate's replies on the left, a date over each new stretch, and
   three dots with what the mate is doing while it answers. File, web and task links in a reply
@@ -288,13 +288,19 @@ To change the look, edit
 
 ## Mates on another computer
 
-> **Not available yet.** This section is a skeleton. It describes the planned design, and parts
-> marked **Pending** depend on work that has not landed: the SSH server setup (BOTN-D04) and the
-> move between computers (BOTN-D16). Commands and buttons named in a Pending note do not exist yet.
+To see both teams on a Mac and PC, check that each desktop lists the other as connected in
+[Remote computers](../extensions/mobile-remote/README.md#desktop-bridge-between-computers).
+On a phone, the list includes the selected desktop and its connected computers. Each computer
+must have Mates enabled. New mates appear as each computer publishes its changes.
 
-Your Mates can live on any of your paired computers: your Mac, or an always-on server such as a
-VPS. Your other computers, your phone and agentes.chat can see the Mates, talk to them and answer
-them.
+Choose a mate by its computer label, even when two mates share a name. A paired computer opens
+the conversation in the regular chat view. A connected workspace opens the Mates page on that
+computer. The list shows each computer once. Chats, rules and approvals stay on their own
+computer, and existing permissions still apply. To manage a mate over a pairing, open the
+computer that owns it.
+
+> **Planned features.** The sections below describe a future option to move a team to one host.
+> The SSH setup and host migration commands are pending.
 
 ### One Mates host
 

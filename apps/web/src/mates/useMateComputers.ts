@@ -28,12 +28,18 @@ export function useMateComputers({
 }: MateComputersInput): readonly MateComputer[] {
   const [data, setData] = useState<ReadonlyMap<EnvironmentId, MatesData>>(() => new Map());
   const subscriptions = useRef(new Map<EnvironmentId, () => void>());
+  const workspaces = useMemo(
+    () =>
+      sessions.filter(
+        (session) =>
+          !session.error && session.summary?.state === "open" && session.summary.mates?.length,
+      ),
+    [sessions],
+  );
   const paired = useMemo(() => {
     if (!enabled) return [];
     const published = new Set(
-      sessions
-        .filter((session) => session.summary?.mates?.length)
-        .map((session) => session.host.executionScope.environmentId),
+      workspaces.map((session) => session.host.executionScope.environmentId),
     );
     return peers.filter(
       ({ ref, state }) =>
@@ -41,7 +47,7 @@ export function useMateComputers({
         connections[ref.environmentId] === "online" &&
         !published.has(ref.environmentId),
     );
-  }, [enabled, sessions, peers, connections]);
+  }, [enabled, workspaces, peers, connections]);
 
   useEffect(() => {
     const active = subscriptions.current;
@@ -99,8 +105,8 @@ export function useMateComputers({
   }, [paired]);
 
   return useMemo(() => {
-    if (!paired.length) return sessions;
-    const computers: MateComputer[] = [...sessions];
+    if (!paired.length) return workspaces;
+    const computers: MateComputer[] = [...workspaces];
     for (const peer of paired) {
       const id = peer.ref.environmentId;
       const snapshot = data.get(id);
@@ -112,5 +118,5 @@ export function useMateComputers({
       });
     }
     return computers;
-  }, [sessions, paired, data, partitions]);
+  }, [workspaces, paired, data, partitions]);
 }

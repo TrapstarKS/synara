@@ -74,4 +74,11 @@ describe("remote computer directory", () => {
   it("opens only the chosen computer root without leaking the previous route", () => {
     expect(remoteComputerUrl("pc /?#")).toBe("/mobile/host/pc%20%2F%3F%23?to=/");
   });
+  it("keeps a computer switch inside the installed Mates app", () => {
+    vi.stubGlobal("document", {
+      querySelector: (selector: string) =>
+        selector === 'link[rel="manifest"][href="/mates/manifest.webmanifest"]' ? {} : null,
+    });
+    expect(remoteComputerUrl("pc /?#")).toBe("/mates/host/pc%20%2F%3F%23?to=/mates");
+  });
 });

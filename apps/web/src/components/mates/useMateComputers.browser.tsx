@@ -1,6 +1,8 @@
 import {
   DEFAULT_MATE_SETTINGS,
   EnvironmentId,
+  ProjectId,
+  ThreadId,
   WS_CHANNELS,
   type MateStreamEvent,
 } from "@synara/contracts";
@@ -74,6 +76,21 @@ it("uses one live Mates stream per paired computer and retires it when a workspa
     await vi.waitFor(() =>
       expect(hook.result.current[0]?.summary?.mates?.[0]?.status).toBe("waiting"),
     );
+    const created = makeMate({
+      id: ProjectId.makeUnsafe("new"),
+      threadId: ThreadId.makeUnsafe("new-chat"),
+    });
+    emit({ data: { type: "mate-upserted", mate: created } });
+    await vi.waitFor(() =>
+      expect(
+        sidebarMateLayout([mate], hook.result.current).order.map((entry) => [
+          entry.where,
+          entry.mate.threadId,
+        ]),
+      ).toContainEqual(["remote", created.threadId]),
+    );
+    emit({ data: { type: "mate-removed", mateId: created.id } });
+    await vi.waitFor(() => expect(hook.result.current[0]?.summary?.mates).toHaveLength(1));
     expect(peerApi.subscribe).toHaveBeenCalledOnce();
     const selected = sidebarMateLayout([], hook.result.current).computers[0]!;
     const session: WorkspaceSession = {
@@ -105,9 +122,15 @@ it("uses one live Mates stream per paired computer and retires it when a workspa
     expect(stop).toHaveBeenCalledOnce();
     expect(release).toHaveBeenCalledOnce();
     emit({ data: snapshot });
-    await hook.rerender({ enabled: true, sessions: [] });
+    await hook.rerender({ enabled: true, sessions: [{ ...session, error: "connection failed" }] });
     expect(hook.result.current).toEqual([]);
     expect(peerApi.subscribe).toHaveBeenCalledTimes(2);
+    const [, reconnected, options] = peerApi.subscribe.mock.calls[1]!;
+    reconnected({ data: snapshot });
+    await vi.waitFor(() => expect(hook.result.current).toHaveLength(1));
+    options.onAccessError();
+    reconnected({ data: { type: "mate-upserted", mate } });
+    await vi.waitFor(() => expect(hook.result.current).toEqual([]));
   } finally {
     await hook.unmount();
   }

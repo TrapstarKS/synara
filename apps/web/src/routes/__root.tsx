@@ -1,4 +1,5 @@
 import { readWorkspaceFrame } from "../lib/hosts/workspaceFrame";
+import { isMatesAppPage } from "../lib/hosts/remoteComputers";
 import { subscribeWorkspaceKeybindings } from "../lib/hosts/workspaceKeybindings";
 import { onControllerStateChange } from "../lib/hosts/connectionClients";
 import { executionStorage } from "../lib/hosts/executionStorage";
@@ -383,6 +384,7 @@ export const Route = createRootRouteWithContext<{
 });
 
 function RootRouteView() {
+  const matesApp = isMatesAppPage();
   useDesktopInterfaceUpdateCoordinator();
   const { t } = useTranslation();
   useAppTypography();
@@ -472,7 +474,7 @@ function RootRouteView() {
           <GlobalFeedbackDialog />
           <GlobalAccountDialogs />
           {!readWorkspaceFrame() && <HostDiscoverabilityPrompt />}
-          {!readWorkspaceFrame() && <GlobalWhatsNewSurface />}
+          {!readWorkspaceFrame() && !matesApp && <GlobalWhatsNewSurface />}
           <TaskCompletionNotifications />
           {!readWorkspaceFrame() && <UpdateFleetProgressHost />}
           {MATES_ON && !readWorkspaceFrame() ? <MatesDesktopBridge /> : null}
@@ -481,7 +483,7 @@ function RootRouteView() {
           {!readWorkspaceFrame() && isMiniChatAvailable() ? <MiniChatHost /> : null}
           <QueuedComposerDrainCoordinator />
           <NewThreadDefaultsSyncCoordinator />
-          {!readWorkspaceFrame() && (
+          {!readWorkspaceFrame() && !matesApp && (
             <>
               <AgentCursorDesktopSync />
               <SafariAccessOnboarding startup>

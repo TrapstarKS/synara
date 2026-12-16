@@ -15,6 +15,6 @@ interface MatesSidebarViewState {
 }
 
 export const useMatesSidebarView = create<MatesSidebarViewState>()((set) => ({
-  scope: "here",
+  scope: "all",
   setScope: (scope) => set({ scope }),
 }));

@@ -30,6 +30,7 @@ import { TaskPane } from "../thread/TaskPane";
 import { ThreadPane } from "../thread/ThreadPane";
 import { MatesAltoGate } from "./MatesAltoGate";
 import { MatesIntro } from "./MatesIntro";
+import { isMatesAppPage } from "~/lib/hosts/remoteComputers";
 import "../kit/holobot.css";
 import "./shell.css";
 
@@ -183,7 +184,7 @@ export default function MatesPage() {
     >
       {content}
       <MateSheetHost />
-      <MatesIntro />
+      {!isMatesAppPage() && <MatesIntro />}
     </div>
   );
 }

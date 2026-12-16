@@ -391,12 +391,12 @@ import { SNOOZE_PRESETS } from "../lib/threadSnooze";
 import { useMateProjectIds, withoutMateHubs } from "../mates/mateHubs";
 import { useMatesLiveSync, useMatesStore } from "../mates/matesStore";
 import { useMateEditor } from "./mates/editor/mateEditorStore";
-import { useOpenMate } from "./mates/matesNav";
-import { everySidebarMate, openSidebarMate, sidebarMateLayout } from "../mates/remoteMates.logic";
+import { useOpenSidebarMate } from "./mates/matesNav";
+import { everySidebarMate, remoteSelection, sidebarMateLayout } from "../mates/remoteMates.logic";
 import { useMateComputers } from "../mates/useMateComputers";
 import { useMatesSidebarView } from "../mates/matesSidebarView";
 import { MatesSidebar } from "./mates/shell/MatesSidebar";
-import { matesNeedsYouCount } from "../mates/matesState.logic";
+import { isMatesPagePath, matesNeedsYouCount } from "../mates/matesState.logic";
 import { useChatRecapsUnreadCount, useReadOpenChatRecap } from "../chatRecaps/useChatRecapsSidebar";
 import { GROUPS_ON, INBOX_ON, MATES_ON, isBetaFeatureOn } from "../betaFeatures";
 import { inboxChatOpens } from "../chatRecaps/chatRecapsStore";
@@ -1626,10 +1626,12 @@ export default function Sidebar() {
   const isOnCanvas =
     workspaceSurfacePath === "/canvas" || workspaceSurfacePath.startsWith("/canvas/");
   const isOnInbox = workspaceSurfacePath.startsWith("/inbox");
-  const isOnMates = workspaceSurfacePath.startsWith("/mates");
+  const isOnMates =
+    MATES_ON &&
+    (isMatesPagePath(pathname) || remoteSelection(pathname, activeWorkspaceSearch) !== null);
   const matesNeedsYou = useMatesStore((store) => matesNeedsYouCount(store.data));
   const matesMates = useMatesStore((store) => store.data.mates);
-  const openMate = useOpenMate();
+  const openSidebarMate = useOpenSidebarMate();
   const openMateCreate = useMateEditor((store) => store.openCreate);
   useMatesLiveSync();
   const automationListQuery = useAutomationList();
@@ -2470,7 +2472,7 @@ export default function Sidebar() {
   const isOnGroups =
     remoteGroupActive ||
     isOnGroupsRoute ||
-    isOnPeerHubRoute ||
+    (!isOnMates && isOnPeerHubRoute) ||
     isGroupThreadRoute({
       threadId: routeThreadId,
       projectId: activeRouteProjectId,
@@ -2480,11 +2482,11 @@ export default function Sidebar() {
     });
   useEffect(() => {
     reconcileRailShell({
-      pathname,
+      pathname: isOnMates ? "/mates" : pathname,
       onStudioSurface: isOnGroups,
       projectIds: threadsHydrated ? new Set(projects.map((project) => project.id)) : null,
     });
-  }, [isOnGroups, pathname, projects, reconcileRailShell, threadsHydrated]);
+  }, [isOnGroups, isOnMates, pathname, projects, reconcileRailShell, threadsHydrated]);
   const ordinarySpaceProjects = useMemo(
     () =>
       projects.filter((project) =>
@@ -7803,7 +7805,7 @@ export default function Sidebar() {
             mateComputers,
             useMatesSidebarView.getState(),
           ).order[jumpIndex];
-          if (target) openSidebarMate(target, openMate);
+          if (target) openSidebarMate(target);
           return;
         }
         const threadJumpTargetId = threadJumpThreadIds[jumpIndex];
@@ -7897,7 +7899,7 @@ export default function Sidebar() {
     isOnMates,
     matesMates,
     mateComputers,
-    openMate,
+    openSidebarMate,
   ]);
 
   // Single entry point for update error toasts. Attaches the manual-download
@@ -8558,7 +8560,8 @@ export default function Sidebar() {
     const matesItem = railItemFor("mates");
     for (const entry of everySidebarMate(matesMates, mateComputers)) {
       const { mate } = entry;
-      const host = entry.where === "remote" ? entry.host : null;
+      const host =
+        entry.where === "remote" ? entry.host : mateComputers.length ? localHostName : null;
       searchPaletteNavigationActions.push({
         id:
           entry.where === "remote"
@@ -8568,7 +8571,7 @@ export default function Sidebar() {
         description: [host, mate.role || t("mates:mateSearchHint")].filter(Boolean).join(" · "),
         keywords: [mate.name, mate.role, ...(host ? [host] : []), "mate", "mates"],
         icon: matesItem.glyphs.idle,
-        run: () => openSidebarMate(entry, openMate),
+        run: () => openSidebarMate(entry),
         requiresQuery: true,
       });
     }
@@ -8967,7 +8970,7 @@ export default function Sidebar() {
                 />
               </Suspense>
             ) : showRailMatesPanel ? (
-              <MatesSidebar sessions={mateComputers} />
+              <MatesSidebar sessions={mateComputers} localHostName={localHostName} />
             ) : (
               <>
                 <div className="flex items-center gap-1 pt-1.5 pb-1 pr-2.5 pl-1.5">

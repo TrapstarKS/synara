@@ -1,10 +1,3 @@
-// FILE: MatesSidebar.computers.browser.tsx
-// Purpose: Browser coverage for how the Mates sidebar lists mates across computers: no "No mates
-//          yet" while a mate is listed, the first-mate offer beside a SynMate that works alone,
-//          and one computer listed at a time behind the computer filter, a connected computer's
-//          rows with their activity time.
-// Layer: Browser UI test
-
 import "../../../index.css";
 
 import { EnvironmentId, ProjectId, ThreadId } from "@synara/contracts";
@@ -104,6 +97,19 @@ describe("MatesSidebar across computers", () => {
     return screen;
   };
 
+  it("shows notification settings in the installed Mates app", async () => {
+    const manifest = document.createElement("link");
+    manifest.rel = "manifest";
+    manifest.href = "/mates/manifest.webmanifest";
+    document.head.append(manifest);
+    try {
+      const screen = track(await renderSidebar([synMate]));
+      await expect.element(screen.getByRole("button", { name: "Notifications" })).toBeVisible();
+    } finally {
+      manifest.remove();
+    }
+  });
+
   it("does not say No mates yet over a pinned mate", async () => {
     const screen = track(await renderSidebar([synMate, pinnedMate]));
     await expect
@@ -111,6 +117,7 @@ describe("MatesSidebar across computers", () => {
       .toBeVisible();
     expect(screen.getByText(NO_MATES_YET).query()).toBeNull();
     expect(screen.getByText(WORKS_ALONE).query()).toBeNull();
+    expect(screen.getByRole("button", { name: "Notifications" }).query()).toBeNull();
     // One computer: no filter to offer.
     expect(screen.getByRole("group", { name: "Computers" }).query()).toBeNull();
   });
@@ -143,12 +150,14 @@ describe("MatesSidebar across computers", () => {
         ],
       ),
     );
-    await screen.getByText("Paired Mac").click();
+    await expect
+      .element(screen.getByRole("button", { name: /Paired builder Paired Mac/ }))
+      .toBeVisible();
     await screen.getByText("Paired builder").click();
-    expect(push).toHaveBeenCalledWith("/computers/peer-1/remote-thread");
+    expect(push).toHaveBeenCalledWith("/computers/peer-1/remote-thread?surface=mates");
   });
 
-  it("lists one computer at a time, behind a filter", async () => {
+  it("shows each origin in All and lets the reader isolate either computer", async () => {
     const activityAt = new Date(Date.now() - 5 * 60_000).toISOString();
     const screen = track(
       await renderSidebar(
@@ -163,11 +172,16 @@ describe("MatesSidebar across computers", () => {
     );
     const filter = screen.getByRole("group", { name: "Computers" });
     await expect
-      .element(filter.getByRole("button", { name: "This computer", exact: true }))
+      .element(filter.getByRole("button", { name: "All", exact: true }))
       .toHaveAttribute("aria-pressed", "true");
-    expect(filter.getByRole("button", { name: "All", exact: true }).query()).toBeNull();
-
-    // This computer alone: one SynMate, and nothing from the other computer.
+    await expect
+      .element(screen.getByRole("button", { name: "SynMate, Mac mini", exact: true }))
+      .toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "SynMate, This computer", exact: true }))
+      .toBeVisible();
+    await expect.element(screen.getByText("Tests pass.")).toBeVisible();
+    await filter.getByRole("button", { name: "This computer", exact: true }).click();
     await expect
       .element(screen.getByRole("button", { name: "SynaraBot", exact: true }))
       .toBeVisible();
@@ -207,8 +221,9 @@ describe("MatesSidebar across computers", () => {
     const filter = screen.getByRole("group", { name: "Computers" });
     const pill = filter.getByRole("button", { name: "Mac mini Needs you", exact: true });
     await expect.element(pill).toBeVisible();
-    expect(screen.getByRole("group", { name: "Needs you", exact: true }).query()).toBeNull();
-
+    await expect
+      .element(screen.getByRole("group", { name: "Needs you", exact: true }))
+      .toBeVisible();
     await pill.click();
     const needsYou = screen.getByRole("group", { name: "Needs you", exact: true });
     await expect.element(needsYou.getByText("Waiting for you: Approve the deploy?")).toBeVisible();

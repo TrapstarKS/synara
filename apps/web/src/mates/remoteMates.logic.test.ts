@@ -6,6 +6,7 @@ import type { WorkspaceSession } from "~/lib/hosts/workspaceSessions";
 import {
   type SidebarMateEntry,
   everySidebarMate,
+  isRemoteSelected,
   remoteMatePath,
   remoteSelection,
   sidebarMateLayout,
@@ -107,16 +108,41 @@ describe("remote mates", () => {
   ]);
   const here = [local("b-1", "mate"), local("main", "main"), local("pin", "mate", true)];
 
-  it("lists this computer alone by default, with the others in its filter", () => {
+  it("combines all computers by default, with waiting rows before ordinary rows", () => {
     const layout = sidebarMateLayout(here, [mini]);
-    expect(layout.scope).toBe("here");
+    expect(layout.scope).toBe("all");
     expect(layout.computers).toEqual([
       { scope: "computer:h-1", hostId: "h-1", host: "Mac mini", needsYou: true },
     ]);
     expect(layout.hereNeedsYou).toBe(false);
-    // Another computer's mates never mix in: no second SynMate, no row from there.
-    expect(ids(layout.order)).toEqual(["main", "pin", "b-1"]);
-    expect(layout.order.every((entry) => entry.where === "here")).toBe(true);
+    expect(ids(layout.order)).toEqual(["main", "pin", "r-main", "r-pin", "r-2", "b-1", "r-1"]);
+    expect(ids(layout.needsYou)).toEqual(["r-2"]);
+    expect(ids(sidebarMateLayout(here, [mini], { scope: "here" }).order)).toEqual([
+      "main",
+      "pin",
+      "b-1",
+    ]);
+  });
+
+  it("selects a peer by both environment and thread and leaves ordinary chat routes alone", () => {
+    const mate = { ...remote("shared", "mate"), threadId: "a b" };
+    const entries = everySidebarMate(
+      [local("shared", "mate")],
+      [session("pc", "PC", [mate]), session("mac", "Mac", [mate])],
+    );
+    const path = "/computers/mac/a%20b";
+    expect(remoteSelection(path, "")).toBeNull();
+    const selected = remoteSelection(path, "?surface=mates");
+    expect(
+      entries.map((entry) => entry.where === "remote" && isRemoteSelected(entry, selected)),
+    ).toEqual([false, false, true]);
+    const workspace = remoteSelection(
+      "/remote",
+      new URLSearchParams({ environment: "pc", path: "/mates?mate=shared" }).toString(),
+    );
+    expect(
+      entries.map((entry) => entry.where === "remote" && isRemoteSelected(entry, workspace)),
+    ).toEqual([false, true, false]);
   });
 
   it("lists a connected computer alone through the filter, as it lists itself", () => {
@@ -157,7 +183,8 @@ describe("remote mates", () => {
     const onlyMain = [local("main", "main")];
     const studio = session("h-2", "Mac Studio", [remote("s-main", "main")]);
     // Another computer's mates do not make this computer's SynMate less alone.
-    expect(sidebarMateLayout(onlyMain, [mini]).alone).toBe(true);
+    expect(sidebarMateLayout(onlyMain, [mini], { scope: "here" }).alone).toBe(true);
+    expect(sidebarMateLayout(onlyMain, [mini]).alone).toBe(false);
     expect(sidebarMateLayout(onlyMain, []).alone).toBe(true);
     // A pinned mate is a mate: the case that used to read "No mates yet".
     expect(sidebarMateLayout([...onlyMain, local("pin", "mate", true)], [mini]).alone).toBe(false);

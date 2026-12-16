@@ -1,5 +1,12 @@
 import type { RemoteComputerDirectory, RemoteComputerSummary } from "@synara/contracts";
 
+export function isMatesAppPage(): boolean {
+  return (
+    typeof document !== "undefined" &&
+    document.querySelector('link[rel="manifest"][href="/mates/manifest.webmanifest"]') !== null
+  );
+}
+
 export function isRemoteComputerPage(): boolean {
   return (
     typeof document !== "undefined" &&
@@ -47,6 +54,7 @@ export async function fetchRemoteComputers(signal?: AbortSignal): Promise<Remote
 }
 
 export function remoteComputerUrl(computerId: string): string {
+  if (isMatesAppPage()) return `/mates/host/${encodeURIComponent(computerId)}?to=/mates`;
   return `/mobile/host/${encodeURIComponent(computerId)}?to=/`;
 }
 

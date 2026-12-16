@@ -1,23 +1,23 @@
 import type { EnvironmentId, Mate } from "@synara/contracts";
 
 import { appHistory } from "~/appNavigation";
-import { peerThreadRoutePath } from "~/lib/peers/peerSidebar";
+import { parsePeerThreadRoutePath, peerThreadRoutePath } from "~/lib/peers/peerSidebar";
 import type { WorkspaceMateSummary } from "~/lib/hosts/workspaceFrame";
 import { openWorkspacePath } from "~/lib/hosts/workspaceCommands";
 import type { WorkspaceSession } from "~/lib/hosts/workspaceSessions";
 
 import { matesPageSearch } from "./matesNotifications.logic";
-import { mateNeedsYou, orderedMates } from "./matesState.logic";
+import { isMatesPagePath, mateNeedsYou, orderedMates } from "./matesState.logic";
 
-export function remoteSelection(
-  pathname: string,
-  searchStr: string,
-): { readonly environmentId: string; readonly mateId: string | null } | null {
-  if (pathname !== "/remote") return null;
+export function remoteSelection(pathname: string, searchStr: string) {
+  if (pathname !== "/remote") {
+    const peer = parsePeerThreadRoutePath(pathname);
+    return peer && new URLSearchParams(searchStr).get("surface") === "mates" ? peer : null;
+  }
   const params = new URLSearchParams(searchStr);
   const environmentId = params.get("environment");
   const path = params.get("path") ?? "";
-  if (!environmentId || !path.startsWith("/mates")) return null;
+  if (!environmentId || !isMatesPagePath(path.split("?")[0] ?? "")) return null;
   const query = path.split("?")[1] ?? "";
   return { environmentId, mateId: new URLSearchParams(query).get("mate") };
 }
@@ -46,8 +46,7 @@ export type SidebarMateEntry =
 
 type RemoteMateEntry = Extract<SidebarMateEntry, { readonly where: "remote" }>;
 
-/** Which computer's mates the sidebar lists: this one, or one connected computer. */
-export type MatesComputerScope = "here" | `computer:${string}`;
+export type MatesComputerScope = "all" | "here" | `computer:${string}`;
 
 // The same computer gets a different host id when a workspace takes over from the companion.
 function computerScope(session: MateComputer): `computer:${string}` {
@@ -74,11 +73,9 @@ export interface SidebarMateLayout {
   readonly scope: MatesComputerScope;
   /** One of this computer's mates waits on the user. */
   readonly hereNeedsYou: boolean;
-  /** The listed computer's SynMate and pinned mates. */
   readonly tiles: readonly SidebarMateEntry[];
   readonly needsYou: readonly SidebarMateEntry[];
   readonly rest: readonly SidebarMateEntry[];
-  /** The listed computer has no mate besides its SynMate; false where it lists none at all. */
   readonly alone: boolean;
   /** The entries on screen, top to bottom: Cmd-1..9 follow it. */
   readonly order: readonly SidebarMateEntry[];
@@ -97,21 +94,15 @@ function remoteEntries(session: MateComputer): RemoteMateEntry[] {
 
 const isRow = (entry: SidebarMateEntry) => entry.mate.kind !== "main" && !entry.mate.pinned;
 
-/** A computer whose only mate is its SynMate. */
-const isAlone = (entries: readonly SidebarMateEntry[]) =>
-  entries.length > 0 && entries.every((entry) => entry.mate.kind === "main");
+function localEntries(mates: readonly Mate[]): SidebarMateEntry[] {
+  const { main, pinned, others } = orderedMates(mates);
+  return [...(main ? [main] : []), ...pinned, ...others].map((mate) => ({ where: "here", mate }));
+}
 
-/**
- * The Mates sidebar for `view`: one computer at a time (this one, or the filter on a connected
- * one), so the same mate never lists twice. It lists as tiles (its SynMate and pinned mates,
- * always on top), then its rows: those waiting on the user ("Needs you": an approval, a
- * question, a proposal) first, then the rest. The group is derived: a row returns to its place
- * when the wait ends; a tile keeps its place and its amber dot.
- */
 export function sidebarMateLayout(
   mates: readonly Mate[],
   sessions: readonly MateComputer[],
-  view: { readonly scope: MatesComputerScope } = { scope: "here" },
+  view: { readonly scope: MatesComputerScope } = { scope: "all" },
 ): SidebarMateLayout {
   const remotes = sessions
     .map((session) => ({ session, entries: remoteEntries(session) }))
@@ -125,24 +116,24 @@ export function sidebarMateLayout(
     }),
   );
   const listed = remotes.find(({ session }) => computerScope(session) === view.scope);
-  const here = orderedMates(mates);
-  const entries: readonly SidebarMateEntry[] =
+  const combined = view.scope === "all" && computers.length > 0;
+  const entries =
     listed?.entries ??
-    [...(here.main ? [here.main] : []), ...here.pinned, ...here.others].map(
-      (mate): SidebarMateEntry => ({ where: "here", mate }),
-    );
+    (combined
+      ? [...localEntries(mates), ...remotes.flatMap(({ entries }) => entries)]
+      : localEntries(mates));
   const tiles = entries.filter((entry) => !isRow(entry));
   const rows = entries.filter(isRow);
   const needsYou = rows.filter((entry) => mateNeedsYou(entry.mate));
   const rest = rows.filter((entry) => !mateNeedsYou(entry.mate));
   return {
     computers,
-    scope: listed ? view.scope : "here",
+    scope: listed || combined ? view.scope : "here",
     hereNeedsYou: mates.some(mateNeedsYou),
     tiles,
     needsYou,
     rest,
-    alone: isAlone(entries),
+    alone: !combined && entries.length > 0 && entries.every((entry) => entry.mate.kind === "main"),
     order: [...tiles, ...needsYou, ...rest],
   };
 }
@@ -152,27 +143,27 @@ export function everySidebarMate(
   mates: readonly Mate[],
   sessions: readonly MateComputer[],
 ): SidebarMateEntry[] {
-  const { main, pinned, others } = orderedMates(mates);
-  return [
-    ...[...(main ? [main] : []), ...pinned, ...others].map(
-      (mate): SidebarMateEntry => ({ where: "here", mate }),
-    ),
-    ...sessions.flatMap(remoteEntries),
-  ];
+  return [...localEntries(mates), ...sessions.flatMap(remoteEntries)];
+}
+
+export function isRemoteSelected(
+  entry: RemoteMateEntry,
+  selection: ReturnType<typeof remoteSelection>,
+): boolean {
+  if (!selection || computerScope(entry.session) !== `computer:${selection.environmentId}`)
+    return false;
+  if ("threadId" in selection) return selection.threadId === entry.mate.threadId;
+  return selection.mateId === null
+    ? entry.mate.kind === "main"
+    : selection.mateId === entry.mate.id;
 }
 
 export function openRemoteMate(entry: RemoteMateEntry): void {
   if ("peerEnvironmentId" in entry.session) {
-    appHistory.push(peerThreadRoutePath(entry.session.peerEnvironmentId, entry.mate.threadId));
+    appHistory.push(
+      `${peerThreadRoutePath(entry.session.peerEnvironmentId, entry.mate.threadId)}?surface=mates`,
+    );
     return;
   }
   openWorkspacePath(entry.session, remoteMatePath(entry.mate));
-}
-
-export function openSidebarMate(
-  entry: SidebarMateEntry,
-  openHere: (mate: Pick<Mate, "id" | "kind">) => void,
-): void {
-  if (entry.where === "here") openHere(entry.mate);
-  else openRemoteMate(entry);
 }
