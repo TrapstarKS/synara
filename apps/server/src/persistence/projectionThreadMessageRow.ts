@@ -9,12 +9,20 @@ import {
   type OrchestrationMessage,
 } from "@synara/contracts";
 import { Schema, Struct } from "effect";
+import type * as SqlClient from "effect/unstable/sql/SqlClient";
 import { joinMessageTextChunks } from "./messageTextChunks.ts";
 
 import {
   ProjectionThreadMessage,
   type ProjectionThreadMessage as ProjectionThreadMessageRecord,
 } from "./Services/ProjectionThreadMessages.ts";
+
+// The first three conditions must match idx_projection_messages_pending_async_input.
+export const pendingAsyncUserInputPredicate = (sql: SqlClient.SqlClient) => sql`
+  role = 'assistant' AND async_user_input_json IS NOT NULL
+  AND json_extract(async_user_input_json, '$.response') IS NULL
+  AND json_extract(async_user_input_json, '$.dismissed') IS NOT 1
+`;
 
 export const ProjectionThreadMessageDbRowSchema = ProjectionThreadMessage.mapFields(
   Struct.assign({

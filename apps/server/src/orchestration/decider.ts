@@ -14,7 +14,9 @@ import type {
 } from "@synara/contracts";
 import {
   ASYNC_USER_INPUT_ALREADY_ANSWERED,
+  ASYNC_USER_INPUT_NOT_PENDING,
   formatAsyncUserInputResponse,
+  hasPendingAsyncUserInput,
 } from "@synara/shared/asyncUserInput";
 import {
   EventId,
@@ -3307,6 +3309,31 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
           decision: command.decision,
           createdAt: command.createdAt,
         },
+      };
+    }
+
+    case "thread.async-user-input.dismiss": {
+      const { threadId, createdAt } = command;
+      const thread = yield* requireThread({ readModel, command, threadId });
+      const requested = new Set(command.messageIds);
+      const messageIds = thread.messages
+        .filter((message) => requested.has(message.id) && hasPendingAsyncUserInput(message))
+        .map((message) => message.id);
+      if (messageIds.length === 0) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: ASYNC_USER_INPUT_NOT_PENDING,
+        });
+      }
+      return {
+        ...withEventBase({
+          aggregateKind: "thread",
+          aggregateId: threadId,
+          occurredAt: createdAt,
+          commandId: command.commandId,
+        }),
+        type: "thread.async-user-input-dismissed",
+        payload: { threadId, messageIds, createdAt },
       };
     }
 

@@ -106,7 +106,9 @@ export class TextGenerationError extends Schema.TaggedErrorClass<TextGenerationE
   {
     operation: Schema.String,
     detail: Schema.String,
-    reason: Schema.optionalKey(Schema.Literal("codex-workspace-config-unverified")),
+    reason: Schema.optionalKey(
+      Schema.Literals(["codex-workspace-config-unverified", "codex-windows-isolation-unavailable"]),
+    ),
     cause: Schema.optional(Schema.Defect),
   },
 ) {

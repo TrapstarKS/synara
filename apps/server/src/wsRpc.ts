@@ -2172,7 +2172,7 @@ const makeWsRpcHandlersLayer = () =>
           Effect.forkScoped,
         );
       }
-      // Owner-only, entirely (D4); see wsSecretRequestRpc.ts.
+      // Secret requests enforce their own actor and transport checks in wsSecretRequestRpc.ts.
       const secretRequestRpcHandlers = makeSecretRequestRpcHandlers({
         secretRequests: Option.getOrUndefined(yield* Effect.serviceOption(SecretRequestService)),
         secretValues: Option.getOrUndefined(yield* Effect.serviceOption(SecretValueRegistry)),

@@ -452,11 +452,7 @@ const makeClaudeTextGeneration = Effect.gen(function* () {
       "generateThreadTitle",
       input.modelSelection,
     );
-    const { prompt, outputSchemaJson } = buildThreadTitlePrompt({
-      message: input.message,
-      ...(input.attachments ? { attachments: input.attachments } : {}),
-      ...(input.maxWords !== undefined ? { maxWords: input.maxWords } : {}),
-    });
+    const { prompt, outputSchemaJson } = buildThreadTitlePrompt(input);
     const generated = yield* runClaudeJson({
       operation: "generateThreadTitle",
       cwd: input.cwd,

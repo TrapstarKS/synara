@@ -8,6 +8,7 @@ export const THREAD_DETAIL_EVENT_TYPES = [
   "thread.session-stop-requested",
   "thread.turn-interrupt-requested",
   "thread.async-user-input-answered",
+  "thread.async-user-input-dismissed",
   "thread.proposed-plan-upserted",
   "thread.activity-appended",
   "thread.turn-diff-completed",

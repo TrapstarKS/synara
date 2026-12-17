@@ -2868,9 +2868,9 @@ export const WsSubscribeExternalCliSessionsRpc = Rpc.make(WS_METHODS.subscribeEx
   stream: true,
 });
 
-// Served via WsSecretRequestRpcGroup (below), owner-only on the server.
+// Only the local owner and attested human peers may respond.
 export const WsSecretRequestFulfillRpc = Rpc.make(WS_METHODS.secretRequestFulfill, {
-  payload: SecretRequestFulfillInput,
+  payload: SecretRequestFulfillInput.pipe(Schema.redact),
   success: Schema.Void,
   error: WsRpcError,
 });

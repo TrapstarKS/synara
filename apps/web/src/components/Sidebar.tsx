@@ -540,6 +540,7 @@ import {
   getNextVisibleSidebarThreadId,
   getSidebarThreadIdsToPrewarm,
   getVisibleSidebarEntriesForPreview,
+  collectProjectNotificationThreadIds,
   groupSidebarThreadsByProjectId,
   mergeGroupMemberThreadsIntoProjectBuckets,
   partitionSidebarThreadsByProjectIds,
@@ -5915,8 +5916,9 @@ export default function Sidebar() {
     groupScopedStatusThreadsByProjectId,
   ]);
   // A Hub shows work in progress, or a result not yet seen, from its coordinator and members.
-  const hubActivityByProjectId = useMemo(() => {
-    if (!isOnGroups) return EMPTY_HUB_ACTIVITY;
+  const hubActivityThreadsByProjectId = useMemo(() => {
+    const byProjectId = new Map<ProjectId, SidebarThreadSummary[]>();
+    if (!isOnGroups) return byProjectId;
     const threadsByGroupProjectId = new Map<ProjectId, SidebarThreadSummary[]>();
     const threadById = new Map<ThreadId, SidebarThreadSummary>();
     for (const thread of sidebarThreads) {
@@ -5927,7 +5929,6 @@ export default function Sidebar() {
       if (bucket) bucket.push(thread);
       else threadsByGroupProjectId.set(thread.projectId, [thread]);
     }
-    const activityByProjectId = new Map<ProjectId, ThreadStatusPill>();
     for (const project of groupProjects) {
       const summary = summariesByProjectId.get(project.id);
       const hubThreads = new Map<ThreadId, SidebarThreadSummary>();
@@ -5942,20 +5943,19 @@ export default function Sidebar() {
         const thread = threadById.get(id as ThreadId);
         if (thread) hubThreads.set(thread.id, thread);
       }
-      const activity = resolveHubActivityIndicator(
-        [...hubThreads.values()].map((thread) => resolveThreadStatusForSidebar(thread)),
-      );
-      if (activity) activityByProjectId.set(project.id, activity);
+      byProjectId.set(project.id, [...hubThreads.values()]);
+    }
+    return byProjectId;
+  }, [groupProjectIdSet, groupProjects, isOnGroups, sidebarThreads, summariesByProjectId]);
+  const hubActivityByProjectId = useMemo(() => {
+    if (hubActivityThreadsByProjectId.size === 0) return EMPTY_HUB_ACTIVITY;
+    const activityByProjectId = new Map<ProjectId, ThreadStatusPill>();
+    for (const [projectId, threads] of hubActivityThreadsByProjectId) {
+      const activity = resolveHubActivityIndicator(threads.map(resolveThreadStatusForSidebar));
+      if (activity) activityByProjectId.set(projectId, activity);
     }
     return activityByProjectId;
-  }, [
-    groupProjectIdSet,
-    groupProjects,
-    isOnGroups,
-    resolveThreadStatusForSidebar,
-    sidebarThreads,
-    summariesByProjectId,
-  ]);
+  }, [hubActivityThreadsByProjectId, resolveThreadStatusForSidebar]);
   // The All devices view lists each Hub of this computer and of paired computers as one row.
   const allDevicesHubs = useMemo<readonly AllDevicesHubInput[]>(() => {
     const hubs: AllDevicesHubInput[] = [];
@@ -8750,6 +8750,20 @@ export default function Sidebar() {
         : [],
     [displaySidebarThreads, projectContextMenuState],
   );
+  const projectNotificationThreadIds = useMemo(() => {
+    if (!projectContextMenuState) return [];
+    const { projectId } = projectContextMenuState;
+    return collectProjectNotificationThreadIds({
+      statusThreads: groupScopedStatusThreadsByProjectId.get(projectId) ?? [],
+      hubThreads: hubActivityThreadsByProjectId.get(projectId) ?? [],
+      resolveThreadStatus: resolveThreadStatusForSidebar,
+    });
+  }, [
+    groupScopedStatusThreadsByProjectId,
+    hubActivityThreadsByProjectId,
+    projectContextMenuState,
+    resolveThreadStatusForSidebar,
+  ]);
   const projectContextMenuAnchor = useMemo(
     () =>
       projectContextMenuState
@@ -9744,6 +9758,19 @@ export default function Sidebar() {
                 <ProjectContextMenuIcon icon={PinIcon} />
                 <span>{pinActionLabel("project", projectContextMenuIsPinned)}</span>
               </MenuItem>
+              {projectNotificationThreadIds.length > 0 ? (
+                <MenuItem
+                  className={PROJECT_CONTEXT_MENU_ITEM_CLASS_NAME}
+                  onClick={() => {
+                    handleCloseProjectContextMenu();
+                    for (const threadId of projectNotificationThreadIds)
+                      clearThreadNotification(threadId);
+                  }}
+                >
+                  <ProjectContextMenuIcon icon={BellIcon} />
+                  <span>{t("workspace:project_clearNotifications")}</span>
+                </MenuItem>
+              ) : null}
               {projectContextMenuHasArchivableThreads || projectContextMenuHasAnyThreads ? (
                 <MenuSeparator />
               ) : null}

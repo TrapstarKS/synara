@@ -52,6 +52,9 @@ decoration pauses while its chat is hidden.
   Search includes folded chats and older Hubs. Clearing the search restores the previous
   sections. Clearing a notification keeps that occurrence dismissed across restarts. A new
   failure in the same chat can alert you again.
+  In the sidebar, right-click a project or Hub and choose **Clear notifications** to dismiss
+  current results, errors, plans and reminders together. This includes the Hub coordinator,
+  linked members and collapsed children. Pending questions and approvals stay visible.
   All devices and Activity share the project list. Turning one on turns the other off, and
   Synara remembers that choice across reloads.
   Open saved threads appear as tabs across the top of the chat. Unsent drafts stay out of

@@ -2898,6 +2898,93 @@ describe("ChatView transcript geometry (full app)", () => {
     await deleteComposerImageBlobDatabaseForTests();
   });
 
+  it("clears a Hub and its linked children from the project menu without reading other chats", async () => {
+    const hubId = ProjectId.makeUnsafe("hub-notifications");
+    const base = createSnapshotForTargetUser({
+      targetMessageId: MessageId.makeUnsafe("hub-notifications-user"),
+      targetText: "Review the Hub",
+    });
+    const active = base.threads[0]!;
+    const completed = (title: string) => ({
+      ...active,
+      id: ThreadId.makeUnsafe(title),
+      title,
+      messages: [],
+      session: null,
+      latestTurn: {
+        turnId: TurnId.makeUnsafe(`turn-${title}`),
+        state: "completed" as const,
+        requestedAt: NOW_ISO,
+        startedAt: NOW_ISO,
+        completedAt: NOW_ISO,
+        assistantMessageId: null,
+      },
+    });
+    const coordinator = { ...completed("Coordinator"), projectId: hubId };
+    const member = completed("Member");
+    const child = { ...completed("Child"), parentThreadId: member.id };
+    const unrelated = completed("Unrelated");
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot: {
+        ...base,
+        projects: [
+          ...base.projects,
+          {
+            ...base.projects[0]!,
+            id: hubId,
+            kind: "group",
+            title: "Team",
+            workspaceRoot: "/Users/tester/Groups/team",
+          },
+        ],
+        threads: [{ ...active, projectId: hubId }, coordinator, member, child, unrelated],
+      },
+      configureFixture: (next) => {
+        next.welcome = { ...next.welcome, groupsWorkspaceRoot: "/Users/tester/Groups" };
+        next.projectAgentOverviews[hubId] = createCoordinatorOverview(hubId, coordinator.id);
+      },
+    });
+    try {
+      useProjectAgentSummariesStore.getState().setSummaries([
+        {
+          projectId: hubId,
+          configured: true,
+          coordinatorName: coordinator.title,
+          coordinatorThreadId: coordinator.id,
+          coordinatorIcon: null,
+          coordinatorColor: null,
+          coordinatorStatus: "idle",
+          revision: 1,
+          memberThreadIds: [member.id],
+        },
+      ]);
+      for (const thread of [coordinator, member, child, unrelated]) {
+        useStore.getState().markThreadUnread(thread.id);
+      }
+      const row = () =>
+        document.querySelector<HTMLButtonElement>(
+          `[data-sidebar="menu-button"][aria-label="Open ${coordinator.title}"]`,
+        );
+      const activity = () => row()?.querySelector('[data-slot="hub-activity"]');
+      await expect.poll(() => activity()?.getAttribute("data-status")).toBe("Completed");
+      const seen = (id: ThreadId) =>
+        useStore.getState().sidebarThreadSummaryById[id]!.lastVisitedAt;
+      const unreadAt = new Date(BASE_TIME_MS - 1).toISOString();
+      for (const thread of [coordinator, member, child, unrelated]) {
+        expect(seen(thread.id)).toBe(unreadAt);
+      }
+      await userEvent.click(row()!, { button: "right" });
+      await page.getByRole("menuitem", { name: "Clear notifications" }).click();
+      await expect.poll(activity).toBeNull();
+      for (const thread of [coordinator, member, child]) expect(seen(thread.id)).toBe(NOW_ISO);
+      expect(seen(unrelated.id)).toBe(unreadAt);
+    } finally {
+      await mounted.cleanup();
+      useProjectAgentSummariesStore.setState(useProjectAgentSummariesStore.getInitialState(), true);
+    }
+  });
+
   it("keeps Space attention for plans and approvals while a pending question stays chat-only", async () => {
     const spaceId = SpaceId.makeUnsafe("space-status-regression");
     const siblingId = ThreadId.makeUnsafe("status-sibling");

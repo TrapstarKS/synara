@@ -3121,6 +3121,11 @@ const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
       readExternalThread,
       readExternalThreadPage,
       rollbackThread,
+      sampleThreadTitle: (input) =>
+        Effect.tryPromise({
+          try: (signal) => manager.sampleThreadTitle(input, signal),
+          catch: (cause) => toRequestError(input.threadId, "thread/sample", cause),
+        }),
       compactThread,
       forkThread,
       respondToRequest,

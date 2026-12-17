@@ -12,6 +12,8 @@ export const SECRET_REDACTION = "[redacted]";
 export const MIN_SECRET_LENGTH = 8;
 
 export interface SecretValueRegistryShape {
+  /** A separate lease per file, even when two files hold the same value. */
+  readonly maskFile: (value: string, remainingMs: number) => () => void;
   /** Reference-counted: each register needs a matching unregister. */
   readonly register: (value: string) => Effect.Effect<void>;
   readonly unregister: (value: string) => Effect.Effect<void>;
@@ -83,21 +85,36 @@ export function makeSecretValueRegistry() {
     return ordered;
   };
 
+  function add(value: string) {
+    if (value.length < MIN_SECRET_LENGTH) return;
+    registered.set(value, (registered.get(value) ?? 0) + 1);
+    ordered = null;
+  }
+  function remove(value: string) {
+    const count = registered.get(value);
+    if (count === undefined) return;
+    if (count > 1) registered.set(value, count - 1);
+    else registered.delete(value);
+    ordered = null;
+  }
+
+  const fileTimers = new Set<NodeJS.Timeout>();
   const registry: SecretValueRegistryShape = {
-    register: (value) =>
-      Effect.sync(() => {
-        if (value.length < MIN_SECRET_LENGTH) return;
-        registered.set(value, (registered.get(value) ?? 0) + 1);
-        ordered = null;
-      }),
-    unregister: (value) =>
-      Effect.sync(() => {
-        const count = registered.get(value);
-        if (count === undefined) return;
-        if (count > 1) registered.set(value, count - 1);
-        else registered.delete(value);
-        ordered = null;
-      }),
+    maskFile: (raw, remainingMs) => {
+      const value = raw.trim();
+      if (value.length < MIN_SECRET_LENGTH || remainingMs <= 0) return () => {};
+      add(value);
+      const release = () => {
+        if (!fileTimers.delete(timer)) return;
+        clearTimeout(timer);
+        remove(value);
+      };
+      const timer = setTimeout(release, remainingMs).unref();
+      fileTimers.add(timer);
+      return release;
+    },
+    register: (value) => Effect.sync(() => add(value)),
+    unregister: (value) => Effect.sync(() => remove(value)),
     scrubKnownSecrets: (text) => {
       let result = text;
       for (const value of known()) {
@@ -124,14 +141,22 @@ export function makeSecretValueRegistry() {
     ordered = null;
   };
 
-  return { registry, setSettingsValues };
+  function clear() {
+    for (const timer of fileTimers) clearTimeout(timer);
+    fileTimers.clear();
+    registered.clear();
+    fromSettings.clear();
+    ordered = null;
+  }
+  return { registry, setSettingsValues, clear };
 }
 
 export const SecretValueRegistryLive = Layer.effect(
   SecretValueRegistry,
   Effect.gen(function* () {
     const serverSettings = yield* ServerSettingsService;
-    const { registry, setSettingsValues } = makeSecretValueRegistry();
+    const { registry, setSettingsValues, clear } = makeSecretValueRegistry();
+    yield* Effect.addFinalizer(() => Effect.sync(clear));
 
     // Subscribe before reading so a change racing startup is not lost; each
     // change carries the full settings, so applying it after the read is safe.

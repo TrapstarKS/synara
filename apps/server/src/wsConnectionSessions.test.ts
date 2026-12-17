@@ -7,6 +7,8 @@ import {
 } from "./managedAttachmentPrincipal.ts";
 import {
   CurrentWsSessionRole,
+  hasSecretRequestResponder,
+  hasOpenOwnerSession,
   makeWsConnectionSessions,
   provideWsConnectionSession,
   type WsConnectionSession,
@@ -29,6 +31,24 @@ describe("WsConnectionSessions", () => {
 
     await Effect.runPromise(Scope.close(scope, Exit.void));
     expect(sessions.lookup(key)).toBeUndefined();
+  });
+
+  it("counts paired human responders only for the lifetime of their socket", async () => {
+    const sessions = await Effect.runPromise(makeWsConnectionSessions);
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const peer = { ...OWNER_SESSION, role: "peer" } as const;
+          yield* sessions.register(peer);
+          yield* sessions.register({ ...peer, peerActor: "agent" });
+          expect(hasSecretRequestResponder()).toBe(false);
+          yield* sessions.register({ ...peer, peerActor: "human" });
+          expect(hasOpenOwnerSession()).toBe(false);
+          expect(hasSecretRequestResponder()).toBe(true);
+        }),
+      ),
+    );
+    expect(hasSecretRequestResponder()).toBe(false);
   });
 
   it("issues unguessable, unique keys per connection", async () => {

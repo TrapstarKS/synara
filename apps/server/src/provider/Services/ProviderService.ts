@@ -105,6 +105,7 @@ export interface PersistedProviderSessionProfile {
 }
 
 export interface ProviderServiceShape {
+  readonly sampleThreadTitle?: ProviderAdapterShape<ProviderServiceError>["sampleThreadTitle"];
   readonly readWorkspaceFile?: NonNullable<
     ProviderAdapterShape<ProviderServiceError>["readWorkspaceFile"]
   >;

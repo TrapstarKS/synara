@@ -87,7 +87,8 @@ function dumpTables(dbPath: string): Record<string, string> {
 
 it.live("keeps a fulfilled secret out of events, SQLite, logs, memory and diagnostics", () =>
   Effect.gen(function* () {
-    const { registry } = makeSecretValueRegistry();
+    const { registry, clear } = makeSecretValueRegistry();
+    yield* Effect.addFinalizer(() => Effect.sync(clear));
     const harness = yield* Effect.acquireRelease(
       makeOrchestrationIntegrationHarness({ secretValues: registry, logger }),
       (h) => h.dispose,
@@ -135,10 +136,14 @@ it.live("keeps a fulfilled secret out of events, SQLite, logs, memory and diagno
     });
     const handlers = makeSecretRequestRpcHandlers({ secretRequests, secretValues: registry });
     yield* provideWsConnectionSession(
-      handlers[WS_METHODS.secretRequestFulfill]({ id: request.id, value: FAKE_SECRET }),
+      handlers[WS_METHODS.secretRequestFulfill]({
+        id: request.id,
+        delivery: "file",
+        value: FAKE_SECRET,
+      }),
       OWNER_SESSION,
     );
-    const secretFile = path.join(harness.rootDir, "userdata", "secret-requests", request.id);
+    const secretFile = secretRequests.filePathOf(request.id)!;
     assert.equal(fs.readFileSync(secretFile, "utf8"), FAKE_SECRET);
 
     // The provider echoes the value: split across deltas, in tool output, in a warning.
@@ -250,8 +255,10 @@ it.live("keeps a fulfilled secret out of events, SQLite, logs, memory and diagno
     // Raw bytes too: database, WAL, logs and any other state file.
     assert.deepEqual(filesContaining(harness.rootDir, FAKE_SECRET, secretFile), []);
 
-    // 3. End of turn deletes the file.
+    // 3. Files survive a normal turn. Explicit revocation removes the only copy.
     yield* secretRequests.endTurn(THREAD_ID);
+    assert.isTrue(fs.existsSync(secretFile));
+    yield* secretRequests.cancel(request.id);
     assert.isFalse(fs.existsSync(secretFile));
     assert.deepEqual(filesContaining(harness.rootDir, FAKE_SECRET, ""), []);
   }).pipe(

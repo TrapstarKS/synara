@@ -1,5 +1,4 @@
 import type { Options, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import { nonEmptyTrimmed } from "@synara/shared/text";
 import { positiveInteger } from "./tokenUsage.ts";
 
 type CopyQuery = AsyncIterable<SDKMessage> & { close(): void };
@@ -12,13 +11,12 @@ async function* compactPrompt(): AsyncIterable<SDKUserMessage> {
   };
 }
 
-/** Run a single manual compaction. The caller owns the fork and supervises process exit. */
 export async function compactClaudeCopy(input: {
   sessionId: string;
   cwd: string;
   model: string;
   env: NodeJS.ProcessEnv;
-  binaryPath?: string | undefined;
+  binaryPath: string;
   controller: AbortController;
   spawnClaudeCodeProcess: NonNullable<Options["spawnClaudeCodeProcess"]>;
   createQuery: (input: {
@@ -37,7 +35,7 @@ export async function compactClaudeCopy(input: {
         cwd: input.cwd,
         model: input.model,
         env: input.env,
-        pathToClaudeCodeExecutable: nonEmptyTrimmed(input.binaryPath) ?? "claude",
+        pathToClaudeCodeExecutable: input.binaryPath,
         abortController: input.controller,
         spawnClaudeCodeProcess: input.spawnClaudeCodeProcess,
         settingSources: [],

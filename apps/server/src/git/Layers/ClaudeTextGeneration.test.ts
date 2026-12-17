@@ -21,6 +21,7 @@ const encoder = new TextEncoder();
 const require = createRequire(import.meta.url);
 
 interface MockCommandOptions {
+  readonly stdin?: { readonly stream: Stream.Stream<Uint8Array> };
   readonly cwd?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly killSignal?: string;
@@ -181,6 +182,40 @@ describe("ClaudeTextGenerationServiceLive", () => {
       Effect.provide(NodeServices.layer),
     ),
   );
+
+  it.effect("asks Claude to summarize the current objective when regenerating a title", () => {
+    let stdin: Stream.Stream<Uint8Array> | undefined;
+    return Effect.gen(function* () {
+      const textGeneration = yield* ClaudeTextGeneration;
+      yield* textGeneration.generateThreadTitle({
+        cwd: "/repo",
+        context: "conversation",
+        message: "User: Update the menu.\nUser: Now fix notifications.",
+        modelSelection: { provider: "claudeAgent", model: "claude-sonnet-4-5" },
+      });
+
+      assert.ok(stdin);
+      const prompt = yield* Stream.runCollect(stdin);
+      assert.include(
+        Buffer.concat(prompt).toString(),
+        "Summarize the conversation's current objective",
+      );
+    }).pipe(
+      Effect.provide(ClaudeTextGenerationServiceLive),
+      Effect.provide(
+        mockSpawnerLayer((_args, _command, _env, _cwd, options) => {
+          stdin = options?.stdin?.stream;
+          return {
+            stdout: '{"structured_output":{"title":"Fix notifications"}}',
+            stderr: "",
+            code: 0,
+          };
+        }),
+      ),
+      Effect.provide(ServerConfig.layerTest(process.cwd(), { prefix: "claude-title-test-" })),
+      Effect.provide(NodeServices.layer),
+    );
+  });
 
   it.effect("uses the server home as the default Claude process home", () =>
     Effect.gen(function* () {

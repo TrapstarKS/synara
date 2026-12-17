@@ -329,9 +329,9 @@ export const PEER_WS_METHOD_ACCESS = {
   todoMissionUpdate: "deny",
   todoMissionDelete: "deny",
   externalCliSessionsImport: "deny",
-  secretRequestFulfill: "deny",
-  secretRequestCancel: "deny",
-  subscribeSecretRequestEvents: "deny",
+  secretRequestFulfill: "human",
+  secretRequestCancel: "human",
+  subscribeSecretRequestEvents: "human",
   // Decision resolvers and answers are the owner's (DEC-17); a peer never registers or resolves.
   decisionsListResolvers: "deny",
   decisionsSaveResolver: "deny",
@@ -481,7 +481,10 @@ export function isPeerMethodAllowed(method: string, actor?: WsPeerActor): boolea
   if (peerAllowedMethods.has(method)) return true;
   return (
     actor === WS_PEER_ACTOR_HUMAN &&
-    method === WS_METHODS.serverGenerateComposerPrediction &&
+    (method === WS_METHODS.serverGenerateComposerPrediction ||
+      method === WS_METHODS.secretRequestFulfill ||
+      method === WS_METHODS.secretRequestCancel ||
+      method === WS_METHODS.subscribeSecretRequestEvents) &&
     isPeerHumanOnlyMethod(method)
   );
 }
@@ -507,6 +510,7 @@ export const PEER_ALLOWED_THREAD_COMMAND_TYPES: ReadonlySet<ClientOrchestrationC
     "thread.turn.interrupt",
     "thread.approval.respond",
     "thread.user-input.respond",
+    "thread.async-user-input.dismiss",
     "thread.interaction-mode.set",
     "thread.runtime-mode.set",
   ]);

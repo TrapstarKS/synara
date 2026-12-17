@@ -19,6 +19,7 @@ export type AsyncUserInputResponse = typeof AsyncUserInputResponse.Type;
 export const AsyncUserInput = Schema.Struct({
   questions: AsyncUserInputQuestions,
   response: Schema.optional(AsyncUserInputResponse),
+  dismissed: Schema.optional(Schema.Boolean),
   responseSequence: Schema.optional(NonNegativeInt),
 });
 export type AsyncUserInput = typeof AsyncUserInput.Type;

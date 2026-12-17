@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { MessageId } from "@synara/contracts";
+import { MessageId, ThreadId } from "@synara/contracts";
 import {
   clearRemovedAsyncUserInputResponses,
+  updateAsyncUserInputMessages,
   hasPendingAsyncUserInput,
   mergeAsyncUserInput,
   retainMessagesWithPendingAsyncInputs,
@@ -35,6 +36,36 @@ describe("pending asynchronous questions", () => {
     ];
     expect(messages.some(hasPendingAsyncUserInput)).toBe(false);
     expect(retainMessagesWithPendingAsyncInputs(messages, 1)).toEqual([messages[2]]);
+  });
+
+  it("keeps dismissed questions in history without pinning them to the pending tail", () => {
+    const questions = [{ title: "Which branch?" }];
+    const question = { id: "question", role: "assistant", asyncUserInput: { questions } };
+    const reopened = {
+      ...question,
+      id: "reopened",
+      asyncUserInput: { questions, responseSequence: 10 },
+    };
+    const messages = updateAsyncUserInputMessages(
+      [question, reopened],
+      {
+        threadId: ThreadId.makeUnsafe("thread"),
+        createdAt: "2026-09-16T10:00:00Z",
+        messageIds: [MessageId.makeUnsafe(question.id), MessageId.makeUnsafe(reopened.id)],
+      },
+      5,
+    );
+    expect(messages[0]?.asyncUserInput).toEqual({
+      questions,
+      dismissed: true,
+      responseSequence: 5,
+    });
+    expect(messages[1]).toBe(reopened);
+    expect(retainMessagesWithPendingAsyncInputs(messages, 0)).toEqual([reopened]);
+    expect(clearRemovedAsyncUserInputResponses(messages, new Set(), 11)[0]).toBe(messages[0]);
+    expect(mergeAsyncUserInput(messages[0]?.asyncUserInput, question.asyncUserInput)).toBe(
+      messages[0]?.asyncUserInput,
+    );
   });
 
   it("only clears answers removed by a history edit", () => {

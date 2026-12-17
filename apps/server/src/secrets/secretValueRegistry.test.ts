@@ -1,6 +1,6 @@
 import { it } from "@effect/vitest";
 import { Effect, Layer } from "effect";
-import { describe, expect } from "vitest";
+import { describe, expect, vi } from "vitest";
 
 import { ServerSettingsService } from "../serverSettings";
 import {
@@ -27,6 +27,25 @@ describe("SecretValueRegistry", () => {
       expect(JSON.stringify(registry)).not.toContain(FAKE_SECRET);
     }),
   );
+
+  it("restores only the remaining mask lifetime and releases duplicate files separately", () => {
+    vi.useFakeTimers();
+    const { registry, clear } = makeSecretValueRegistry();
+    try {
+      const expired = registry.maskFile(FAKE_SECRET, 100);
+      registry.maskFile(" " + FAKE_SECRET + " ", 250);
+      const failed = registry.maskFile(FAKE_SECRET, 500);
+      failed();
+      vi.advanceTimersByTime(100);
+      expired();
+      expect(registry.scrubKnownSecrets(FAKE_SECRET)).toBe(SECRET_REDACTION);
+      vi.advanceTimersByTime(150);
+      expect(registry.scrubKnownSecrets(FAKE_SECRET)).toBe(FAKE_SECRET);
+    } finally {
+      clear();
+      vi.useRealTimers();
+    }
+  });
 
   it.effect("leaves text without secrets identical", () =>
     Effect.gen(function* () {

@@ -2002,6 +2002,7 @@ export function normalizeThreadFromReadModel(
     previous.latestHumanMessageAt === resolvedLatestHumanMessageAt &&
     previous.hasPendingApprovals === resolvedHasPendingApprovals &&
     previous.hasPendingUserInput === resolvedHasPendingUserInput &&
+    previous.hasPendingAsyncUserInput === resolvedHasPendingAsyncUserInput &&
     previous.hasActionableProposedPlan === resolvedHasActionableProposedPlan &&
     (previous.forkSourceThreadId ?? null) === (incoming.forkSourceThreadId ?? null) &&
     (previous.sidechatSourceThreadId ?? null) === (incoming.sidechatSourceThreadId ?? null) &&

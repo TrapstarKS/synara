@@ -5965,6 +5965,39 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
           ),
         );
 
+    const sampleThreadTitle: NonNullable<ProviderServiceShape["sampleThreadTitle"]> = (input) =>
+      Effect.gen(function* () {
+        const { threadId, providerInstanceId } = input;
+        const binding = Option.getOrUndefined(yield* directory.getBinding(threadId));
+        if (
+          !binding ||
+          binding.status === "stopped" ||
+          providerInstanceIdFromBinding(binding) !== providerInstanceId ||
+          runtimePayloadRecord(binding.runtimePayload)[
+            AGENT_GATEWAY_CREDENTIAL_ROTATION_REQUIRED
+          ] === true
+        )
+          return undefined;
+        const { instance } = yield* resolveLaunchProviderInstance({
+          operation: "ProviderService.sampleThreadTitle",
+          ...providerKindConstraint(binding.provider),
+          providerInstanceId,
+        });
+        const adapter = yield* getAdapterForInstance(instance);
+        if (
+          !adapter.sampleThreadTitle ||
+          !(yield* adapter.hasSession(threadId)) ||
+          (yield* adapterReportsRetiredGatewayCredential(adapter, threadId)) ||
+          (binding.lifecycleGeneration !== undefined &&
+            binding.lifecycleGeneration !== lifecycle.currentGeneration(threadId))
+        )
+          return undefined;
+        const title = yield* adapter.sampleThreadTitle(input);
+        return binding.lifecycleGeneration === lifecycle.currentGeneration(threadId)
+          ? title
+          : undefined;
+      });
+
     const readWorkspaceFile: NonNullable<ProviderServiceShape["readWorkspaceFile"]> = (input) =>
       Effect.gen(function* () {
         const routed = yield* resolveRoutableSession({
@@ -6684,6 +6717,8 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
       getClaudeCacheObservation,
       claudeCacheKeepWarm: (...args) =>
         withProviderWork("ProviderService.claudeCacheKeepWarm", claudeCacheKeepWarm(...args)),
+      sampleThreadTitle: (...args) =>
+        withProviderWork("ProviderService.sampleThreadTitle", sampleThreadTitle(...args)),
       readWorkspaceFile: (...args) =>
         withProviderWork("ProviderService.readWorkspaceFile", readWorkspaceFile(...args)),
       startClaudeCompaction: (...args) =>

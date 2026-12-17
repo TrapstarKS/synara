@@ -1960,6 +1960,18 @@ const ThreadApprovalRespondCommand = Schema.Struct({
   createdAt: IsoDateTime,
 });
 
+export const ThreadAsyncUserInputDismissedPayload = Schema.Struct({
+  threadId: ThreadId,
+  messageIds: Schema.Array(MessageId).check(Schema.isMinLength(1)),
+  createdAt: IsoDateTime,
+});
+
+const ThreadAsyncUserInputDismissCommand = Schema.Struct({
+  type: Schema.Literal("thread.async-user-input.dismiss"),
+  commandId: CommandId,
+  ...ThreadAsyncUserInputDismissedPayload.fields,
+});
+
 const ThreadUserInputRespondCommand = Schema.Struct({
   type: Schema.Literal("thread.user-input.respond"),
   commandId: CommandId,
@@ -2054,6 +2066,7 @@ const DispatchableClientOrchestrationCommand = Schema.Union([
   ThreadTaskBackgroundCommand,
   ThreadApprovalRespondCommand,
   ThreadUserInputRespondCommand,
+  ThreadAsyncUserInputDismissCommand,
   ThreadCheckpointRevertCommand,
   ThreadMessageEditAndResendCommand,
   ThreadActivityAppendCommand,
@@ -2094,6 +2107,7 @@ export const ClientOrchestrationCommand = Schema.Union([
   ThreadTaskBackgroundCommand,
   ThreadApprovalRespondCommand,
   ThreadUserInputRespondCommand,
+  ThreadAsyncUserInputDismissCommand,
   ThreadCheckpointRevertCommand,
   ThreadMessageEditAndResendCommand,
   ThreadActivityAppendCommand,
@@ -2373,6 +2387,7 @@ export const OrchestrationEventType = Schema.Literals([
   "thread.interaction-mode-set",
   "thread.message-sent",
   "thread.async-user-input-answered",
+  "thread.async-user-input-dismissed",
   "thread.turn-queued",
   "thread.turn-start-requested",
   "thread.claude-cache-set",
@@ -2973,6 +2988,11 @@ export const OrchestrationEvent = Schema.Union([
     ...EventBaseFields,
     type: Schema.Literal("thread.async-user-input-answered"),
     payload: ThreadAsyncUserInputAnsweredPayload,
+  }),
+  Schema.Struct({
+    ...EventBaseFields,
+    type: Schema.Literal("thread.async-user-input-dismissed"),
+    payload: ThreadAsyncUserInputDismissedPayload,
   }),
   Schema.Struct({
     ...EventBaseFields,

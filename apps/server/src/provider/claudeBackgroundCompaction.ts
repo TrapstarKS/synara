@@ -1,12 +1,11 @@
 import type { Settings } from "@anthropic-ai/claude-agent-sdk";
-import { allowsClaudeCompactionCopy } from "./claudeCompactionSettings.ts";
+import {
+  allowsClaudeCompactionCopy,
+  hasClaudeRoutingOverrides,
+} from "./claudeCompactionSettings.ts";
 import type { makeClaudeCompactionCopyStore } from "./claudeCompactionCopyStore.ts";
 
-/**
- * Like T3 Code's BackgroundCompaction, use the CLI's actual trigger and recent
- * growth. We never splice later messages into a native transcript, so only pay
- * for a copy when the next ordinary turn is likely to need it.
- */
+// A new message invalidates the copy, so only start early if another similar turn would fill the window.
 export function claudeCompactionDue(
   used: number,
   threshold: number,
@@ -51,7 +50,7 @@ export function makeClaudeBackgroundCompaction(options: BackgroundOptions) {
   let previous: number | undefined;
   let attempted: number | undefined;
   let retained = 0;
-  let claimed = false;
+  let disabledNativePrecompute = false;
   let active: AbortController | undefined;
   let settled = Promise.resolve();
   let ready: (ClaudeCompactionCut & { copyId: string; after: number }) | undefined;
@@ -59,14 +58,20 @@ export function makeClaudeBackgroundCompaction(options: BackgroundOptions) {
   async function eligible(signal: AbortSignal) {
     if (!query.getSettings || !(await allowsClaudeCompactionCopy(cwd, env))) return false;
     const { effective } = await query.getSettings();
-    if (signal.aborted || effective.autoCompactEnabled === false) return false;
-    if (!claimed) {
-      if (effective.precomputeCompactionEnabled === false) return false;
-      await query.applyFlagSettings({ precomputeCompactionEnabled: false });
-      claimed = (await query.getSettings()).effective.precomputeCompactionEnabled === false;
-      return claimed;
-    }
-    return effective.precomputeCompactionEnabled === false;
+    if (
+      signal.aborted ||
+      hasClaudeRoutingOverrides(effective) ||
+      effective.autoCompactEnabled === false
+    )
+      return false;
+    if (disabledNativePrecompute) return effective.precomputeCompactionEnabled === false;
+    if (effective.precomputeCompactionEnabled === false) return false;
+
+    // Only one compactor should spend tokens on this turn.
+    await query.applyFlagSettings({ precomputeCompactionEnabled: false });
+    disabledNativePrecompute =
+      (await query.getSettings()).effective.precomputeCompactionEnabled === false;
+    return disabledNativePrecompute;
   }
 
   const discard = (id: string) =>

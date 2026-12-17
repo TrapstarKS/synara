@@ -14,6 +14,7 @@ import { deriveTurnStopActivity } from "@synara/shared/turnStopActivity";
 import { isSidechatThread } from "@synara/shared/sidechatThread";
 import {
   clearRemovedAsyncUserInputResponses,
+  updateAsyncUserInputMessages,
   hasPendingAsyncUserInput,
   mergeAsyncUserInput,
   retainMessagesWithPendingAsyncInputs,
@@ -1325,26 +1326,24 @@ function applyOrchestrationEvent(
         { ...options, updateSidebarSummary: false },
       );
 
+    case "thread.async-user-input-dismissed":
     case "thread.async-user-input-answered":
       return applyThreadUpdate(
         state,
         event.payload.threadId,
-        (thread) => ({
-          ...thread,
-          messages: thread.messages.map((message) =>
-            message.id === event.payload.messageId && message.asyncUserInput
-              ? {
-                  ...message,
-                  asyncUserInput: mergeAsyncUserInput(message.asyncUserInput, {
-                    ...message.asyncUserInput,
-                    response: event.payload.response,
-                    responseSequence: event.sequence,
-                  }),
-                }
-              : message,
-          ),
-        }),
-        { ...options, updateSidebarSummary: false },
+        (thread) => {
+          const messages = updateAsyncUserInputMessages(
+            thread.messages,
+            event.payload,
+            event.sequence,
+          );
+          return {
+            ...thread,
+            messages,
+            hasPendingAsyncUserInput: messages.some(hasPendingAsyncUserInput),
+          };
+        },
+        { ...options, updateSidebarSummary: true },
       );
 
     case "thread.message-sent":

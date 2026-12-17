@@ -1190,6 +1190,26 @@ export function isThreadQuestionStatus(status: ThreadStatusPill): boolean {
   return status.label === "Awaiting Input" || status.label === "Needs Answer";
 }
 
+export function collectProjectNotificationThreadIds(input: {
+  readonly statusThreads: readonly SidebarThreadSummary[];
+  readonly hubThreads: readonly SidebarThreadSummary[];
+  readonly resolveThreadStatus: (thread: SidebarThreadSummary) => ThreadStatusPill | null;
+}): ThreadId[] {
+  const ids = new Set<ThreadId>();
+  for (const thread of [...input.statusThreads, ...input.hubThreads]) {
+    if (thread.archivedAt != null || ids.has(thread.id)) continue;
+    const status = input.resolveThreadStatus(thread);
+    if (
+      status?.dismissible &&
+      status.label !== "Pending Approval" &&
+      !isThreadQuestionStatus(status)
+    ) {
+      ids.add(thread.id);
+    }
+  }
+  return [...ids];
+}
+
 export function resolveProjectStatusIndicator(
   statuses: ReadonlyArray<ThreadStatusPill | null>,
 ): ThreadStatusPill | null {

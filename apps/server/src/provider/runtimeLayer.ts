@@ -12,7 +12,7 @@ import {
   ProviderCredentialsLive,
 } from "../providerCredentials";
 import { ServerSettingsService } from "../serverSettings";
-import { SecretValueRegistryLive } from "../secrets/secretValueRegistry";
+import { SecretValueRegistry, SecretValueRegistryLive } from "../secrets/secretValueRegistry";
 import { makeChatGptAdapterLive } from "./Layers/ChatGptAdapter";
 import { makeClaudeAdapterLive } from "./Layers/ClaudeAdapter";
 import { makeCodexAdapterLive } from "./Layers/CodexAdapter";
@@ -57,6 +57,7 @@ export function makeServerProviderLayer(
 ) {
   return Effect.gen(function* () {
     const credentials = yield* ProviderCredentials;
+    const secretValues = yield* SecretValueRegistry;
     const serverSettings = yield* ServerSettingsService;
     yield* serverSettings.start.pipe(Effect.orDie);
     const changes = yield* serverSettings.subscribeChanges;
@@ -77,11 +78,13 @@ export function makeServerProviderLayer(
     const nativeEventLogger = logProviderEvents
       ? yield* makeEventNdjsonLogger(providerEventLogPath, {
           stream: "native",
+          secretValues,
         })
       : undefined;
     const canonicalEventLogger = logProviderEvents
       ? yield* makeEventNdjsonLogger(providerEventLogPath, {
           stream: "canonical",
+          secretValues,
         })
       : undefined;
     const providerSessionDirectoryLayer = ProviderSessionDirectoryLive.pipe(
@@ -176,8 +179,6 @@ export function makeServerProviderLayer(
       Layer.provide(adapterRegistryLayer),
       Layer.provide(providerSessionDirectoryLayer),
       Layer.provide(ProviderRuntimeEventRepositoryLive),
-      // Same layer value as the runtime services graph, so Effect shares one registry.
-      Layer.provide(SecretValueRegistryLive),
       // Provider sessions resolve persisted provider-instance settings before launch.
       Layer.provide(Layer.succeed(ServerSettingsService, serverSettings)),
       Layer.provide(ServerSecretStoreLive),
@@ -192,5 +193,10 @@ export function makeServerProviderLayer(
       adapterRegistryLayer,
       providerSessionDirectoryLayer,
     );
-  }).pipe(Effect.provide(ProviderCredentialsLive.pipe(Layer.orDie)), Layer.unwrap);
+  }).pipe(
+    Effect.provide(ProviderCredentialsLive.pipe(Layer.orDie)),
+    Layer.unwrap,
+    // Share the registry with the adapters, event loggers and the secret card.
+    Layer.provide(SecretValueRegistryLive),
+  );
 }

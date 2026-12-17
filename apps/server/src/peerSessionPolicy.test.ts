@@ -150,6 +150,7 @@ describe("peerSessionPolicy", () => {
         "thread.turn.interrupt",
         "thread.approval.respond",
         "thread.user-input.respond",
+        "thread.async-user-input.dismiss",
         "thread.runtime-mode.set",
         "thread.interaction-mode.set",
         // Thread management from a paired computer (owner decision, 2026-12-10).
@@ -652,17 +653,22 @@ describe("Mates policy (BOTN-D08)", () => {
     }
   });
 
-  it("keeps Mates management closed when enabling composer predictions for humans", () => {
+  it("limits human access to composer predictions and protected requests", () => {
     const humanOnly = [
       ...Object.values(WS_METHODS),
       ...Object.values(ORCHESTRATION_WS_METHODS),
     ].filter(isPeerHumanOnlyMethod);
-    expect(humanOnly.toSorted()).toEqual(
-      [...MANAGEMENT, WS_METHODS.serverGenerateComposerPrediction].toSorted(),
-    );
-    expect(humanOnly.filter((method) => isPeerMethodAllowed(method, "human"))).toEqual([
+    const allowed = [
       WS_METHODS.serverGenerateComposerPrediction,
-    ]);
+      WS_METHODS.secretRequestFulfill,
+      WS_METHODS.secretRequestCancel,
+      WS_METHODS.subscribeSecretRequestEvents,
+    ];
+    expect(humanOnly.toSorted()).toEqual([...MANAGEMENT, ...allowed].toSorted());
+    expect(humanOnly.filter((method) => isPeerMethodAllowed(method, "human")).toSorted()).toEqual(
+      allowed.toSorted(),
+    );
+    expect(isPeerMethodAllowed(WS_METHODS.secretRequestAnswer, "human")).toBe(false);
     for (const method of humanOnly) {
       expect(isPeerMethodAllowed(method), method).toBe(false);
       expect(isPeerMaintenanceMethod(method), method).toBe(false);

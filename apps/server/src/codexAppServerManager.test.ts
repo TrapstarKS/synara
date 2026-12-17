@@ -1329,6 +1329,7 @@ function createSendTurnHarness(runtimeMode: RuntimeMode = "full-access") {
 function createThreadControlHarness() {
   const manager = new CodexAppServerManager();
   const context = {
+    nextRequestId: 27,
     lifecycleGeneration: "generation-request-a",
     session: {
       provider: "codex",
@@ -5174,6 +5175,90 @@ describe("thread checkpoint control", () => {
     expect(manager.listSessions()).toEqual([]);
     expect(sendRequest).not.toHaveBeenCalled();
   });
+
+  it("samples a title only from the requested native turn without starting work", async () => {
+    const { manager, context, sendRequest, updateSession, emitEvent } =
+      createThreadControlHarness();
+    const input = {
+      threadId: asThreadId("thread_1"),
+      turnId: TurnId.makeUnsafe("turn_1"),
+      prompt: "Summarize the task",
+      providerInstanceId: "codex",
+    };
+    const signal = new AbortController().signal;
+    context.session.resumeCursor.threadId = "native-thread";
+    sendRequest
+      .mockResolvedValueOnce({ sourceTurnId: "turn_1", text: "Title" })
+      .mockResolvedValueOnce({ sourceTurnId: "turn_2", text: "Unrelated" })
+      .mockResolvedValueOnce({ sourceTurnId: "turn_1", text: null });
+    expect(
+      await manager.sampleThreadTitle({ ...input, providerInstanceId: "other" }, signal),
+    ).toBeUndefined();
+    expect(await manager.sampleThreadTitle(input, signal)).toBe("Title");
+    expect(sendRequest).toHaveBeenCalledExactlyOnceWith(
+      context,
+      "thread/sample",
+      {
+        threadId: "native-thread",
+        expectedTurnId: "turn_1",
+        allowInProgressTurn: true,
+        stream: false,
+        disableMcp: true,
+        prompt: input.prompt,
+      },
+      expect.any(Number),
+      27,
+    );
+    expect(await manager.sampleThreadTitle(input, signal)).toBeUndefined();
+    expect(await manager.sampleThreadTitle(input, signal)).toBeUndefined();
+    expect(updateSession).not.toHaveBeenCalled();
+    expect(emitEvent).not.toHaveBeenCalled();
+  });
+
+  it("cancels only the title sample and discards a late reply", async () => {
+    const { manager, sendRequest, context } = createThreadControlHarness();
+    const controller = new AbortController();
+    const turnId = TurnId.makeUnsafe("turn_1");
+    const pending = Promise.withResolvers<unknown>();
+    sendRequest.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({});
+    const sample = manager.sampleThreadTitle(
+      { threadId: asThreadId("thread_1"), turnId, prompt: "Title", providerInstanceId: "codex" },
+      controller.signal,
+    );
+    controller.abort();
+    expect(sendRequest).toHaveBeenLastCalledWith(
+      context,
+      "thread/sample/cancel",
+      { requestId: 27 },
+      expect.any(Number),
+    );
+    pending.resolve({ sourceTurnId: turnId, text: "Too late" });
+    expect(await sample).toBeUndefined();
+    expect(sendRequest).toHaveBeenCalledTimes(2);
+  });
+
+  it("cancels an in-flight title sample when its source turn is interrupted", async () => {
+    const { manager, sendRequest, context } = createThreadControlHarness();
+    const threadId = asThreadId("thread_1");
+    const turnId = TurnId.makeUnsafe("turn_1");
+    const pending = Promise.withResolvers<unknown>();
+    sendRequest.mockReturnValueOnce(pending.promise).mockResolvedValue({});
+    const sample = manager.sampleThreadTitle(
+      { threadId, turnId, prompt: "Title", providerInstanceId: "codex" },
+      new AbortController().signal,
+    );
+    await manager.interruptTurn(threadId, turnId);
+    expect(sendRequest).toHaveBeenCalledWith(
+      context,
+      "thread/sample/cancel",
+      { requestId: 27 },
+      expect.any(Number),
+    );
+    expect(sendRequest).toHaveBeenCalledWith(context, "turn/interrupt", { threadId, turnId });
+    pending.resolve({ sourceTurnId: turnId, text: "Too late" });
+    expect(await sample).toBeUndefined();
+  });
+
   it("reads full paginated history and preserves native turn timestamps", async () => {
     const { manager, context, sendRequest } = createThreadControlHarness();
     sendRequest

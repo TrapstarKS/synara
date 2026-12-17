@@ -128,6 +128,7 @@ export function codexTextGenerationPlatformError(
   if (platform !== "win32") return undefined;
   return new TextGenerationError({
     operation,
+    reason: "codex-windows-isolation-unavailable",
     detail:
       "Auxiliary Codex text generation is unavailable on Windows because descendant process containment cannot be guaranteed; use the configured text-generation fallback.",
   });
@@ -928,11 +929,7 @@ const makeCodexTextGeneration = Effect.gen(function* () {
 
   const generateThreadTitle: TextGenerationShape["generateThreadTitle"] = (input) => {
     return Effect.gen(function* () {
-      const { prompt, outputSchemaJson } = buildThreadTitlePrompt({
-        message: input.message,
-        ...(input.attachments ? { attachments: input.attachments } : {}),
-        ...(input.maxWords !== undefined ? { maxWords: input.maxWords } : {}),
-      });
+      const { prompt, outputSchemaJson } = buildThreadTitlePrompt(input);
 
       const generated = yield* runCodexJson({
         operation: "generateThreadTitle",

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { WS_PEER_ACTOR_AGENT, type WsPeerActor } from "@synara/contracts";
+import { WS_PEER_ACTOR_AGENT, WS_PEER_ACTOR_HUMAN, type WsPeerActor } from "@synara/contracts";
 import { CurrentArtifactDevice } from "./artifactSessions";
 import { CurrentDesktopUpdateAuthority } from "./desktopUpdateRpc";
 
@@ -98,6 +98,11 @@ export class WsConnectionSessions extends ServiceMap.Service<
 // this one server, and consumers outside the WebSocket route (the agent gateway)
 // cannot reach the route-local instance.
 let openOwnerSessions = 0;
+let openHumanPeers = 0;
+
+export function hasSecretRequestResponder(): boolean {
+  return hasOpenOwnerSession() || openHumanPeers > 0;
+}
 
 /** True while at least one owner-role WebSocket connection is open. */
 export function hasOpenOwnerSession(): boolean {
@@ -117,9 +122,12 @@ export const makeWsConnectionSessions = Effect.sync(() => {
         sessions.set(key, { session, cleanups });
         const isOwner = session.role === "owner";
         if (isOwner) openOwnerSessions += 1;
+        const isHumanPeer = session.role === "peer" && session.peerActor === WS_PEER_ACTOR_HUMAN;
+        if (isHumanPeer) openHumanPeers += 1;
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
             if (isOwner) openOwnerSessions -= 1;
+            if (isHumanPeer) openHumanPeers -= 1;
             sessions.delete(key);
             for (const cleanup of cleanups) cleanup();
             cleanups.clear();

@@ -2,6 +2,7 @@ import type { ThreadAwaitPrecondition, ThreadId, TurnId } from "@synara/contract
 import { Effect } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
+import { pendingAsyncUserInputPredicate } from "../persistence/projectionThreadMessageRow.ts";
 import { makeCompletionRepository } from "../agentGateway/completionRepository.ts";
 import {
   CREATOR_DELIVERY_DEAD_NOTICE,
@@ -387,9 +388,8 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
         return { status: "defer", reason: "A pending approval or question needs attention." };
       }
       const questions = yield* sql<{ count: number }>`SELECT count(*) AS count
-        FROM projection_thread_messages WHERE thread_id = ${threadId} AND role = 'assistant'
-          AND async_user_input_json IS NOT NULL
-          AND json_extract(async_user_input_json, '$.response') IS NULL`;
+        FROM projection_thread_messages WHERE thread_id = ${threadId}
+          AND ${pendingAsyncUserInputPredicate(sql)}`;
       if ((questions[0]?.count ?? 0) > 0) {
         return { status: "defer", reason: "An asynchronous question needs attention." };
       }

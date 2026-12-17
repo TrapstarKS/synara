@@ -2876,8 +2876,7 @@ export class WsTransport {
             restartChannel,
           );
         } else if (channel === WS_CHANNELS.secretRequestEvent) {
-          // No restart: the server refuses non-owner sessions (D4), and a restart
-          // would turn that refusal into a reconnect loop. Reconnects restart it.
+          // A denied subscription must not loop. Reconnects request a fresh snapshot.
           this.startStream(
             client,
             "secretRequest.events",

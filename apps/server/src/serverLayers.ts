@@ -189,6 +189,8 @@ export function makeServerRuntimeServicesLayer(
   );
   const runtimeIngestionLayer = ProviderRuntimeIngestionLive.pipe(
     Layer.provideMerge(runtimeServicesLayer),
+    // Keep the registry available when the request service restores active files.
+    Layer.provideMerge(SecretRequestServiceLive),
     // Known secret values for scrubbing (#267); follows the settings below.
     Layer.provideMerge(SecretValueRegistryLive),
     Layer.provideMerge(serverSettingsLayer),
@@ -196,8 +198,6 @@ export function makeServerRuntimeServicesLayer(
     // Share the gateway/deletion manager; a sibling layer cannot satisfy optional services.
     Layer.provideMerge(DeviceServiceLive),
     Layer.provideMerge(ComputerServiceLive),
-    // One in-memory instance for the gateway tool and the owner's secretRequest.* RPCs.
-    Layer.provideMerge(SecretRequestServiceLive),
   );
   const hubOutputReactorLayer = HubOutputReactorLive.pipe(Layer.provideMerge(runtimeServicesLayer));
   const threadGitMetadataReactorLayer = ThreadGitMetadataReactorLive.pipe(

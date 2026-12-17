@@ -15,7 +15,29 @@ const input = {
 };
 
 describe("AsyncUserInputCard", () => {
-  afterEach(() => useAsyncUserInputDraftStore.setState({ drafts: {}, inFlight: new Set() }));
+  afterEach(() =>
+    useAsyncUserInputDraftStore.setState(useAsyncUserInputDraftStore.getInitialState(), true),
+  );
+
+  it("keeps ignored transcript questions answerable and replaces the status after answering", async () => {
+    const onRespond = vi.fn().mockResolvedValue(undefined);
+    const screen = await render(
+      <AsyncUserInputCard
+        messageId={messageId}
+        input={{ questions: [{ title: "Which branch?" }], dismissed: true }}
+        onRespond={onRespond}
+      />,
+    );
+    await expect
+      .element(screen.getByRole("button", { name: "Ignore question" }))
+      .not.toBeInTheDocument();
+    await screen.getByRole("button", { name: /1 question Ignored/ }).click();
+    await screen.getByRole("textbox").fill("main");
+    await screen.getByRole("button", { name: "Send answer" }).click();
+    expect(onRespond).toHaveBeenCalledExactlyOnceWith(messageId, ["main"]);
+    await expect.element(screen.getByText("Answered", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText("Ignored", { exact: true })).not.toBeInTheDocument();
+  });
 
   it("clears a shared draft when the server acknowledgement precedes the submission response", async () => {
     let accept!: () => void;

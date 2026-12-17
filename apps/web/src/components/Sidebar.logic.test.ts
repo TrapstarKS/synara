@@ -15,6 +15,7 @@ import {
   agentCreatedAncestorIds,
   collectChildThreadsArchivedWith,
   collectNestedChildThreads,
+  collectProjectNotificationThreadIds,
   orderAgentCreatedChildrenFirst,
   describeAddProjectError,
   filterSidebarThreadsBySpace,
@@ -2048,6 +2049,68 @@ describe("mergeGroupMemberThreadsIntoProjectBuckets", () => {
 
     expect(merged.get(secondGroupId)).toBeUndefined();
     expect(merged.get(groupProjectId)?.map((thread) => thread.id)).toEqual([memberThread.id]);
+  });
+});
+
+describe("collectProjectNotificationThreadIds", () => {
+  const resolveThreadStatus = (thread: SidebarThreadSummary) =>
+    resolveThreadStatusPill({
+      thread,
+      hasPendingApprovals: thread.hasPendingApprovals,
+      hasPendingUserInput: thread.hasPendingUserInput,
+    });
+  const completed = (id: string, overrides: Partial<SidebarThreadSummary> = {}) =>
+    makeSidebarThreadSummary({
+      id: ThreadId.makeUnsafe(id),
+      latestTurn: makeLatestTurn(),
+      ...overrides,
+    });
+
+  it("includes the hidden coordinator and linked descendants once, leaving other repository chats alone", () => {
+    const hubId = ProjectId.makeUnsafe("hub");
+    const coordinator = completed("coordinator", { projectId: hubId });
+    const member = completed("member");
+    const child = completed("child", { parentThreadId: member.id });
+    const nested = completed("nested", { creationSource: "synara_mcp", sourceThreadId: child.id });
+    const threads = [member, child, nested, completed("other")];
+    const statuses = mergeGroupMemberThreadsIntoProjectBuckets({
+      sortedSidebarThreadsByProjectId: groupSidebarThreadsByProjectId(threads),
+      threads,
+      memberThreadIdsByProjectId: new Map([[hubId, new Set([member.id])]]),
+      includeSubagentDescendants: true,
+      sortThreads: (rows) => rows,
+    });
+    expect(
+      collectProjectNotificationThreadIds({
+        statusThreads: statuses.get(hubId) ?? [],
+        hubThreads: [coordinator, member],
+        resolveThreadStatus,
+      }),
+    ).toEqual([member.id, child.id, nested.id, coordinator.id]);
+  });
+
+  it("clears ordinary project notifications without hiding requests, live work or archived results", () => {
+    const parent = completed("parent", { isPinned: true });
+    const child = completed("child", { parentThreadId: parent.id });
+    const error = completed("error", { latestTurn: { ...makeLatestTurn()!, state: "error" } });
+    const reminder = completed("reminder", {
+      latestTurn: null,
+      snoozeReminderAt: parent.createdAt,
+    });
+    const plan = completed("plan", { interactionMode: "plan", hasActionableProposedPlan: true });
+    const preserved = [
+      completed("approval", { hasPendingApprovals: true }),
+      completed("question", { hasPendingUserInput: true }),
+      completed("async-question", { hasPendingAsyncUserInput: true }),
+      completed("working", { hasWorkingSubagents: true }),
+      completed("read", { lastVisitedAt: "2026-03-10T00:00:00.000Z" }),
+      completed("archived", { archivedAt: parent.createdAt }),
+    ];
+    const collect = (statusThreads: SidebarThreadSummary[]) =>
+      collectProjectNotificationThreadIds({ statusThreads, hubThreads: [], resolveThreadStatus });
+    const clearable = [parent, child, error, reminder, plan];
+    expect(collect([...clearable, ...preserved])).toEqual(clearable.map((thread) => thread.id));
+    expect(collect(preserved)).toEqual([]);
   });
 });
 

@@ -86,6 +86,7 @@ import {
   Layer,
   Option,
   Queue,
+  Result,
   Schema,
   Scope,
   Semaphore,
@@ -97,6 +98,7 @@ import {
   buildThreadTitleConversationContext,
   isGenericChatThreadTitle,
   isUsableGeneratedThreadTitle,
+  sanitizeGeneratedThreadTitle,
 } from "@synara/shared/chatThreads";
 import {
   collectTailTurnIds,
@@ -194,7 +196,11 @@ import {
   type ThreadTitleGenerationInput,
 } from "../../git/Services/TextGeneration.ts";
 import { TextGenerationError } from "../../git/Errors.ts";
-import { isStandaloneGreeting } from "../../git/textGenerationShared.ts";
+import {
+  buildThreadTitlePrompt,
+  decodeStructuredTextGenerationOutput,
+  isStandaloneGreeting,
+} from "../../git/textGenerationShared.ts";
 import { resolveTextGenerationInputForSelection } from "../../git/textGenerationSelection.ts";
 import {
   ProviderService,
@@ -6232,8 +6238,48 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const generateThreadTitle = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    acceptedTurnId: Effect.Effect<TurnId | null | undefined>,
+    input: ThreadTitleGenerationInput,
+  ) {
+    const generated = yield* Effect.result(textGeneration.generateThreadTitle(input));
+    if (Result.isSuccess(generated)) return generated.success;
+
+    // Only sample when isolation failed before any model request was sent.
+    const error = generated.failure;
+    const sample = providerService.sampleThreadTitle;
+    if (
+      !sample ||
+      input.modelSelection?.provider !== "codex" ||
+      (error.reason !== "codex-windows-isolation-unavailable" &&
+        error.reason !== "codex-workspace-config-unverified")
+    )
+      return yield* error;
+    const turnId = yield* acceptedTurnId;
+    if (!turnId) return yield* error;
+
+    // Codex can accept a turn before its user message is visible to a sample.
+    const { prompt, outputSchemaJson } = buildThreadTitlePrompt(input);
+    const raw = yield* sample({
+      threadId,
+      turnId,
+      providerInstanceId: resolveModelSelectionInstanceId(input.modelSelection),
+      prompt,
+    }).pipe(Effect.mapError(() => error));
+    if (!raw) return yield* error;
+    const { title } = yield* decodeStructuredTextGenerationOutput({
+      schema: outputSchemaJson,
+      raw,
+      operation: "generateThreadTitle",
+      providerLabel: "Codex",
+    }).pipe(Effect.mapError(() => error));
+    return { title: sanitizeGeneratedThreadTitle(title, input.maxWords) };
+  });
+
   const maybeGenerateAndRenameThreadTitleForFirstTurn = Effect.fnUntraced(function* (input: {
     readonly threadId: ThreadId;
+    readonly acceptedTurnId: Effect.Effect<TurnId | undefined>;
     readonly sourceEventSequence: number;
     readonly messageId: string;
     readonly messageText: string;
@@ -6310,8 +6356,12 @@ const make = Effect.gen(function* () {
         ? { providerOptions: textGenerationInput.providerOptions }
         : {}),
     };
-    const nextTitle = yield* textGeneration.generateThreadTitle(titleGenerationInput).pipe(
-      Effect.map((generated) => generated.title),
+    const nextTitle = yield* generateThreadTitle(
+      input.threadId,
+      input.acceptedTurnId,
+      titleGenerationInput,
+    ).pipe(
+      Effect.map(({ title }) => (isUsableGeneratedThreadTitle(title) ? title : fallbackTitle)),
       Effect.catch((error) => {
         if (error.reason === "codex-workspace-config-unverified") {
           const task = titleSeed
@@ -6605,6 +6655,7 @@ const make = Effect.gen(function* () {
         operation: "thread.turn.start",
       });
 
+      const acceptedTurn = Deferred.makeUnsafe<TurnId | undefined>();
       if (event.payload.reviewTarget === undefined || resolvedAttachments.length === 0) {
         yield* maybeGenerateAndRenameWorktreeBranchForFirstTurn({
           threadId: event.payload.threadId,
@@ -6617,6 +6668,7 @@ const make = Effect.gen(function* () {
         }).pipe(Effect.forkScoped);
         yield* maybeGenerateAndRenameThreadTitleForFirstTurn({
           threadId: event.payload.threadId,
+          acceptedTurnId: Deferred.await(acceptedTurn),
           sourceEventSequence: event.sequence,
           messageId: message.id,
           messageText: message.text,
@@ -6819,6 +6871,9 @@ const make = Effect.gen(function* () {
                 if (event.payload.initialGoalStartedAt !== undefined) return;
                 return yield* Effect.failCause(cause);
               }),
+        ),
+        Effect.onExit((exit) =>
+          Deferred.succeed(acceptedTurn, Exit.isSuccess(exit) ? exit.value?.turnId : undefined),
         ),
         Effect.ensuring(Effect.sync(() => editResendTurnStartKeys.delete(editResendKey))),
       );
@@ -13197,16 +13252,20 @@ const make = Effect.gen(function* () {
         });
       }
 
-      const generated = yield* textGeneration.generateThreadTitle({
-        cwd: cwd ?? process.cwd(),
-        message: context,
-        context: "conversation",
-        maxWords: settings.threadTitleMaxWords,
-        modelSelection: textGenerationInput.modelSelection,
-        ...(textGenerationInput.providerOptions
-          ? { providerOptions: textGenerationInput.providerOptions }
-          : {}),
-      });
+      const generated = yield* generateThreadTitle(
+        input.threadId,
+        Effect.succeed(thread.latestTurn?.turnId),
+        {
+          cwd: cwd ?? process.cwd(),
+          message: context,
+          context: "conversation",
+          maxWords: settings.threadTitleMaxWords,
+          modelSelection: textGenerationInput.modelSelection,
+          ...(textGenerationInput.providerOptions
+            ? { providerOptions: textGenerationInput.providerOptions }
+            : {}),
+        },
+      );
       if (!isUsableGeneratedThreadTitle(generated.title)) {
         return yield* new TextGenerationError({
           operation: "generateThreadTitle",

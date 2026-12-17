@@ -4,6 +4,10 @@ import type { ThreadId } from "@synara/contracts";
 import { RotatingFileSink } from "@synara/shared/logging";
 import { Effect } from "effect";
 
+import {
+  scrubSecretsInJson,
+  type SecretValueRegistryShape,
+} from "../../secrets/secretValueRegistry.ts";
 import { stripDiagnosticImages } from "../stripDiagnosticImages.ts";
 import { toSafeThreadAttachmentSegment } from "../../attachmentStore.ts";
 import {
@@ -28,6 +32,7 @@ export interface EventNdjsonLogger {
 
 export interface EventNdjsonLoggerOptions {
   readonly stream: EventNdjsonStream;
+  readonly secretValues?: SecretValueRegistryShape;
   readonly maxBytes?: number;
   readonly maxFiles?: number;
   readonly batchWindowMs?: number;
@@ -62,11 +67,20 @@ function resolveStreamLabel(stream: EventNdjsonStream): string {
   }
 }
 
-function toLogMessage(event: unknown): Effect.Effect<string | undefined> {
+function toLogMessage(
+  event: unknown,
+  secrets?: SecretValueRegistryShape,
+): Effect.Effect<string | undefined> {
   return Effect.gen(function* () {
     const serialized = yield* Effect.sync(() => {
       try {
-        return { ok: true as const, value: JSON.stringify(stripDiagnosticImages(event)) };
+        const data = stripDiagnosticImages(event);
+        return {
+          ok: true as const,
+          value: JSON.stringify(
+            secrets ? scrubSecretsInJson(data, secrets.scrubKnownSecrets) : data,
+          ),
+        };
       } catch (error) {
         return { ok: false as const, error };
       }
@@ -255,7 +269,7 @@ export function makeEventNdjsonLogger(
       write(event: unknown, threadId: ThreadId | null) {
         return Effect.gen(function* () {
           const threadSegment = resolveThreadSegment(threadId);
-          const message = yield* toLogMessage(event);
+          const message = yield* toLogMessage(event, options.secretValues);
           if (!message) {
             return;
           }

@@ -10,7 +10,10 @@ import {
 } from "@synara/contracts";
 import { resolveHumanMessageAt } from "@synara/shared/threadSummary";
 import { isSidechatThread } from "@synara/shared/sidechatThread";
-import { clearRemovedAsyncUserInputResponses } from "@synara/shared/asyncUserInput";
+import {
+  clearRemovedAsyncUserInputResponses,
+  updateAsyncUserInput,
+} from "@synara/shared/asyncUserInput";
 import { isGroupContainerKind } from "@synara/shared/projectContainers";
 import { pullRequestLinksFromEventPayload } from "@synara/shared/threadPullRequestLinks";
 import {
@@ -174,6 +177,7 @@ const PROJECT_EVENT_TYPES = new Set<OrchestrationEvent["type"]>([
 const THREAD_MESSAGE_PROJECTION_EVENT_TYPES = new Set<OrchestrationEvent["type"]>([
   "thread.message-sent",
   "thread.async-user-input-answered",
+  "thread.async-user-input-dismissed",
   "thread.reverted",
   "thread.conversation-rolled-back",
 ]);
@@ -1094,19 +1098,27 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       switch (event.type) {
+        case "thread.async-user-input-dismissed":
         case "thread.async-user-input-answered": {
-          const existingMessage = yield* projectionThreadMessageRepository.getByThreadAndMessageId({
-            threadId: event.payload.threadId,
-            messageId: event.payload.messageId,
-          });
-          if (Option.isSome(existingMessage) && existingMessage.value.asyncUserInput) {
+          const messageIds =
+            event.type === "thread.async-user-input-dismissed"
+              ? event.payload.messageIds
+              : [event.payload.messageId];
+          for (const messageId of messageIds) {
+            const existingMessage =
+              yield* projectionThreadMessageRepository.getByThreadAndMessageId({
+                threadId: event.payload.threadId,
+                messageId,
+              });
+            if (Option.isNone(existingMessage) || existingMessage.value.role !== "assistant")
+              continue;
+            const input = existingMessage.value.asyncUserInput;
+            if (!input || input.response) continue;
+            const asyncUserInput = updateAsyncUserInput(input, event.payload, event.sequence);
+            if (asyncUserInput === input) continue;
             yield* projectionThreadMessageRepository.upsert({
               ...existingMessage.value,
-              asyncUserInput: {
-                ...existingMessage.value.asyncUserInput,
-                response: event.payload.response,
-                responseSequence: event.sequence,
-              },
+              asyncUserInput,
             });
           }
           return;

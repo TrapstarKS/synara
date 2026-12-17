@@ -677,6 +677,24 @@ it.layer(CodexTextGenerationTestLayer)("CodexTextGenerationLive", (it) => {
     ),
   );
 
+  it.effect("requests the current objective when regenerating a conversation title", () =>
+    withFakeCodexEnv(
+      {
+        output: JSON.stringify({ title: "Fix Windows notifications" }),
+        stdinMustContain: "Summarize the conversation's current objective",
+      },
+      Effect.gen(function* () {
+        const textGeneration = yield* TextGeneration;
+        const generated = yield* textGeneration.generateThreadTitle({
+          cwd: process.cwd(),
+          message: "User: Fix the menu.\nUser: Now fix Windows notifications.",
+          context: "conversation",
+        });
+        expect(generated.title).toBe("Fix Windows notifications");
+      }),
+    ),
+  );
+
   it.effect("omits attachment metadata section when no attachments are provided", () =>
     withFakeCodexEnv(
       {

@@ -48,7 +48,7 @@ import { runtimeModeEscalatesPrivilege } from "@synara/shared/runtimeMode";
 import { INLINE_VISUALS_BETA_FEATURE } from "@synara/shared/betaFeatures";
 import { pullRequestLinkKey, visiblePullRequestLinks } from "@synara/shared/threadPullRequestLinks";
 import { deriveProviderInstances, isProviderKind } from "@synara/shared/providerInstances";
-import { Cause, Clock, Effect, Layer, Option, Ref, Schedule, Schema } from "effect";
+import { Cause, Clock, Effect, Layer, Option, Ref, Schedule, Schema, Stream } from "effect";
 
 import { GitCore } from "../../git/Services/GitCore.ts";
 import { GitManager } from "../../git/Services/GitManager.ts";
@@ -148,13 +148,12 @@ import {
 } from "../../decisions/Services/DecisionResolution.ts";
 import { AgentesChatDecisionForwarder } from "../../decisions/forwardAgentesChat.ts";
 import { DecisionService } from "../../decisions/Services/DecisionService.ts";
+import { settleTurnStateFromSession } from "../../orchestration/turnLifecycle.ts";
+import { SecretChecks } from "../secretChecks.ts";
 import { makeAgentGatewaySecretRequestTools } from "../secretRequestTools.ts";
-import {
-  SECRET_REQUESTS_DIRECTORY,
-  SecretRequestService,
-} from "../../secrets/SecretRequestService.ts";
+import { SecretRequestService } from "../../secrets/SecretRequestService.ts";
 import { SecretValueRegistry } from "../../secrets/secretValueRegistry.ts";
-import { hasOpenOwnerSession } from "../../wsConnectionSessions.ts";
+import { hasSecretRequestResponder } from "../../wsConnectionSessions.ts";
 import { makeConnectorTools } from "../connectorTools.ts";
 import { projectAgentConnectorIds } from "../../projectAgent/connectorAccess.ts";
 import { McpConnectors } from "../../mcpConnectors/Services/McpConnectors.ts";
@@ -1758,11 +1757,42 @@ export const makeAgentGateway = Effect.gen(function* () {
       : [];
   const secretRequests = Option.getOrUndefined(yield* Effect.serviceOption(SecretRequestService));
   const secretValues = Option.getOrUndefined(yield* Effect.serviceOption(SecretValueRegistry));
+  const secretChecks = new SecretChecks();
+  yield* Effect.addFinalizer(() => Effect.sync(() => secretChecks.cancel()));
+  if (secretRequests && orchestrationEngine.subscribeDomainEvents) {
+    const events = yield* orchestrationEngine.subscribeDomainEvents;
+    const close = (threadId: ThreadId, matches?: (turn: string) => boolean) => {
+      secretChecks.cancel(threadId, matches);
+      return secretRequests.endTurn(threadId, matches);
+    };
+    yield* Effect.forkScoped(
+      Stream.runForEach(events, (event) => {
+        switch (event.type) {
+          case "thread.session-set": {
+            const { threadId, session } = event.payload;
+            if (settleTurnStateFromSession(session, "running") !== null) return close(threadId);
+            return session.activeTurnId
+              ? close(threadId, (id) => id !== session.activeTurnId)
+              : Effect.void;
+          }
+          case "thread.turn-interrupt-requested":
+          case "thread.session-stop-requested":
+          case "thread.archived":
+          case "thread.deleted": {
+            const turnId = "turnId" in event.payload ? event.payload.turnId : undefined;
+            return close(event.payload.threadId, (id) => !turnId || id === turnId);
+          }
+          default:
+            return Effect.void;
+        }
+      }),
+    );
+  }
   const secretRequestTools = secretRequests
     ? makeAgentGatewaySecretRequestTools({
         secretRequests,
-        filePathOf: (id) => path.join(serverConfig.stateDir, SECRET_REQUESTS_DIRECTORY, id),
-        hasOwnerConnection: hasOpenOwnerSession,
+        checks: secretChecks,
+        hasOwnerConnection: hasSecretRequestResponder,
       })
     : [];
   /**

@@ -1414,7 +1414,7 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.externalCliSessionsList, ExternalCliSessionListInput),
   tagRequestBody(WS_METHODS.subscribeExternalCliSessions, ExternalCliSessionListInput),
   // Secret request methods
-  tagRequestBody(WS_METHODS.secretRequestFulfill, SecretRequestFulfillInput),
+  tagRequestBody(WS_METHODS.secretRequestFulfill, SecretRequestFulfillInput).pipe(Schema.redact),
   tagRequestBody(WS_METHODS.secretRequestCancel, SecretRequestCancelInput),
   tagRequestBody(WS_METHODS.subscribeSecretRequestEvents, Schema.Struct({})),
   tagRequestBody(WS_METHODS.externalCliSessionsImport, ExternalCliSessionImportInput),

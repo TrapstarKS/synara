@@ -4,22 +4,30 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { allowsClaudeCompactionCopy } from "./claudeCompactionSettings.ts";
 
-it("respects Claude account and project compaction preferences, including unreadable settings", async () => {
+it.each([
+  ["settings.json", '{"awsCredentialExport":"helper"}'],
+  [".claude/settings.json", '{"awsAuthRefresh":"helper"}'],
+  [".claude/settings.local.json", '{"gcpAuthRefresh":"helper"}'],
+  ["settings.json", '{"proxyAuthHelper":"helper"}'],
+  ["settings.json", '{"forceLoginOrgUUID":"org"}'],
+  [".claude/settings.json", '{"env":{"all_proxy":"proxy"}}'],
+  [".claude/settings.local.json", '{"env":{"CLAUDE_CODE_OAUTH_TOKEN":"test"}}'],
+  [".claude/settings.local.json", '{"env":{"NODE_EXTRA_CA_CERTS":"ca.pem"}}'],
+  ["settings.json", '{"precomputeCompactionEnabled":false}'],
+  ["settings.json", '{"precomputeCompactionEnabled":true}'],
+  [".claude/settings.json", '{"apiKeyHelper":"account-helper"}'],
+  [".claude/settings.local.json", '{"env":{"ANTHROPIC_BASE_URL":"https://example.invalid"}}'],
+  [".claude/settings.local.json", '{"autoCompactEnabled":false}'],
+  [".claude/settings.local.json", "{"],
+])("skips compaction for %s containing %s", async (file, contents) => {
   const home = await mkdtemp(path.join(os.tmpdir(), "claude-compaction-"));
   try {
     const env = { CLAUDE_CONFIG_DIR: home };
     const cwd = path.join(home, "project", "nested");
-    const localDir = path.join(home, "project", ".claude");
-    await mkdir(localDir, { recursive: true });
+    const settings = path.join(home, file);
+    await mkdir(path.dirname(settings), { recursive: true });
     expect(await allowsClaudeCompactionCopy(cwd, env)).toBe(true);
-    const account = path.join(home, "settings.json");
-    await writeFile(account, '{"precomputeCompactionEnabled":false}');
-    expect(await allowsClaudeCompactionCopy(cwd, env)).toBe(false);
-    await writeFile(account, "{}");
-    const local = path.join(localDir, "settings.local.json");
-    await writeFile(local, '{"autoCompactEnabled":false}');
-    expect(await allowsClaudeCompactionCopy(cwd, env)).toBe(false);
-    await writeFile(local, "{");
+    await writeFile(settings, contents);
     expect(await allowsClaudeCompactionCopy(cwd, env)).toBe(false);
   } finally {
     await rm(home, { recursive: true, force: true });

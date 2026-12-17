@@ -1,6 +1,6 @@
 import type { AsyncUserInput, MessageId, UserInputQuestion } from "@synara/contracts";
 import { useEffect, useId, useMemo, useState } from "react";
-import { CircleQuestionIcon, CheckIcon } from "~/lib/icons";
+import { CircleQuestionIcon, CheckIcon, XIcon } from "~/lib/icons";
 import {
   buildPendingUserInputAnswers,
   derivePendingUserInputProgress,
@@ -10,6 +10,7 @@ import {
 } from "../../pendingUserInput";
 import { Button } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
+import { IconButton } from "../ui/icon-button";
 import { Textarea } from "../ui/textarea";
 import { UserInputQuestionForm } from "./UserInputQuestionForm";
 import { useAsyncUserInputDraftStore } from "./asyncUserInputDraftStore";
@@ -20,6 +21,7 @@ export function AsyncUserInputCard({
   messageId,
   input,
   onRespond,
+  onDismiss,
   draftKey: suppliedDraftKey,
   defaultOpen = false,
   sourceLabel = "Codex",
@@ -29,6 +31,7 @@ export function AsyncUserInputCard({
   messageId: MessageId;
   input: AsyncUserInput;
   onRespond?: ((messageId: MessageId, answers: readonly string[]) => Promise<void>) | undefined;
+  onDismiss?: (() => void) | undefined;
   draftKey?: string | undefined;
   defaultOpen?: boolean | undefined;
   sourceLabel?: string;
@@ -64,6 +67,7 @@ export function AsyncUserInputCard({
   const draftKey = suppliedDraftKey ?? localId;
   const draft = useAsyncUserInputDraftStore((state) => state.drafts[draftKey]);
   const submitting = useAsyncUserInputDraftStore((state) => state.inFlight.has(draftKey));
+  const dismissing = useAsyncUserInputDraftStore((state) => state.dismissing.has(draftKey));
   const answers = draft?.answers ?? initialAnswers;
   const questionIndex = draft?.questionIndex ?? 0;
   const setAnswers = (update: (current: typeof answers) => typeof answers) => {
@@ -84,7 +88,8 @@ export function AsyncUserInputCard({
       ? (draft.submittedAnswers ?? null)
       : null);
   const answered = acceptedAnswers !== null;
-  const disabled = answered || submitting || !onRespond;
+  const disabled = answered || submitting || dismissing || !onRespond;
+  const ignoreLabel = t("chat:asyncUserInput_ignore", { count: questions.length });
   const progress = derivePendingUserInputProgress(questions, answers, questionIndex);
   const activeQuestion = progress.activeQuestion;
   useEffect(() => {
@@ -128,16 +133,29 @@ export function AsyncUserInputCard({
 
   return (
     <Collapsible open={open} onOpenChange={setOpen} className="my-2">
-      <CollapsibleTrigger className="inline-flex items-center gap-1.5 rounded-full border border-border px-2.5 py-1 text-ui leading-snug text-muted-foreground hover:bg-muted/50 hover:text-foreground">
-        <CircleQuestionIcon className="size-3.5" aria-hidden="true" />
-        {questions.length} {questions.length === 1 ? t("chat:question") : t("chat:questions")}
-        {answered && (
-          <>
-            <CheckIcon className="size-3" aria-hidden="true" />
-            <span>{t("chat:answered")}</span>
-          </>
+      <div className="flex items-center justify-between gap-2">
+        <CollapsibleTrigger className="inline-flex items-center gap-1.5 rounded-full border border-border px-2.5 py-1 text-ui leading-snug text-muted-foreground hover:bg-muted/50 hover:text-foreground">
+          <CircleQuestionIcon className="size-3.5" aria-hidden="true" />
+          {questions.length} {questions.length === 1 ? t("chat:question") : t("chat:questions")}
+          {answered && (
+            <>
+              <CheckIcon className="size-3" aria-hidden="true" />
+              <span>{t("chat:answered")}</span>
+            </>
+          )}
+          {!answered && input.dismissed && <span>{t("chat:asyncUserInput_ignored")}</span>}
+        </CollapsibleTrigger>
+        {onDismiss && !answered && !input.dismissed && (
+          <IconButton
+            label={ignoreLabel}
+            tooltip={ignoreLabel}
+            disabled={submitting || dismissing}
+            onClick={onDismiss}
+          >
+            <XIcon aria-hidden="true" />
+          </IconButton>
         )}
-      </CollapsibleTrigger>
+      </div>
       <CollapsiblePanel>
         <div className="pt-2">
           {acceptedAnswers ? (

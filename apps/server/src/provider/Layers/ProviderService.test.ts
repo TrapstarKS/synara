@@ -1348,6 +1348,41 @@ const stoppedOpenCodeDisabledRouting = makeProviderServiceLayer(
   { includeOpenCode: true },
 );
 
+const titleRouting = makeProviderServiceLayer();
+const sampleTitle = vi.fn(() => Effect.succeed("Generated title"));
+Object.assign(titleRouting.codex.adapter, { sampleThreadTitle: sampleTitle });
+
+titleRouting.layer("Codex title sampling", (it) => {
+  it.effect("uses only the selected live session and never recovers a stopped one", () =>
+    Effect.gen(function* () {
+      const service = yield* ProviderService;
+      const threadId = asThreadId("title-source");
+      const input = {
+        threadId,
+        turnId: asTurnId("title-turn"),
+        providerInstanceId: asProviderInstanceId("codex"),
+        prompt: "Generate a title",
+      };
+      yield* service.startSession(threadId, {
+        threadId,
+        provider: "codex",
+        runtimeMode: "full-access",
+      });
+      assert.isUndefined(
+        yield* service.sampleThreadTitle!({
+          ...input,
+          providerInstanceId: asProviderInstanceId("codex_other"),
+        }),
+      );
+      assert.equal(yield* service.sampleThreadTitle!(input), "Generated title");
+      yield* service.stopRuntimeSession!({ threadId });
+      assert.isUndefined(yield* service.sampleThreadTitle!(input));
+      assert.equal(sampleTitle.mock.calls.length, 1);
+      assert.equal(titleRouting.codex.startSession.mock.calls.length, 1);
+    }),
+  );
+});
+
 const privateMateHome = path.join(routingImportRoot, "mate-history");
 const mateRouting = makeProviderServiceLayer({
   codexImportHome: privateMateHome,

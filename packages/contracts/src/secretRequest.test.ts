@@ -32,14 +32,24 @@ describe("SecretRequest contract", () => {
   it("fulfill accepts a value up to the byte limit and rejects one over it", () => {
     const isFulfill = Schema.is(SecretRequestFulfillInput);
     const id = request.id;
-    expect(isFulfill({ id, value: FAKE_VALUE })).toBe(true);
-    expect(isFulfill({ id, value: "x".repeat(SECRET_REQUEST_VALUE_MAX_BYTES) })).toBe(true);
-    expect(isFulfill({ id, value: "x".repeat(SECRET_REQUEST_VALUE_MAX_BYTES + 1) })).toBe(false);
+    expect(isFulfill({ id, value: FAKE_VALUE })).toBe(false);
+    expect(isFulfill({ id, delivery: "secretRef", value: FAKE_VALUE })).toBe(true);
+    expect(isFulfill({ id, delivery: "file", value: FAKE_VALUE })).toBe(true);
+    expect(
+      isFulfill({ id, delivery: "file", value: "x".repeat(SECRET_REQUEST_VALUE_MAX_BYTES) }),
+    ).toBe(true);
+    expect(
+      isFulfill({ id, delivery: "file", value: "x".repeat(SECRET_REQUEST_VALUE_MAX_BYTES + 1) }),
+    ).toBe(false);
     // Multi-byte characters count in bytes, not UTF-16 units.
-    expect(isFulfill({ id, value: "é".repeat(SECRET_REQUEST_VALUE_MAX_BYTES / 2 + 1) })).toBe(
-      false,
-    );
-    expect(isFulfill({ id, value: "" })).toBe(false);
+    expect(
+      isFulfill({
+        id,
+        delivery: "file",
+        value: "é".repeat(SECRET_REQUEST_VALUE_MAX_BYTES / 2 + 1),
+      }),
+    ).toBe(false);
+    expect(isFulfill({ id, delivery: "file", value: "" })).toBe(false);
   });
 
   it("rejects unknown statuses", () => {

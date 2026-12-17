@@ -1286,7 +1286,8 @@ export default function ChatView({
   const diffOpen = rawSearch.panel === "diff";
   const browserOpen = rawSearch.panel === "browser";
   const resolvedDiffOpen = panelState ? panelState.panel === "diff" : diffOpen;
-  const onRespondToAsyncUserInput = useAsyncUserInputResponse(threadId, environmentApi);
+  const { respond: onRespondToAsyncUserInput, dismiss: onDismissAsyncUserInput } =
+    useAsyncUserInputResponse(threadId, environmentApi);
   const activeThreadId = activeThread?.id ?? null;
   const activeLatestTurn = activeThread?.latestTurn ?? null;
   // Read once so memos depend on the turn id; a `foo?.bar` read inside a memo makes React Compiler infer `foo` and bail out.
@@ -6996,10 +6997,13 @@ export default function ChatView({
       {activeThread && (
         <ComposerColumnFrame>
           <ComposerAsyncUserInputPanel
-            key={threadId}
+            key={JSON.stringify([peerEnvironmentId, threadId])}
+            peer={environmentApi.kind === "peer" ? environmentApi : undefined}
+            computerName={peerComputerName}
             threadId={threadId}
             messages={activeThread.messages}
             onRespond={onRespondToAsyncUserInput}
+            onDismiss={onDismissAsyncUserInput}
           />
         </ComposerColumnFrame>
       )}

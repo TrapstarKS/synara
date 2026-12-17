@@ -17,6 +17,9 @@ export function asyncQuestionDraftKey(threadId: string, messageId: string): stri
 export const useAsyncUserInputDraftStore = create<{
   drafts: Record<string, AsyncQuestionDraft>;
   inFlight: ReadonlySet<string>;
+  dismissing: ReadonlySet<string>;
+  claimDismissal: (keys: readonly string[]) => boolean;
+  releaseDismissal: (keys: readonly string[]) => void;
   setDraft: (key: string, draft: AsyncQuestionDraft) => void;
   clearDraft: (key: string) => void;
   claim: (key: string) => boolean;
@@ -24,6 +27,18 @@ export const useAsyncUserInputDraftStore = create<{
 }>((set, get) => ({
   drafts: {},
   inFlight: new Set(),
+  dismissing: new Set(),
+  claimDismissal: (keys) => {
+    const { inFlight, dismissing } = get();
+    if (keys.some((key) => inFlight.has(key) || dismissing.has(key))) return false;
+    set({ dismissing: new Set([...dismissing, ...keys]) });
+    return true;
+  },
+  releaseDismissal: (keys) => {
+    const dismissing = new Set(get().dismissing);
+    for (const key of keys) dismissing.delete(key);
+    set({ dismissing });
+  },
   setDraft: (key, draft) => set((state) => ({ drafts: { ...state.drafts, [key]: draft } })),
   clearDraft: (key) => {
     if (!(key in get().drafts)) return;
@@ -34,7 +49,7 @@ export const useAsyncUserInputDraftStore = create<{
     });
   },
   claim: (key) => {
-    if (get().inFlight.has(key)) return false;
+    if (get().inFlight.has(key) || get().dismissing.has(key)) return false;
     set((state) => ({ inFlight: new Set([...state.inFlight, key]) }));
     return true;
   },

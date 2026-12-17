@@ -2319,7 +2319,7 @@ export interface NativeApi {
     missionCreate: (input: TodoMissionCreateInput) => Promise<TodoMission>;
     onEvent: (callback: (event: TodoStreamEvent) => void) => () => void;
   };
-  /** Owner-only (#144). The value travels only in `fulfill`; events never carry it. */
+  /** The value travels only in `fulfill`. Peer submissions must be sealed. */
   secretRequest: {
     fulfill: (input: SecretRequestFulfillInput) => Promise<void>;
     cancel: (input: SecretRequestCancelInput) => Promise<void>;

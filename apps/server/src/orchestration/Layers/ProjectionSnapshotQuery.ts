@@ -79,6 +79,7 @@ import { ProjectionThreadActivity } from "../../persistence/Services/ProjectionT
 import {
   ProjectionThreadMessageDbRowSchema,
   orchestrationMessageFromProjectionRow,
+  pendingAsyncUserInputPredicate,
   type ProjectionThreadMessageDbRow,
 } from "../../persistence/projectionThreadMessageRow.ts";
 import { ProjectionThreadProposedPlan } from "../../persistence/Services/ProjectionThreadProposedPlans.ts";
@@ -1319,13 +1320,12 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       AND project_import_origins.status = 'completed'
   )`;
 
-  // Fork: unanswered async questions from the assistant, read with every thread row.
+  const isPendingAsyncUserInput = pendingAsyncUserInputPredicate(sql);
   const pendingAsyncUserInput = sql`EXISTS (
     SELECT 1 FROM projection_thread_messages AS pending
       INDEXED BY idx_projection_messages_pending_async_input
     WHERE pending.thread_id = projection_threads.thread_id
-      AND pending.role = 'assistant' AND pending.async_user_input_json IS NOT NULL
-      AND json_extract(pending.async_user_input_json, '$.response') IS NULL
+      AND ${isPendingAsyncUserInput}
   )`;
 
   const { shell, full } = projectionThreadColumns(sql);
@@ -1537,8 +1537,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         ) AS ranks
         JOIN projection_thread_messages USING (thread_id, message_id)
         WHERE message_rank <= ${MAX_THREAD_MESSAGES}
-          OR (role = 'assistant' AND async_user_input_json IS NOT NULL
-            AND json_extract(async_user_input_json, '$.response') IS NULL)
+          OR (${isPendingAsyncUserInput})
         ORDER BY
           thread_id ASC,
           CASE WHEN sequence IS NULL THEN 0 ELSE 1 END ASC,
@@ -2311,14 +2310,10 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
             END
           )
           UNION
-          -- Unanswered questions stay visible beyond the capped tail; this
-          -- matches the partial idx_projection_messages_pending_async_input.
           SELECT thread_id, message_id
           FROM projection_thread_messages
           WHERE thread_id = ${threadId}
-            AND role = 'assistant'
-            AND async_user_input_json IS NOT NULL
-            AND json_extract(async_user_input_json, '$.response') IS NULL
+            AND ${isPendingAsyncUserInput}
         ) AS tail
         JOIN projection_thread_messages USING (thread_id, message_id)
         WHERE thread_id = ${threadId}

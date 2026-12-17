@@ -50,6 +50,7 @@ import { normalizeModelSlug } from "@synara/shared/model";
 import { approvalSessionGrantWidensSessionPolicy } from "@synara/shared/approvalSessionGrant";
 import {
   JsonRpcStdioRequestRegistry,
+  JsonRpcStdioRequestTimeoutError,
   type JsonRpcPendingRequest,
 } from "@synara/shared/jsonrpc-stdio";
 import { decodeSubagentReceiverThreadIds } from "@synara/shared/subagents";
@@ -302,6 +303,7 @@ interface CodexSessionContext {
   collabReceiverParents: Map<string, string>;
   reviewTurnIds: Set<TurnId>;
   recentParentTurns?: Map<TurnId, string | null>;
+  titleSamples?: Map<number, TurnId>;
   pendingNativeStart?: { turnId: TurnId; observed: ReturnType<typeof Promise.withResolvers<void>> };
   taskCompleteFallback?:
     | {
@@ -2357,6 +2359,12 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     const pendingStart =
       providerThreadIdOverride === undefined ? context.pendingNativeStart : undefined;
 
+    if (providerThreadIdOverride === undefined && effectiveTurnId && context.titleSamples) {
+      for (const [requestId, sourceTurnId] of context.titleSamples) {
+        if (sourceTurnId === effectiveTurnId) this.cancelTitleSample(context, requestId);
+      }
+    }
+
     // Stop must also unpark codex from any question/approval it is blocked on; turn/interrupt alone does not settle those requests.
     await this.settlePendingHumanRequests(
       context,
@@ -2618,6 +2626,61 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
           : {}),
       },
     });
+  }
+
+  private cancelTitleSample(context: CodexSessionContext, requestId: number): void {
+    if (!context.titleSamples?.delete(requestId) || context.stopping) return;
+    void this.sendRequest(context, "thread/sample/cancel", { requestId }, 2_000).catch(() => {});
+  }
+
+  async sampleThreadTitle(
+    input: { threadId: ThreadId; turnId: TurnId; providerInstanceId: string; prompt: string },
+    signal: AbortSignal,
+  ): Promise<string | undefined> {
+    const context = this.requireSession(input.threadId);
+    const threadId = readResumeThreadId(context.session);
+    if (
+      !threadId ||
+      signal.aborted ||
+      context.gatewayCredentialRetired ||
+      (context.session.providerInstanceId ?? "codex") !== input.providerInstanceId
+    )
+      return undefined;
+
+    // Codex cancels a sample by JSON-RPC request ID, independently of turn/interrupt.
+    const requestId = context.nextRequestId++;
+    const samples = (context.titleSamples ??= new Map<number, TurnId>());
+    samples.set(requestId, input.turnId);
+    const cancel = () => this.cancelTitleSample(context, requestId);
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      const result = this.readObject(
+        await this.sendRequest(
+          context,
+          "thread/sample",
+          {
+            threadId,
+            expectedTurnId: input.turnId,
+            allowInProgressTurn: true,
+            disableMcp: true,
+            stream: false,
+            prompt: input.prompt,
+          },
+          20_000,
+          requestId,
+        ),
+      );
+      if (!samples.has(requestId) || context.stopping || result?.sourceTurnId !== input.turnId) {
+        return undefined;
+      }
+      return typeof result.text === "string" ? result.text : undefined;
+    } catch (error) {
+      if (error instanceof JsonRpcStdioRequestTimeoutError) cancel();
+      throw error;
+    } finally {
+      signal.removeEventListener("abort", cancel);
+      samples.delete(requestId);
+    }
   }
 
   async readThread(threadId: ThreadId): Promise<CodexThreadSnapshot> {
@@ -5858,10 +5921,8 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     method: string,
     params: unknown,
     timeoutMs = resolveCodexAppServerRequestTimeoutMs(method),
+    id = context.nextRequestId++,
   ): Promise<TResponse> {
-    const id = context.nextRequestId;
-    context.nextRequestId += 1;
-
     const result = await this.requestRegistry(context)
       .requestWithId(
         id,

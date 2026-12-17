@@ -414,6 +414,7 @@ export function useProviderCommandReactorHarness(options?: {
     readonly serverSettings?: DeepPartial<ServerSettings>;
     readonly confirmNativeResume?: (resumeCursor: unknown) => boolean;
     readonly generateThreadTitle?: TextGenerationShape["generateThreadTitle"];
+    readonly sampleThreadTitle?: ProviderServiceShape["sampleThreadTitle"];
     readonly computerService?: ComputerServiceShape;
     readonly gatewaySessions?: AgentGatewaySessionRegistryShape;
     readonly getClaudeCacheObservation?: NonNullable<
@@ -827,6 +828,7 @@ export function useProviderCommandReactorHarness(options?: {
         }),
       rollbackConversation,
       compactThread: () => unsupported(),
+      ...(input?.sampleThreadTitle ? { sampleThreadTitle: input.sampleThreadTitle } : {}),
       ...(input?.getClaudeCacheObservation
         ? { getClaudeCacheObservation: input.getClaudeCacheObservation }
         : {}),

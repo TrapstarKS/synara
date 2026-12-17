@@ -2772,6 +2772,28 @@ describe("deriveWorkLogEntries", () => {
     expect(entries.find((entry) => entry.id === "decision-requested:bad")).toBeUndefined();
   });
 
+  it("never treats an API check or file share as GitHub issue access", () => {
+    const turnId = TurnId.makeUnsafe("turn-1");
+    for (const extra of [{ target: "github" }, { delivery: "file" }]) {
+      const activity = makeActivity({
+        id: "secret-check",
+        turnId,
+        kind: "secret.requested",
+        tone: "info",
+        summary: "Check access",
+        payload: {
+          requestId: "secret:check",
+          label: "API key",
+          reason: "Check access.",
+          url: "https://github.com/org/project/issues/42",
+          ...extra,
+        },
+      });
+      const entries = deriveWorkLogEntries([activity], turnId, { activeTurnId: turnId });
+      expect(entries[0]?.secretRequest).toBeUndefined();
+    }
+  });
+
   it("renders a secret request as a card and applies its resolution", () => {
     const requested = makeActivity({
       id: "secret-open",
@@ -2781,10 +2803,16 @@ describe("deriveWorkLogEntries", () => {
       summary: "Asking for a secret: sudo password",
       payload: { requestId: "secret:1", label: "sudo password", reason: "Install a package." },
     });
-    const pending = deriveWorkLogEntries([requested], TurnId.makeUnsafe("turn-1"));
+    const turnId = TurnId.makeUnsafe("turn-1");
+    const pending = deriveWorkLogEntries([requested], turnId, { activeTurnId: turnId });
     expect(pending.map((entry) => entry.secretRequest)).toEqual([
       { requestId: "secret:1", label: "sudo password", reason: "Install a package." },
     ]);
+
+    for (const activeTurnId of [null, TurnId.makeUnsafe("turn-2")]) {
+      const stale = deriveWorkLogEntries([requested], turnId, { activeTurnId });
+      expect(stale[0]?.secretRequest?.status).toBe("cancelled");
+    }
 
     const resolved = deriveWorkLogEntries(
       [
@@ -2798,10 +2826,12 @@ describe("deriveWorkLogEntries", () => {
           payload: { requestId: "secret:1", status: "saved" },
         }),
       ],
-      TurnId.makeUnsafe("turn-1"),
+      turnId,
+      { activeTurnId: null },
     );
     expect(resolved).toHaveLength(1);
     expect(resolved[0]?.secretRequest?.status).toBe("saved");
+    expect(pending[0]?.secretRequest?.status).toBeUndefined();
   });
 
   it("exposes a provider-independent Synara thread creation recap", () => {

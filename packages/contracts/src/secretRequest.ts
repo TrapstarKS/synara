@@ -1,4 +1,6 @@
 import { Schema } from "effect";
+import { Es256PublicKeyJwk } from "./hostAuth";
+import { HostSecretEnvelope, SyncKeyWrap } from "./hostSecrets";
 
 import {
   boundedTrimmedNonEmptyString,
@@ -7,6 +9,16 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas";
+
+export const SecretCheckTarget = Schema.Literals(["openai", "anthropic", "github"]);
+export type SecretCheckTarget = typeof SecretCheckTarget.Type;
+
+// The card and the server must agree on exactly where the key may go.
+export const SECRET_CHECK_TARGETS = {
+  openai: { name: "OpenAI", url: "https://api.openai.com/v1/models" },
+  anthropic: { name: "Anthropic", url: "https://api.anthropic.com/v1/models" },
+  github: { name: "GitHub", url: "https://api.github.com/user" },
+} as const satisfies Record<SecretCheckTarget, { name: string; url: string }>;
 
 export const SECRET_REQUEST_TOOL_NAME = "synara_request_secret";
 export const SECRET_REQUESTED_ACTIVITY_KIND = "secret.requested";
@@ -53,7 +65,7 @@ export type SecretRequestAnswerInput = typeof SecretRequestAnswerInput.Type;
 
 // An agent asks the owner for a secret (#144). The request and its stream events
 // never carry the value: only `SecretRequestFulfillInput` does, client → server,
-// and the server hands it to the agent as a temporary file, never as an event,
+// and the server prepares a private check or a temporary file, never an event,
 // log line, or SQLite row.
 
 export const SECRET_REQUEST_LABEL_MAX_LENGTH = 120;
@@ -78,15 +90,17 @@ export const SecretRequest = Schema.Struct({
   threadId: ThreadId,
   label: SecretRequestLabel,
   reason: SecretRequestReason,
+  target: Schema.optional(SecretCheckTarget),
   expiresAt: IsoDateTime,
   status: OwnerSecretRequestStatus,
+  recipientPublicJwk: Schema.optional(Es256PublicKeyJwk),
 });
 export type SecretRequest = typeof SecretRequest.Type;
 
 const utf8 = new TextEncoder();
 
 /** Not trimmed: whitespace can be part of a secret. */
-const SecretValue = Schema.String.check(
+export const SecretRequestValue = Schema.String.check(
   Schema.isNonEmpty(),
   Schema.makeFilter(
     (value: string) => utf8.encode(value).byteLength <= SECRET_REQUEST_VALUE_MAX_BYTES,
@@ -94,13 +108,22 @@ const SecretValue = Schema.String.check(
   ),
 );
 
+export const SealedSecretRequestValue = Schema.Struct({
+  threadId: ThreadId,
+  key: SyncKeyWrap,
+  envelope: HostSecretEnvelope,
+});
+export type SealedSecretRequestValue = typeof SealedSecretRequestValue.Type;
+
 export const SecretRequestFulfillInput = Schema.Struct({
   id: SecretRequestId,
-  value: SecretValue,
+  delivery: Schema.Literals(["file", "secretRef"]),
+  value: Schema.Union([SecretRequestValue, SealedSecretRequestValue]),
 });
 export type SecretRequestFulfillInput = typeof SecretRequestFulfillInput.Type;
 
 export const SecretRequestCancelInput = Schema.Struct({
+  threadId: Schema.optional(ThreadId),
   id: SecretRequestId,
 });
 export type SecretRequestCancelInput = typeof SecretRequestCancelInput.Type;

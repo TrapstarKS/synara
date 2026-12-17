@@ -271,8 +271,12 @@ describe("WsRequestAdmission", () => {
       },
     );
 
-    it("allows composer predictions only for a peer's attested human window", async () => {
-      const method = WS_METHODS.serverGenerateComposerPrediction;
+    it.each([
+      WS_METHODS.serverGenerateComposerPrediction,
+      WS_METHODS.secretRequestFulfill,
+      WS_METHODS.secretRequestCancel,
+      WS_METHODS.subscribeSecretRequestEvents,
+    ])("%s requires the peer's attested human window", async (method) => {
       const payload = { threadId: "thread", expectedTurnId: "turn", peerActor: "human" };
       for (const peer of [{}, { peerActor: "agent" }] as const) {
         const refused = await runAdmitted("peer", method, false, peer, payload);

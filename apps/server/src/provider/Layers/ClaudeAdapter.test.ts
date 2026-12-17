@@ -127,7 +127,6 @@ class FakeClaudeQuery implements AsyncIterable<SDKMessage> {
   public closeCalls = 0;
   public supportedCommandList: Array<{ name: string; description: string; argumentHint: string }> =
     [];
-  public supportedCommandsNeverResolves = false;
   public readFileResult: { contents: string; absPath: string; truncated?: boolean } | null = null;
   public readonly readFileCalls: Array<{
     path: string;
@@ -230,7 +229,6 @@ class FakeClaudeQuery implements AsyncIterable<SDKMessage> {
   readonly supportedCommands = async (): Promise<
     Array<{ name: string; description: string; argumentHint: string }>
   > => {
-    if (this.supportedCommandsNeverResolves) return new Promise(() => {});
     return this.supportedCommandList;
   };
 
@@ -13956,97 +13954,113 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
     );
   });
 
-  it.effect(
-    "adopts a verified summary only on the same generation and resumes the source on spawn failure",
-    () => {
-      const id = "550e8400-e29b-41d4-a716-446655440000";
-      const copyId = "550e8400-e29b-41d4-a716-446655440001";
-      return Effect.gen(function* () {
-        for (const fail of [false, true]) {
-          const baseDir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
-          const store = {
-            fork: vi.fn(async () => copyId),
-            verify: vi.fn(async () => true),
-            discard: vi.fn(async () => {}),
-          };
-          let integrations = 0;
-          const harness = makeMultiQueryHarness({
-            baseDir,
-            makeCompactionStore: () => store,
-            onCreate: (opts) => {
-              if (opts.resume === copyId && ++integrations === 2 && fail)
-                throw new Error("Copy failed to start");
-            },
-          });
-          yield* Effect.gen(function* () {
-            const adapter = yield* ClaudeAdapter;
-            const modelSelection = { provider: "claudeAgent" as const, model: "claude-sonnet-4-6" };
-            const input = { threadId: THREAD_ID, modelSelection, attachments: [], input: "hello" };
-            yield* adapter.startSession({
-              threadId: THREAD_ID,
-              provider: "claudeAgent",
-              modelSelection,
-              cwd: baseDir,
-              runtimeMode: "full-access",
-              backgroundCompactionEnabled: true,
-              lifecycleGeneration: "g1",
-              providerOptions: { claudeAgent: { homePath: baseDir } },
+  it.effect.each([
+    { fail: "", expected: "the compacted copy" },
+    { fail: "spawn", expected: "the original session if the copy fails to start" },
+    { fail: "unsupported", expected: "the original session without SDK initialization support" },
+    { fail: "async", expected: "the original session after asynchronous initialization failure" },
+  ])("resumes $expected", ({ fail }) => {
+    const id = "550e8400-e29b-41d4-a716-446655440000";
+    const copyId = "550e8400-e29b-41d4-a716-446655440001";
+    return Effect.gen(function* () {
+      const baseDir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      const store = {
+        fork: vi.fn(async () => copyId),
+        verify: vi.fn(async () => true),
+        discard: vi.fn(async () => {}),
+      };
+      let copyStarts = 0;
+      const harness = makeMultiQueryHarness({
+        baseDir,
+        makeCompactionStore: () => store,
+        onCreate: (opts) => {
+          // The first launch compacts the copy. The second one resumes it for chat.
+          if (opts.resume === copyId && ++copyStarts === 2) {
+            if (fail === "spawn") throw new Error("Copy failed to start");
+            if (fail === "unsupported") return;
+            Object.assign(harness.queries.at(-1)!, {
+              initializationResult: async () => {
+                if (fail === "async") throw new Error("CLI exited before initialization");
+              },
             });
-            const source = harness.queries[0]!;
-            Object.assign(source, {
-              getSettings: async () => ({
-                effective: Object.assign({}, ...source.applyFlagSettingsCalls),
-              }),
-            });
-            source.setContextUsageResponse({
-              apiUsage: null,
-              categories: [],
-              totalTokens: 161000,
-              maxTokens: 200000,
-              rawMaxTokens: 200000,
-              percentage: 80.5,
-              gridRows: [],
-              model: modelSelection.model,
-              memoryFiles: [],
-              mcpTools: [],
-              agents: [],
-              autoCompactThreshold: 167000,
-              isAutoCompactEnabled: true,
-            });
-            yield* adapter.sendTurn(input, { usePreparedClaudeCompaction: true });
-            emitAssistantUsage(source, id, "complete", "done", { input_tokens: 161000 });
-            emitSuccessResult(source, id, "first-result", {});
-            yield* Effect.promise(() => vi.waitFor(() => assert.lengthOf(harness.queries, 2)));
-            const copy = harness.queries[1]!;
-            assert.equal(harness.createInputs[1]?.options.resume, copyId);
-            assert.deepEqual(harness.createInputs[1]?.options.tools, []);
-            copy.emit({
-              type: "system",
-              subtype: "compact_boundary",
-              compact_metadata: { trigger: "manual", pre_tokens: 161000, post_tokens: 2000 },
-              session_id: copyId,
-              uuid: "boundary",
-            } as unknown as SDKMessage);
-            emitSuccessResult(copy, copyId, "summary-result", {});
-            yield* Effect.promise(() =>
-              vi.waitFor(() => assert.equal(store.verify.mock.calls.length, 1)),
-            );
-            const claim = adapter.prepareClaudeCompactionSwap!;
-            assert.isUndefined(yield* claim(input, "wrong-generation"));
-            assert.isUndefined(yield* claim({ ...input, input: "/compact" }, "g1"));
-            const start = yield* claim(input, "g1");
-            assert.isDefined(start);
-            const resumed = yield* start!("g2");
-            assert.propertyVal(resumed.resumeCursor, "resume", fail ? id : copyId);
-            assert.equal(store.discard.mock.calls.length, fail ? 1 : 0);
-            if (!fail) assert.notProperty(resumed.resumeCursor, "resumeSessionAt");
-            const turn = yield* adapter.sendTurn(input);
-            assert.propertyVal(turn.resumeCursor, "turnCount", 1);
-          }).pipe(Effect.provide(harness.layer));
-        }
-      }).pipe(Effect.provide(NodeServices.layer));
-    },
-  );
+          }
+        },
+      });
+      yield* Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        const modelSelection = { provider: "claudeAgent" as const, model: "claude-sonnet-4-6" };
+        const input = { threadId: THREAD_ID, modelSelection, attachments: [], input: "hello" };
+        yield* adapter.startSession({
+          threadId: THREAD_ID,
+          provider: "claudeAgent",
+          modelSelection: { ...modelSelection, model: "claude-opus-4-6" },
+          cwd: baseDir,
+          runtimeMode: "full-access",
+          backgroundCompactionEnabled: true,
+          lifecycleGeneration: "g1",
+          providerOptions: { claudeAgent: { homePath: baseDir } },
+        });
+        const source = harness.queries[0]!;
+        Object.assign(source, {
+          getSettings: async () => ({
+            effective: Object.assign({}, ...source.applyFlagSettingsCalls),
+          }),
+        });
+        source.setContextUsageResponse({
+          apiUsage: null,
+          categories: [],
+          totalTokens: 161000,
+          maxTokens: 200000,
+          rawMaxTokens: 200000,
+          percentage: 80.5,
+          gridRows: [],
+          model: modelSelection.model,
+          memoryFiles: [],
+          mcpTools: [],
+          agents: [],
+          autoCompactThreshold: 167000,
+          isAutoCompactEnabled: true,
+        });
+        yield* adapter.sendTurn(input, { usePreparedClaudeCompaction: true });
+        emitAssistantUsage(source, id, "complete", "done", { input_tokens: 161000 });
+        emitSuccessResult(source, id, "first-result", {});
+        yield* Effect.promise(() => vi.waitFor(() => assert.lengthOf(harness.queries, 2)));
+        const copy = harness.queries[1]!;
+        assert.equal(harness.createInputs[1]?.options.resume, copyId);
+        assert.equal(harness.createInputs[1]?.options.model, modelSelection.model);
+        assert.deepEqual(harness.createInputs[1]?.options.tools, []);
+        copy.emit({
+          type: "system",
+          subtype: "compact_boundary",
+          compact_metadata: { trigger: "manual", pre_tokens: 161000, post_tokens: 2000 },
+          session_id: copyId,
+          uuid: "boundary",
+        } as unknown as SDKMessage);
+        emitSuccessResult(copy, copyId, "summary-result", {});
+        yield* Effect.promise(() =>
+          vi.waitFor(() => assert.equal(store.verify.mock.calls.length, 1)),
+        );
+        const claim = adapter.prepareClaudeCompactionSwap!;
+        assert.isUndefined(yield* claim(input, "wrong-generation"));
+        assert.isUndefined(yield* claim({ ...input, input: "/compact" }, "g1"));
+        assert.isUndefined(
+          yield* claim(
+            { ...input, modelSelection: { ...modelSelection, model: "claude-opus-4-6" } },
+            "g1",
+          ),
+        );
+        const start = yield* claim(input, "g1");
+        assert.isDefined(start);
+        const resumed = yield* start!("g2");
+        assert.equal(resumed.model, modelSelection.model);
+        assert.propertyVal(resumed.resumeCursor, "resume", fail ? id : copyId);
+        assert.equal(store.discard.mock.calls.length, fail ? 1 : 0);
+        if (!fail) assert.notProperty(resumed.resumeCursor, "resumeSessionAt");
+        const turn = yield* adapter.sendTurn(input);
+        assert.propertyVal(turn.resumeCursor, "turnCount", 1);
+      }).pipe(Effect.provide(harness.layer));
+    }).pipe(Effect.provide(NodeServices.layer));
+  });
 
   it.effect("uses the SDK's live context usage and auto-compact threshold at completion", () => {
     const harness = makeHarness();

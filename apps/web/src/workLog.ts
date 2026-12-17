@@ -738,6 +738,7 @@ export function deriveWorkLogEntries(
     );
   const userInputExchangeEntries = withUserInputExchanges(entries, ordered);
   // toolName and activityKind stay because the timeline picks icons from them; stripping toolName made those checks dead code.
+  const secretStatuses = deriveSecretRequestStatuses(ordered);
   const grantedApprovals = grantedCommandApprovalActivityIds(ordered, options.activeTurnId);
   const declinedToolCalls = declinedApprovalToolCallKeys(ordered);
   const derived = reconcileSettledLiveActivities(
@@ -748,7 +749,16 @@ export function deriveWorkLogEntries(
   )
     .filter((entry) => !isUninformativeCommandStartEntry(entry))
     .map((entry) => {
-      const workEntry = toPublicWorkLogEntry(entry, translate);
+      let workEntry = toPublicWorkLogEntry(entry, translate);
+      const request = workEntry.secretRequest;
+      if (request) {
+        const inactive =
+          options.activeTurnId !== undefined &&
+          (!options.activeTurnId || entry.turnId !== options.activeTurnId);
+        const status =
+          secretStatuses.get(request.requestId) ?? (inactive ? "cancelled" : undefined);
+        if (status) workEntry = { ...workEntry, secretRequest: { ...request, status } };
+      }
       const linkedEntry = grantedApprovals?.has(entry.id)
         ? { ...workEntry, grantedCommandApproval: true as const }
         : workEntry;
@@ -772,14 +782,6 @@ export function deriveWorkLogEntries(
       if (!entry.decisionRequest || !settlement) continue;
       // Copy rather than mutate: the entry is shared with the per-activity cache.
       derived[index] = { ...entry, decisionRequest: { ...entry.decisionRequest, settlement } };
-    }
-  }
-  const secretStatuses = deriveSecretRequestStatuses(ordered);
-  if (secretStatuses.size > 0) {
-    for (const [index, entry] of derived.entries()) {
-      const status = entry.secretRequest && secretStatuses.get(entry.secretRequest.requestId);
-      if (!status) continue;
-      derived[index] = { ...entry, secretRequest: { ...entry.secretRequest!, status } };
     }
   }
   const midTurnNotificationIds = deriveMidTurnNotificationIds(ordered);
@@ -2555,7 +2557,13 @@ function toDerivedWorkLogEntry(activity: OrchestrationThreadActivity): DerivedWo
     const requestId = asTrimmedString(payload?.requestId);
     const label = asTrimmedString(payload?.label);
     const reason = asTrimmedString(payload?.reason);
-    if (requestId && label && reason) {
+    if (
+      requestId &&
+      label &&
+      reason &&
+      payload?.delivery === undefined &&
+      payload?.target === undefined
+    ) {
       const url = asTrimmedString(payload?.url);
       const placeholder = asTrimmedString(payload?.placeholder);
       entry.secretRequest = {

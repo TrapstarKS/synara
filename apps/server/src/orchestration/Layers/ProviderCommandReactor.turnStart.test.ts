@@ -27,6 +27,7 @@ import { ComputerManager } from "../../computer/ComputerManager.ts";
 import { FakeComputerBackend } from "../../computer/FakeComputerBackend.ts";
 import { ServerConfig } from "../../config.ts";
 import { GitCommandError, TextGenerationError } from "../../git/Errors.ts";
+import { codexTextGenerationPlatformError } from "../../git/Layers/CodexTextGeneration.ts";
 import {
   ProviderAdapterRequestError,
   ProviderAdapterValidationError,
@@ -69,6 +70,7 @@ describe("ProviderCommandReactor", () => {
     dispatchHarnessUserTurn,
     setHarnessSession,
     seedQueuedTurnBehindLiveTurn,
+    seedRollbackTarget,
     settleLiveTurn,
   } = useProviderCommandReactorHarness({
     setScope: (next) => {
@@ -2171,6 +2173,111 @@ describe("ProviderCommandReactor", () => {
     await titleWriteFinished;
     expect(harness.generateThreadTitle).toHaveBeenCalledTimes(1);
     expect((await readHarnessThread(harness))?.title).toBe("Manual title wins");
+  });
+
+  it("uses the accepted Codex turn for a title when isolated generation fails", async () => {
+    const sampleThreadTitle = vi.fn<NonNullable<ProviderServiceShape["sampleThreadTitle"]>>(() =>
+      Effect.succeed('{"title":"Corrigir notificações duplicadas no Windows"}'),
+    );
+    const harness = await createHarness({
+      sampleThreadTitle,
+      generateThreadTitle: () =>
+        Effect.fail(codexTextGenerationPlatformError("win32", "generateThreadTitle")!),
+      serverSettings: { threadTitleMaxWords: 3 },
+    });
+    const text = "Será que você consegue resolver as notificações duplicadas no Windows?";
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.makeUnsafe("cmd-codex-placeholder"),
+        threadId: ThreadId.makeUnsafe("thread-1"),
+        title: "Será que você consegue resolver as",
+      }),
+    );
+    await dispatchHarnessUserTurn(harness, {
+      messageId: "codex-title",
+      text,
+      createdAt: new Date().toISOString(),
+    });
+    await waitFor(
+      async () => (await readHarnessThread(harness))?.title === "Corrigir notificações duplicadas",
+    );
+    expect(sampleThreadTitle).toHaveBeenCalledExactlyOnceWith({
+      threadId: "thread-1",
+      turnId: "turn-1",
+      providerInstanceId: "codex",
+      prompt: expect.stringContaining(text),
+    });
+    expect(harness.sendTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    {
+      reason: "unsupported sample",
+      error: codexTextGenerationPlatformError("win32", "generateThreadTitle")!,
+      samples: 1,
+    },
+    {
+      reason: "provider failure",
+      error: new TextGenerationError({ operation: "generateThreadTitle", detail: "rate limit" }),
+      samples: 0,
+    },
+  ])("keeps the fallback after $reason without retrying generation", async ({ error, samples }) => {
+    const sampleThreadTitle = vi.fn(() => Effect.succeed(undefined));
+    const harness = await createHarness({
+      sampleThreadTitle,
+      generateThreadTitle: () => Effect.fail(error),
+    });
+    const threadId = ThreadId.makeUnsafe("thread-1");
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.makeUnsafe("cmd-empty-sample"),
+        threadId,
+        title: "New thread",
+      }),
+    );
+    await dispatchHarnessUserTurn(harness, {
+      messageId: "no-sample",
+      text: "Fix the duplicate notifications on Windows",
+      createdAt: new Date().toISOString(),
+    });
+    await waitFor(
+      async () =>
+        harness.sendTurn.mock.calls.length > 0 &&
+        (await readHarnessThread(harness))?.title === "Fix the duplicate notifications on Windows",
+    );
+    expect(sampleThreadTitle).toHaveBeenCalledTimes(samples);
+    expect(harness.sendTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it("regenerates a title from the completed Codex turn without sending another message", async () => {
+    const sampleThreadTitle = vi.fn(() =>
+      Effect.succeed('{"title":"Restore previous checkpoint"}'),
+    );
+    const harness = await createHarness({
+      sampleThreadTitle,
+      generateThreadTitle: () =>
+        Effect.fail(codexTextGenerationPlatformError("win32", "generateThreadTitle")!),
+    });
+    const threadId = ThreadId.makeUnsafe("thread-1");
+    const turnId = asTurnId("completed-turn");
+    await seedRollbackTarget(harness, {
+      messageId: asMessageId("completed-message"),
+      turnId,
+      createdAt: new Date().toISOString(),
+    });
+
+    const result = await Effect.runPromise(harness.reactor.regenerateThreadTitle({ threadId }));
+    expect(result).toEqual({ status: "renamed", title: "Restore previous checkpoint" });
+    expect(sampleThreadTitle).toHaveBeenCalledExactlyOnceWith({
+      threadId,
+      turnId,
+      providerInstanceId: "codex",
+      prompt: expect.stringContaining("conversation's current objective"),
+    });
+    expect(harness.sendTurn).not.toHaveBeenCalled();
+    expect(harness.steerTurn).not.toHaveBeenCalled();
   });
 
   it("titles Workspace chats from the task when isolated Codex generation is blocked", async () => {

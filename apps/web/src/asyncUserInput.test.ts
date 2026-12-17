@@ -1,8 +1,80 @@
 import { MessageId, ThreadId, TurnId, CheckpointRef } from "@synara/contracts";
 import { it, expect } from "vitest";
 import { applyOrchestrationEvents } from "./storeEventReducer";
-import { makeState, makeThread, makeDomainEvent, threadsOf } from "./storeTestFixtures";
+import { applyShellEvent, syncServerShellSnapshot } from "./storeProjection";
+import {
+  makeState,
+  makeThread,
+  makeDomainEvent,
+  makeShellSnapshot,
+  makeReadModelThread,
+  threadsOf,
+} from "./storeTestFixtures";
 import { normalizeChatMessage } from "./storeNormalization";
+
+it("clears the sidebar badge on dismissal and ignores stale events around a later answer", () => {
+  const thread = makeThread();
+  const threadId = thread.id;
+  const messageId = MessageId.makeUnsafe("question");
+  const createdAt = "2026-09-16T10:00:00Z";
+  const questions = [{ title: "Which branch?" }];
+  const asked = makeDomainEvent("thread.message-sent", {
+    threadId,
+    messageId,
+    role: "assistant",
+    text: "Which branch?",
+    turnId: null,
+    streaming: false,
+    source: "native",
+    createdAt,
+    updatedAt: createdAt,
+    asyncUserInput: { questions },
+  });
+  const pending = applyOrchestrationEvents(makeState(thread), [asked]);
+  expect(pending.sidebarThreadSummaryById[threadId]?.hasPendingAsyncUserInput).toBe(true);
+  const dismiss = makeDomainEvent(
+    "thread.async-user-input-dismissed",
+    { threadId, messageIds: [messageId], createdAt },
+    { sequence: 3 },
+  );
+  const response = { messageId: MessageId.makeUnsafe("answer"), answers: ["main"] };
+  const answer = (sequence: number) =>
+    makeDomainEvent(
+      "thread.async-user-input-answered",
+      { threadId, messageId, response },
+      { sequence },
+    );
+  const ignored = applyOrchestrationEvents(pending, [dismiss]);
+  expect(ignored.sidebarThreadSummaryById[threadId]).toMatchObject({
+    hasPendingAsyncUserInput: false,
+    archivedAt: null,
+  });
+  const snapshot = makeShellSnapshot(
+    makeReadModelThread({ id: threadId, hasPendingAsyncUserInput: true }),
+  );
+  const staleShell = applyShellEvent(
+    ignored,
+    { kind: "thread-upserted", sequence: 2, thread: snapshot.threads[0]! },
+    { keepDetailTurnState: true },
+  );
+  expect(staleShell.sidebarThreadSummaryById[threadId]?.hasPendingAsyncUserInput).toBe(false);
+  const restored = syncServerShellSnapshot(ignored, snapshot, {
+    updateLocalState: false,
+    keepDetailTurnStateThreadIds: new Set([threadId]),
+  });
+  expect(restored.sidebarThreadSummaryById[threadId]?.hasPendingAsyncUserInput).toBe(false);
+  const delayed = applyOrchestrationEvents(ignored, [answer(2), asked]);
+  expect(delayed.sidebarThreadSummaryById[threadId]?.hasPendingAsyncUserInput).toBe(false);
+  const question = threadsOf(delayed)[0]!.messages[0]!;
+  expect(question.asyncUserInput).toEqual({ questions, dismissed: true, responseSequence: 3 });
+  const answered = applyOrchestrationEvents(delayed, [answer(4), dismiss]);
+  expect(answered.sidebarThreadSummaryById[threadId]?.hasPendingAsyncUserInput).toBe(false);
+  expect(threadsOf(answered)[0]!.messages[0]?.asyncUserInput).toEqual({
+    questions,
+    response,
+    responseSequence: 4,
+  });
+});
 
 it("answer metadata preserves the originating turn's final message and completion time", () => {
   const turnId = TurnId.makeUnsafe("old-turn");

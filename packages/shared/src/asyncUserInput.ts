@@ -1,4 +1,9 @@
-import type { AsyncUserInput, AsyncUserInputQuestions } from "@synara/contracts";
+import type {
+  AsyncUserInput,
+  AsyncUserInputQuestions,
+  ThreadAsyncUserInputAnsweredPayload,
+  ThreadAsyncUserInputDismissedPayload,
+} from "@synara/contracts";
 
 type MessageWithAsyncInput = {
   readonly role: string;
@@ -9,7 +14,8 @@ export function hasPendingAsyncUserInput(message: MessageWithAsyncInput): boolea
   return (
     message.role === "assistant" &&
     message.asyncUserInput !== undefined &&
-    message.asyncUserInput.response === undefined
+    message.asyncUserInput.response === undefined &&
+    !message.asyncUserInput.dismissed
   );
 }
 
@@ -26,6 +32,9 @@ export function retainMessagesWithPendingAsyncInputs<T extends MessageWithAsyncI
 
 export const ASYNC_USER_INPUT_ALREADY_ANSWERED =
   "This asynchronous question has already been answered.";
+
+export const ASYNC_USER_INPUT_NOT_PENDING =
+  "None of the selected asynchronous questions are still pending.";
 
 export function mergeAsyncUserInput(
   previous: AsyncUserInput,
@@ -45,7 +54,41 @@ export function mergeAsyncUserInput(
   const incomingSequence = incoming.responseSequence ?? 0;
   if (previousSequence > incomingSequence) return previous;
   if (incomingSequence > previousSequence) return incoming;
-  return previous.response ? previous : incoming;
+  return previous.response || previous.dismissed ? previous : incoming;
+}
+
+type AsyncUserInputUpdate =
+  | typeof ThreadAsyncUserInputAnsweredPayload.Type
+  | typeof ThreadAsyncUserInputDismissedPayload.Type;
+
+export function updateAsyncUserInput(
+  input: AsyncUserInput,
+  payload: AsyncUserInputUpdate,
+  sequence: number,
+): AsyncUserInput {
+  if ("response" in payload) {
+    return mergeAsyncUserInput(input, {
+      questions: input.questions,
+      response: payload.response,
+      responseSequence: sequence,
+    });
+  }
+  if (input.response || input.dismissed || (input.responseSequence ?? 0) > sequence) return input;
+  return { ...input, dismissed: true, responseSequence: sequence };
+}
+
+export function updateAsyncUserInputMessages<
+  T extends MessageWithAsyncInput & { readonly id: string },
+>(messages: readonly T[], payload: AsyncUserInputUpdate, sequence: number): T[] {
+  const targets = new Set<string>(
+    "messageIds" in payload ? payload.messageIds : [payload.messageId],
+  );
+  return messages.map((message) => {
+    if (!targets.has(message.id) || message.role !== "assistant" || !message.asyncUserInput)
+      return message;
+    const asyncUserInput = updateAsyncUserInput(message.asyncUserInput, payload, sequence);
+    return asyncUserInput === message.asyncUserInput ? message : { ...message, asyncUserInput };
+  });
 }
 
 export function clearRemovedAsyncUserInputResponses<

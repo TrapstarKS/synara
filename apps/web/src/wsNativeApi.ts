@@ -525,7 +525,13 @@ export function createWsNativeApi(): NativeApi {
   };
   let unsubscribeDomainEventTransport: (() => void) | null = null;
   const projectAgentSubscribeCounts = new Map<string, number>();
-  transport.onStateChange((state) => emitWsTransportState(state), { replayCurrent: true });
+  transport.onStateChange(
+    (state) => {
+      if (state !== "open") useSecretRequestStore.getState().clear();
+      emitWsTransportState(state);
+    },
+    { replayCurrent: true },
+  );
   transport.onCompatibilityIssue((issue) => emitWsCompatibilityIssue(issue), {
     replayCurrent: true,
   });

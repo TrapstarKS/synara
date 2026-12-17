@@ -7,7 +7,7 @@ import {
   TurnId,
   type OrchestrationCommand,
 } from "@synara/contracts";
-import { Effect, Layer, ManagedRuntime, Stream } from "effect";
+import { Effect, Layer, ManagedRuntime, Option, Stream } from "effect";
 import { expect, it } from "vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
@@ -17,9 +17,11 @@ import { SqlitePersistenceMemory } from "../../persistence/Layers/Sqlite.ts";
 import { OrchestrationEngineLive } from "./OrchestrationEngine.ts";
 import { OrchestrationProjectionPipelineLive } from "./ProjectionPipeline.ts";
 import { OrchestrationProjectionSnapshotQueryLive } from "./ProjectionSnapshotQuery.ts";
+import { ProjectionSnapshotQuery } from "../Services/ProjectionSnapshotQuery.ts";
 import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
 import { ServerConfig } from "../../config.ts";
 import { createEmptyReadModel, projectEvent } from "../projector.ts";
+import { ASYNC_USER_INPUT_NOT_PENDING } from "@synara/shared/asyncUserInput";
 import { THREAD_DETAIL_EVENT_TYPES } from "@synara/shared/threadDetailEvents";
 import { ServerSettingsService } from "../../serverSettings.ts";
 
@@ -31,7 +33,7 @@ async function setup() {
   const db = SqlitePersistenceMemory;
   const layer = OrchestrationEngineLive.pipe(
     Layer.provide(OrchestrationProjectionPipelineLive),
-    Layer.provide(OrchestrationProjectionSnapshotQueryLive),
+    Layer.provideMerge(OrchestrationProjectionSnapshotQueryLive),
     Layer.provide(OrchestrationEventStoreLive),
     Layer.provide(OrchestrationCommandReceiptRepositoryLive),
     Layer.provide(ServerSettingsService.layerTest()),
@@ -41,6 +43,7 @@ async function setup() {
   );
   const runtime = ManagedRuntime.make(layer);
   const engine = await runtime.runPromise(Effect.service(OrchestrationEngineService));
+  const query = await runtime.runPromise(Effect.service(ProjectionSnapshotQuery));
   const threadId = ThreadId.makeUnsafe("async-history-thread");
   const turnId = TurnId.makeUnsafe("original-turn");
   const questionId = MessageId.makeUnsafe("question");
@@ -121,6 +124,10 @@ async function setup() {
     });
   const read = async () =>
     (await runtime.runPromise(engine.getReadModel())).threads.find((t) => t.id === threadId)!;
+  const detail = async () =>
+    Option.getOrThrow(await runtime.runPromise(query.getThreadDetailById(threadId)));
+  const shell = async () =>
+    (await runtime.runPromise(query.getShellSnapshot())).threads.find((t) => t.id === threadId)!;
   const replay = async () => {
     const events = await runtime.runPromise(Stream.runCollect(engine.readEvents(0)));
     let model = createEmptyReadModel(now());
@@ -137,6 +144,8 @@ async function setup() {
   return {
     runtime,
     engine,
+    detail,
+    shell,
     send,
     session,
     respond,
@@ -151,6 +160,91 @@ async function setup() {
     threadId,
   };
 }
+
+it("dismisses questions across reload and replay while preserving history and later answers", async () => {
+  const s = await setup();
+  try {
+    const before = await s.shell();
+    expect(before.hasPendingAsyncUserInput).toBe(true);
+    await s.runtime.runPromise(s.engine.refreshCommandReadModel());
+    const { sequence } = await s.send({
+      type: "thread.async-user-input.dismiss",
+      messageIds: [s.questionId],
+    });
+    const dismissed = {
+      questions: [{ title: "Which option?", options: ["A", "B"] }],
+      dismissed: true,
+      responseSequence: sequence,
+    };
+    expect(await s.shell()).toMatchObject({
+      hasPendingAsyncUserInput: false,
+      updatedAt: before.updatedAt,
+      archivedAt: null,
+    });
+    await expect(
+      s.send({ type: "thread.async-user-input.dismiss", messageIds: [s.questionId] }),
+    ).rejects.toThrow(ASYNC_USER_INPUT_NOT_PENDING);
+    expect(await s.originalTurn()).toEqual([{ assistant_message_id: s.finalId }]);
+    const events = await s.runtime.runPromise(
+      Stream.runCollect(
+        s.engine.readThreadEvents(s.threadId, sequence - 1, THREAD_DETAIL_EVENT_TYPES),
+      ),
+    );
+    expect(events.map((event) => event.type)).toEqual(["thread.async-user-input-dismissed"]);
+    for (const thread of [await s.detail(), await s.replay()]) {
+      expect(thread.messages.map((m) => m.id)).toEqual([s.questionId, s.finalId]);
+      expect(thread.messages[0]?.asyncUserInput).toEqual(dismissed);
+      expect(thread.hasPendingAsyncUserInput).toBe(false);
+    }
+    await s.runtime.runPromise(s.engine.refreshCommandReadModel());
+    expect((await s.read()).hasPendingAsyncUserInput).toBe(false);
+    await s.respond();
+    for (const thread of [await s.detail(), await s.replay()]) {
+      const question = thread.messages.find((m) => m.id === s.questionId)?.asyncUserInput;
+      expect(question?.dismissed).toBeUndefined();
+      expect(question?.response).toEqual({ messageId: s.answerId, answers: ["A"] });
+      expect(question?.responseSequence).toBeGreaterThan(sequence);
+    }
+  } finally {
+    await s.runtime.dispose();
+  }
+});
+
+it("dismisses only the requested pending questions when another client has already answered one", async () => {
+  const s = await setup();
+  try {
+    const second = MessageId.makeUnsafe("second");
+    const third = MessageId.makeUnsafe("third");
+    const later = MessageId.makeUnsafe("later");
+    for (const messageId of [second, third, later]) {
+      await s.send({
+        type: "thread.message.assistant.complete",
+        messageId,
+        turnId: s.turnId,
+        finalText: "Which branch?",
+        asyncQuestions: [{ title: "Which branch?" }],
+      });
+    }
+    await s.respond();
+    const { sequence } = await s.send({
+      type: "thread.async-user-input.dismiss",
+      messageIds: [s.questionId, second, third],
+    });
+    expect((await s.shell()).hasPendingAsyncUserInput).toBe(true);
+    for (const thread of [await s.detail(), await s.replay()]) {
+      const input = (id: MessageId) => thread.messages.find((m) => m.id === id)?.asyncUserInput;
+      expect(input(s.questionId)?.response).toEqual({ messageId: s.answerId, answers: ["A"] });
+      expect(input(s.questionId)?.dismissed).toBeUndefined();
+      for (const id of [second, third]) {
+        expect(input(id)).toMatchObject({ dismissed: true, responseSequence: sequence });
+      }
+      expect(input(later)).toEqual({ questions: [{ title: "Which branch?" }] });
+      expect(thread.hasPendingAsyncUserInput).toBe(true);
+    }
+  } finally {
+    await s.runtime.dispose();
+  }
+});
 
 it.each(["rollback", "checkpoint"])(
   "reopens a question after %s removes its answer and accepts a replacement",

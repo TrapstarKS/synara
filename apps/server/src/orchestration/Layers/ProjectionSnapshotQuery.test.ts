@@ -19,6 +19,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as Statement from "effect/unstable/sql/Statement";
 
 import { SqlitePersistenceMemory } from "../../persistence/Layers/Sqlite.ts";
+import { pendingAsyncUserInputPredicate } from "../../persistence/projectionThreadMessageRow.ts";
 import { ORCHESTRATION_PROJECTOR_NAMES } from "./ProjectionPipeline.ts";
 import { OrchestrationProjectionSnapshotQueryLive } from "./ProjectionSnapshotQuery.ts";
 import { ProjectionSnapshotQuery } from "../Services/ProjectionSnapshotQuery.ts";
@@ -814,7 +815,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (layerIt) => {
   );
 
   it.effect(
-    "retains unanswered questions outside the message window and indexes shell attention",
+    "retains only pending questions outside the message window and indexes shell attention",
     () =>
       Effect.gen(function* () {
         const query = yield* ProjectionSnapshotQuery;
@@ -850,24 +851,33 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (layerIt) => {
         );
         const plan = yield* sql`EXPLAIN QUERY PLAN SELECT 1 FROM projection_thread_messages
         INDEXED BY idx_projection_messages_pending_async_input
-        WHERE thread_id=${threadId} AND role='assistant' AND async_user_input_json IS NOT NULL
-        AND json_extract(async_user_input_json, '$.response') IS NULL`;
+        WHERE thread_id=${threadId} AND ${pendingAsyncUserInputPredicate(sql)}`;
         assert.include(JSON.stringify(plan), "idx_projection_messages_pending_async_input");
-        yield* sql`UPDATE projection_thread_messages
-        SET async_user_input_json='{"questions":[{"title":"Which branch?"}],"response":{"messageId":"answer","answers":["main"]}}'
-        WHERE thread_id=${threadId} AND message_id='old-question'`;
-        // This raw write bypasses the projector, which would move a cursor and so
-        // invalidate the shell snapshot memo; bump its revision the same way.
-        yield* sql`UPDATE shell_snapshot_revision SET revision = revision + 1 WHERE id = 1`;
-        const answered = yield* query.getSnapshot();
         assert.equal(
-          answered.threads.find((entry) => entry.id === threadId)?.messages.length,
-          2000,
+          Option.getOrThrow(yield* query.getThreadDetailById(threadId)).messages[0]?.id,
+          "old-question",
         );
-        assert.isFalse(
-          (yield* query.getShellSnapshot()).threads.find((entry) => entry.id === threadId)
-            ?.hasPendingAsyncUserInput,
-        );
+        for (const state of [
+          { dismissed: true, responseSequence: 2003 },
+          { response: { messageId: asMessageId("answer"), answers: ["main"] } },
+        ]) {
+          const input = { questions: [{ title: "Which branch?" }], ...state };
+          yield* sql`UPDATE projection_thread_messages
+            SET async_user_input_json=${JSON.stringify(input)}
+            WHERE thread_id=${threadId} AND message_id='old-question'`;
+          yield* resetShellSnapshotMemo;
+          const snapshot = yield* query.getSnapshot();
+          assert.equal(snapshot.threads.find((t) => t.id === threadId)?.messages.length, 2000);
+          const detail = Option.getOrThrow(yield* query.getThreadDetailById(threadId));
+          assert.equal(detail.messages.length, 2000);
+          assert.isFalse(detail.hasPendingAsyncUserInput);
+          assert.isFalse(
+            (yield* query.getShellSnapshot()).threads.find((t) => t.id === threadId)
+              ?.hasPendingAsyncUserInput,
+          );
+          const history = Option.getOrThrow(yield* query.getThreadDetailForExportById(threadId));
+          assert.deepStrictEqual(history.messages[0]?.asyncUserInput, input);
+        }
       }),
   );
 

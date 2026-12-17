@@ -878,6 +878,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
       case "thread.message.edit-and-resend":
       case "thread.approval.respond":
       case "thread.user-input.respond":
+      case "thread.async-user-input.dismiss":
       case "thread.sidechat.expire":
         return loadThreadDetailForDecider(command, commandReadModel, command.threadId);
       case "thread.message.user.bind-turn":

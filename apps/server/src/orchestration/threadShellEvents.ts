@@ -36,6 +36,8 @@ const OTHER_THREAD_SHELL_EVENT_TYPES = new Set<OrchestrationEvent["type"]>([
   "thread.proposed-plan-upserted",
   "thread.approval-response-requested",
   "thread.user-input-response-requested",
+  "thread.async-user-input-answered",
+  "thread.async-user-input-dismissed",
   "thread.reverted",
   "thread.conversation-rolled-back",
   "thread.session-set",

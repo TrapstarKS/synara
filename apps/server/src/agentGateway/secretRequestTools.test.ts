@@ -4,7 +4,7 @@ import path from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
-import { type SecretRequest, type SecretRequestId, ThreadId } from "@synara/contracts";
+import { type SecretRequest, ThreadId } from "@synara/contracts";
 import { Effect, Fiber, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { afterAll, beforeEach, describe, expect } from "vitest";
@@ -16,6 +16,7 @@ import {
   SecretRequestServiceLive,
 } from "../secrets/SecretRequestService.ts";
 import type { McpToolCallResult } from "./protocol.ts";
+import { SecretChecks } from "./secretChecks.ts";
 import { makeAgentGatewaySecretRequestTools } from "./secretRequestTools.ts";
 import type { ToolContext } from "./toolRuntime.ts";
 
@@ -58,12 +59,13 @@ const context: ToolContext = {
 
 const makeTool = Effect.gen(function* () {
   const service = yield* SecretRequestService;
+  const checks = new SecretChecks();
   const [tool] = makeAgentGatewaySecretRequestTools({
+    checks,
     secretRequests: service,
-    filePathOf: (id: SecretRequestId) => path.join(secretsDir, id),
     hasOwnerConnection: () => ownerConnected,
   });
-  return { service, tool: tool! };
+  return { service, tool: tool!, checks };
 });
 
 const payload = (result: McpToolCallResult): unknown =>
@@ -98,11 +100,41 @@ describe("synara_request_secret", () => {
         });
         const result = yield* Fiber.join(call);
 
-        const filePath = path.join(secretsDir, request.id);
+        const filePath = service.filePathOf(request.id)!;
+        expect(path.dirname(filePath)).toBe(secretsDir);
         expect(result.isError).toBeFalsy();
         expect(payload(result)).toEqual({ status: "fulfilled", path: filePath });
         expect(JSON.stringify(result)).not.toContain(FAKE_VALUE);
         expect(fs.readFileSync(filePath, "utf8")).toBe(FAKE_VALUE);
+      }),
+    ),
+  );
+
+  it.effect("keeps a one-use reference out of files and request metadata", () =>
+    run(
+      Effect.gen(function* () {
+        const { service, tool, checks } = yield* makeTool;
+        const call = yield* tool
+          .handler({ ...ARGS, target: "anthropic" }, context)
+          .pipe(Effect.forkChild);
+        const request = yield* awaitPending(service);
+        expect(request.target).toBe("anthropic");
+        const answer = yield* service.fulfill({
+          id: request.id,
+          threadId: request.threadId,
+          value: FAKE_VALUE,
+        });
+        const saved = payload(yield* Fiber.join(call)) as { secretRef: string };
+        expect(saved).toEqual({
+          status: "saved",
+          secretRef: expect.stringMatching(/^secret-ref:/),
+        });
+        expect(JSON.stringify([answer, saved])).not.toContain(FAKE_VALUE);
+        expect(service.filePathOf(request.id)).toBeUndefined();
+        expect(answer.path).toBeUndefined();
+        expect(JSON.stringify(answer)).not.toContain(saved.secretRef);
+        checks.cancel();
+        expect((yield* tool.handler({ secretRef: saved.secretRef }, context)).isError).toBe(true);
       }),
     ),
   );

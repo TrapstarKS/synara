@@ -21,21 +21,35 @@ with a usable resume cursor. Active tasks and approvals can defer that change.
   well past that same limit. Synara leaves both settings unchanged.
 - **Claude Code** needs auto-compact and a runtime that can disable native
   precomputation for this session. Synara respects explicit account and project
-  preferences. After an ordinary chat turn ends, Synara can run `/compact` on a
+  preferences. It skips the copy when Claude settings override credentials,
+  account selection or routing. After an ordinary chat turn ends, Synara can run `/compact` on a
   separate copy using the same account and model, without tools, hooks or MCP
   servers. It uses the CLI's reported auto-compact threshold. It starts at 95%
   of the available budget, or from 65% if another turn with the same growth
   would reach the threshold. Both percentages exclude the retained summary.
-  This follows the [T3 Code approach](https://github.com/pingdotgg/t3code/blob/9d7d56408a3edf994a41e01a91a1efbbecf71675/apps/server/src/orchestration-v2/BackgroundCompaction.ts)
-  with a stricter cut. Synara never splices new messages into a prepared transcript.
+  Synara never splices new messages into a prepared transcript.
 
 Only the next ordinary chat message can use a ready Claude copy. Synara checks
 the native boundary, the stored summary, both transcripts, the account, the
 model and the live session before switching. An early message continues on
 the original session immediately. A manual command, a changed source or an
-unverified copy also leaves the original in use. Native compaction can still
+unverified copy also leaves the original in use. If the CLI cannot confirm
+startup of the copy, Synara tries to resume the original session. Native compaction can still
 pause a long sequence of tool calls in the same turn. No CLI settings file is
 changed.
+
+## Recovering a blocked conversation
+
+If Claude is still starting, Synara waits up to 30 seconds for the current session
+to confirm support for the native compact command. A command discovery timeout
+leaves the saved message unsent. Retry after the session starts.
+
+On Windows, the Codex launcher can exit before a child process. Synara checks the
+captured process identities again before starting a replacement. **Unblock thread**
+abandons the unconfirmed operation and can release later queued work. Check the
+last operation before sending it again. A remaining process can still prevent a
+restart. Quit Synara normally on the computer running the chat and reopen it.
+If the problem continues, keep the server log around the first startup failure.
 
 ## CLI updates
 
@@ -93,17 +107,24 @@ and its workspace permissions. Ultra reasoning effort is independent of speed.
 The picker and `/fast` use the same selection for the current account and model.
 [Codex speed modes](https://learn.chatgpt.com/docs/agent-configuration/speed#ultrafast-mode)
 
-When workspace-managed configuration prevents isolated Codex title generation,
-Synara derives the automatic chat title locally from the task in the first
-message. That fallback uses no extra model request.
+Synara shows a short preview of the first message while it generates a title.
+On Windows, or when workspace policy prevents isolated Codex generation,
+Synara can ask the open Codex session for a title using `thread/sample`.
+The request uses the session’s account and model and can consume quota.
+Synara disables MCP for the sample and reads only the returned title, without
+adding a turn to the chat. If the session is closed or the CLI cannot sample,
+Synara keeps a local title. A manual rename takes precedence.
+
+Regenerating a title uses recent conversation context and the current objective.
+Both automatic and regenerated titles respect the word limit in Chat settings.
 
 Agents can rename a chat with `synara_set_thread_title`, for example when you ask
 for a new title after the conversation's goal changes. Without `threadId` it renames
 the agent's own chat; renaming a chat on another computer still needs `threadId`.
 Automatic titling does not overwrite a title set this way.
 
-Codex text generation (chat titles, recaps, composer predictions, branch names,
-commit messages and PR text) runs `codex exec` with every tool switched off, both
+Isolated Codex text generation (chat titles, recaps, composer predictions, branch
+names, commit messages and PR text) runs `codex exec` with every tool switched off, both
 through `--config` and in a private `config.toml`. Synara writes that file after
 reading the CLI version and leaves out switches the installed CLI cannot load:
 `agents.enabled` is set only on Codex 0.145 and newer, because older CLIs read every
@@ -469,8 +490,8 @@ session can use Synara's gateway tools, the policy also points the agent to
 
 Synara keeps a list of known secret values in server memory only; the list is never logged,
 persisted, or serialized. It holds the values of provider environment variables marked sensitive
-and of sensitive provider config fields from Settings, and it follows changes to them. Values sent
-through a secret request are added too and stay on the list until Synara restarts. Values shorter
+and of sensitive provider config fields from Settings, and it follows changes to them. File values are masked
+for 24 hours. At startup, Synara restores masks for the remaining lifetime of unexpired files. Values shorter
 than 8 characters are ignored, and matching is exact: there is no pattern-based guessing.
 
 Each known value is replaced with `[redacted]`, longest value first, in:
@@ -488,25 +509,40 @@ Synara does not know about, such as one typed straight into a chat, is not maske
 
 ### Asking the user for a secret
 
-An agent with the gateway tools can call `synara_request_secret` with a short label and a reason
-during an active turn. The chat's composer then shows a secure card with the label, the reason, and
-a masked field. The label and reason are written by the agent: they are displayed as text and do
-not authorize anything. The request expires after 10 minutes, and the call is refused when no owner
-window is connected.
+To request a credential, call `synara_request_secret` with a short `label` and `reason`. Check
+the purpose and destination on the card before entering a value. Pending requests time out after
+ten minutes by default. Ending the turn closes unanswered requests.
 
-- **Send** hands the value to the server through the owner-only `secretRequest.fulfill` RPC; the
-  field is cleared on send and the value is limited to 8 KiB. **Cancel** ends the request.
-- The server writes the value to a new file readable only by its owner (`0600`) in the
-  `secret-requests` folder of the app's private state directory, then returns only
-  `{status: "fulfilled", path}` to the agent. A cancelled or expired request returns that status and
-  no path.
-- The file is deleted at the end of the turn, on cancel, on expiry, and on shutdown, and the folder
-  is emptied when Synara starts. Stable and Beta use their own state directories. On Windows,
-  Synara relies on the state directory being private rather than setting a separate ACL.
-- The value never passes through the conversation, an orchestration command or event, SQLite,
-  memory, diagnostics, or the browser's storage. The request itself is kept in server memory only.
-- Paired phones and remote controllers cannot answer a secret request; only the owner on this
-  computer can.
+- **Check once** authorizes one API access check. Set `target` to `openai`, `anthropic` or
+  `github`. The server keeps the key in memory and returns an opaque `secretRef`. Call
+  `synara_request_secret` again with only that reference. It works once in the same session,
+  thread and turn for up to ten minutes. Synara sends the key to the exact HTTPS endpoint on
+  the card and returns the HTTP status. The response body and headers stay out of the tool
+  result. Synara refuses redirects and consumes the reference even on failure.
+- **Share with agent** is for commands that need the value. Set `delivery` to `file`. A request
+  with only a label and reason also uses this mode. The tool returns a private file path. The
+  program should read the file directly. The agent and other processes running as the same OS
+  user can read and copy the key. Use a short-lived, limited key.
+- The file lasts **24 hours from approval**, across turns and restarts. If the server is off at
+  expiry, it removes the file at the next startup. Deleting a file cannot revoke copies. On
+  Windows, access depends on the permissions of the private state directory.
+
+An owner window must be connected on the host or on a paired computer. A submission supports
+up to 8 KiB. Leaving the thread or losing the connection discards any unsent input.
+
+- A paired computer needs a human window authenticated by the desktop bridge. Its card uses
+  the host's request-specific public key to wrap a fresh AES-GCM key. The encrypted response is
+  bound to the request, thread, prompt, delivery mode, destination and deadline. Both computers
+  must support this protocol.
+  The bridge is trusted to deliver the host key. A peer cannot send a plaintext fallback.
+  A paired owner's window receives pending request labels and reasons for the host.
+  The composer shows only requests for the open thread.
+- The submission keeps the value out of chat, orchestration events and SQLite. Synara masks
+  known file values as described above. Reformatting a value or printing it in the terminal can
+  still expose it.
+- Client-role sessions and agent bridges cannot subscribe, cancel or fulfill these requests.
+  The separate `synara_read_private_github_issue` card accepts a GitHub token only in a local
+  host window. It uses the token to read one issue at `api.github.com` and discards it.
 
 ## Claude Code and Codex sessions outside Synara
 
@@ -1655,6 +1691,11 @@ answer draft. The composer and transcript share that draft, including navigation
 between chats in the same window, and cannot submit the same answer simultaneously.
 A suggested answer is never submitted automatically. The composer
 remains available and the agent can continue working while the question is unanswered.
+
+Choose **Ignore** beside a request or **Ignore all** above the composer to clear
+the current requests from **Needs you** on connected computers. This sends no
+answer and leaves the chat open. New questions still appear. You can still
+answer an ignored request from its original message in the transcript.
 
 The shared form keeps blocking prompts' existing auto-advance behavior. Async
 questions require an explicit submission and scope keyboard shortcuts to the

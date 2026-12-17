@@ -556,6 +556,10 @@
       "types": "./src/transportRace.ts",
       "import": "./src/transportRace.ts"
     },
+    "./secretRequest": {
+      "types": "./src/secretRequest.ts",
+      "import": "./src/secretRequest.ts"
+    },
     "./hostSecrets": {
       "types": "./src/hostSecrets.ts",
       "import": "./src/hostSecrets.ts"

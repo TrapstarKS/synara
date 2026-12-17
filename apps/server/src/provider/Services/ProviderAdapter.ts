@@ -293,6 +293,13 @@ export interface ProviderAdapterShape<TError> {
     numTurns: number,
   ) => Effect.Effect<ProviderThreadSnapshot, TError>;
 
+  readonly sampleThreadTitle?: (input: {
+    readonly threadId: ThreadId;
+    readonly turnId: TurnId;
+    readonly providerInstanceId: ProviderInstanceId;
+    readonly prompt: string;
+  }) => Effect.Effect<string | undefined, TError>;
+
   readonly compactThread?: (threadId: ThreadId) => Effect.Effect<void, TError>;
 
   readonly startClaudeCompaction?: (input: {

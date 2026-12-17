@@ -82,6 +82,7 @@ export const PEER_COMMAND_TYPE_ACCESS = {
   "thread.task.background": "allow",
   "thread.approval.respond": "allow",
   "thread.user-input.respond": "allow",
+  "thread.async-user-input.dismiss": "allow",
   "thread.checkpoint.revert": "allow",
   "thread.message.edit-and-resend": "allow",
   "thread.activity.append": "deny",
@@ -201,6 +202,7 @@ export function sanitizePeerDispatchCommand<C extends ClientOrchestrationCommand
       }
       case "thread.turn.interrupt":
         return { ...command, requestedBy: "user" };
+      case "thread.async-user-input.dismiss":
       case "thread.message.edit-and-resend":
       case "thread.checkpoint.revert":
         if ((yield* CurrentWsPeerActor) !== WS_PEER_ACTOR_HUMAN) {

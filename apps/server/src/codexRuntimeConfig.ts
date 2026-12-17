@@ -4,7 +4,10 @@ import * as fs from "node:fs/promises";
 import path from "node:path";
 import { parse } from "smol-toml";
 import { activeCodexProfile } from "./codexProcessEnv.ts";
-import { compareCodexCliVersions } from "./provider/codexCliVersion.ts";
+import {
+  compareCodexCliVersions,
+  MINIMUM_CODEX_ASYNC_COMPACTION_CLI_VERSION,
+} from "./provider/codexCliVersion.ts";
 import { buildCodexMcpConfigOverrides } from "./agentGateway/mcpInjection.ts";
 
 export const SYNARA_COMPETING_BROWSER_PLUGIN_NAMES = [
@@ -42,7 +45,10 @@ export async function buildCodexRuntimeConfig(input: {
   if (
     input.compactionCliVersion &&
     // Only pass experimental flags to versions verified to recognize them.
-    compareCodexCliVersions(input.compactionCliVersion, "0.169.0") >= 0 &&
+    compareCodexCliVersions(
+      input.compactionCliVersion,
+      MINIMUM_CODEX_ASYNC_COMPACTION_CLI_VERSION,
+    ) >= 0 &&
     ![config.features, activeCodexProfile(config)?.features].some(
       (features) =>
         features && typeof features === "object" && Object.hasOwn(features, "async_compaction"),

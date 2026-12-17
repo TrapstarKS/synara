@@ -1,5 +1,7 @@
 import { retainProviderHandoffHistory } from "@synara/shared/providerHandoff";
 import {
+  clearRemovedAsyncUserInputResponses,
+  updateAsyncUserInputMessages,
   hasPendingAsyncUserInput,
   retainMessagesWithPendingAsyncInputs,
 } from "@synara/shared/asyncUserInput";
@@ -10,10 +12,10 @@ import {
   OrchestrationSession,
   OrchestrationThread,
   ThreadAsyncUserInputAnsweredPayload,
+  ThreadAsyncUserInputDismissedPayload,
   ThreadClaudeCacheSetPayload,
   type OrchestrationMessageTextSegment,
 } from "@synara/contracts";
-import { clearRemovedAsyncUserInputResponses } from "@synara/shared/asyncUserInput";
 import { isGroupContainerKind } from "@synara/shared/projectContainers";
 import { isSidechatThread } from "@synara/shared/sidechatThread";
 import { pullRequestLinksFromEventPayload } from "@synara/shared/threadPullRequestLinks";
@@ -1042,35 +1044,34 @@ export function projectEvent(
         }),
       );
 
+    case "thread.async-user-input-dismissed":
     case "thread.async-user-input-answered":
-      return decodeForEvent(
-        ThreadAsyncUserInputAnsweredPayload,
-        event.payload,
-        event.type,
-        "payload",
-      ).pipe(
-        Effect.map((payload) => {
-          const thread = nextBase.threads.find((entry) => entry.id === payload.threadId);
-          if (!thread) return nextBase;
-          return {
-            ...nextBase,
-            threads: updateThread(nextBase.threads, payload.threadId, {
-              messages: thread.messages.map((message) =>
-                message.id === payload.messageId && message.asyncUserInput
-                  ? {
-                      ...message,
-                      asyncUserInput: {
-                        ...message.asyncUserInput,
-                        response: payload.response,
-                        responseSequence: event.sequence,
-                      },
-                    }
-                  : message,
-              ),
-            }),
-          };
-        }),
-      );
+      return Effect.gen(function* () {
+        const payload =
+          event.type === "thread.async-user-input-dismissed"
+            ? yield* decodeForEvent(
+                ThreadAsyncUserInputDismissedPayload,
+                event.payload,
+                event.type,
+                "payload",
+              )
+            : yield* decodeForEvent(
+                ThreadAsyncUserInputAnsweredPayload,
+                event.payload,
+                event.type,
+                "payload",
+              );
+        const thread = nextBase.threads.find((entry) => entry.id === payload.threadId);
+        if (!thread) return nextBase;
+        const messages = updateAsyncUserInputMessages(thread.messages, payload, event.sequence);
+        return {
+          ...nextBase,
+          threads: updateThread(nextBase.threads, payload.threadId, {
+            messages,
+            hasPendingAsyncUserInput: messages.some(hasPendingAsyncUserInput),
+          }),
+        };
+      });
 
     case "thread.message-sent":
       return Effect.gen(function* () {

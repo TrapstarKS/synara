@@ -1326,7 +1326,13 @@ function keepDetailOwnedTurnState<
   if (previousThread === undefined) return next;
   return {
     ...next,
-    shell: { ...next.shell, error: previousThread.error },
+    shell: {
+      ...next.shell,
+      error: previousThread.error,
+      ...(previousThread.hasPendingAsyncUserInput !== undefined
+        ? { hasPendingAsyncUserInput: previousThread.hasPendingAsyncUserInput }
+        : {}),
+    },
     session: previousThread.session ?? null,
     turnState: { ...next.turnState, latestTurn: previousThread.latestTurn },
   };
