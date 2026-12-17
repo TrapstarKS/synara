@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [1.0.77] — 2026-12-16
+
+- **Windows** checks for surviving Codex processes after the launcher exits and again on retry. An automated follow-up cannot clear a blocked delivery. Claude gives a slow session up to 30 seconds to confirm the native compact command before sending it.
+- **Secrets** can be shared through a paired computer. Check access to a supported API once, or explicitly share a private file with the agent for 24 hours. Commands can read and copy a shared file.
+- **Notifications** can be cleared for a project and its child threads. Dismiss unanswered questions without archiving the conversation.
+- **Titles** can use the active Codex session on Windows when isolated generation is unavailable. Regeneration considers the conversation and preserves manual titles.
+- **Background compaction** checks Claude session settings and verifies a prepared copy before switching. Codex uses the supported CLI setting for the selected account.
+
 ## [1.0.76] — 2026-12-16
 
 - **Mates** opens on All. See teammates from connected computers side by side, filter by computer, and open a chat where it runs.
