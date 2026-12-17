@@ -161,6 +161,13 @@ function waitForOwnedProcessExit(process: ProcessExitHandle): Promise<void> {
   });
 }
 
+// A retry must follow the same owned exit watcher, even if the OS has already reused its PID.
+const childExitWatchers = new WeakMap<ProcessExitHandle, Promise<void>>();
+const failedCaptures = new WeakMap<
+  Promise<unknown>,
+  { rootPid: number; tree: CapturedProcessTree; capturedBeforeRootExit: boolean }
+>();
+
 export async function teardownChildProcessTree(
   process: ProcessExitHandle,
   teardownProcessTree: typeof teardownProviderProcessTree = teardownProviderProcessTree,
@@ -170,10 +177,12 @@ export async function teardownChildProcessTree(
     if (didProcessFailToSpawn(process)) return { escalated: false, signalErrors: [] };
     throw new Error("Cannot prove process exit because the spawned process has no PID.");
   }
-  return teardownProcessTree({
-    rootPid: process.pid,
-    rootExited: waitForOwnedProcessExit(process),
-  });
+  const rootExited = childExitWatchers.get(process) ?? waitForOwnedProcessExit(process);
+  childExitWatchers.set(process, rootExited);
+  const result = await teardownProcessTree({ rootPid: process.pid, rootExited });
+  childExitWatchers.delete(process);
+  failedCaptures.delete(rootExited);
+  return result;
 }
 
 export function teardownEffectProcessTree(
@@ -334,7 +343,10 @@ export async function teardownProviderProcessTree(
   );
 
   try {
-    const tree = await captureTree(input.rootPid);
+    const failed = failedCaptures.get(input.rootExited);
+    const previous = failed?.rootPid === input.rootPid ? failed : undefined;
+    if (previous) await Promise.resolve();
+    const current = previous && rootExited ? previous.tree : await captureTree(input.rootPid);
     // PPID traversal after root exit can miss reparented descendants, so cleanup is no proof of no surviving side effects.
     // The exit promise alone is insufficient: native exit can precede its callback.
     const rootRunningAfterCapture =
@@ -351,7 +363,22 @@ export async function teardownProviderProcessTree(
             : {}),
         })
       ).catch(() => false));
-    const capturedBeforeRootExit = rootRunningAfterCapture && !rootExited;
+    const freshCapture = rootRunningAfterCapture && !rootExited;
+    const capturedBeforeRootExit = freshCapture || previous?.capturedBeforeRootExit === true;
+    let tree = current;
+    if (previous && !freshCapture) {
+      tree = previous.tree;
+    } else if (previous && previous.tree.descendants.length > 0) {
+      // A child can detach between attempts even while the root is running.
+      const currentPids = new Set(current.descendants.map(({ pid }) => pid));
+      tree = {
+        ...current,
+        descendants: [
+          ...current.descendants,
+          ...previous.tree.descendants.filter(({ pid }) => !currentPids.has(pid)),
+        ],
+      };
+    }
     const signalErrors: Error[] = [];
 
     const signal = (
@@ -378,7 +405,8 @@ export async function teardownProviderProcessTree(
       return inspection.verified ? inspection.survivors : null;
     };
 
-    const waitForExitProof = async (timeoutMs: number) => {
+    let forceDescendantsVerified = false;
+    const waitForExitProof = async (timeoutMs: number, forceWindowsSurvivors = false) => {
       const deadline = now() + timeoutMs;
       const inspectIntervalMs = positiveDuration(
         input.inspectIntervalMs,
@@ -398,6 +426,20 @@ export async function teardownProviderProcessTree(
           if (remainingDescendants !== null && remainingDescendants.length === 0) {
             return { proven: true as const, remainingDescendants };
           }
+          if (
+            forceWindowsSurvivors &&
+            remainingDescendants !== null &&
+            (!forceDescendantsVerified || sinceLastInspect !== null)
+          ) {
+            // taskkill may lose the root mid-flight. Give a prior direct signal one observation interval to settle.
+            signal(
+              "SIGKILL",
+              false,
+              { descendants: [...remainingDescendants], captureComplete: true },
+              true,
+            );
+            forceWindowsSurvivors = false;
+          }
         }
         remainingMs = deadline - now();
         if (remainingMs <= 0) break;
@@ -416,14 +458,13 @@ export async function teardownProviderProcessTree(
       return { proven: false as const, remainingDescendants };
     };
 
-    signal("SIGTERM", !rootExited);
+    if (!previous || freshCapture) signal("SIGTERM", !rootExited, current);
     const graceful = await waitForExitProof(
       positiveDuration(input.termGraceMs, DEFAULT_TERM_GRACE_MS),
     );
     if (graceful.proven) return { escalated: false, signalErrors, capturedBeforeRootExit };
 
     let forceTree = tree;
-    let forceDescendantsVerified = false;
     if (platform === "win32" && rootExited && tree.captureComplete !== false) {
       // With the Windows root gone taskkill /T cannot own traversal; re-snapshot via CIM and pass only identity-matched descendants.
       const forceInspection = await inspectTree(
@@ -446,9 +487,11 @@ export async function teardownProviderProcessTree(
     signal("SIGKILL", !rootExited, forceTree, forceDescendantsVerified);
     const forced = await waitForExitProof(
       positiveDuration(input.forceExitMs, DEFAULT_FORCE_EXIT_MS),
+      platform === "win32",
     );
     if (forced.proven) return { escalated: true, signalErrors, capturedBeforeRootExit };
 
+    failedCaptures.set(input.rootExited, { rootPid: input.rootPid, tree, capturedBeforeRootExit });
     throw new ProviderProcessExitUnprovenError({
       rootPid: input.rootPid,
       rootExited,

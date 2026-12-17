@@ -357,13 +357,18 @@ export function createProcessTreeKiller(
     }) => {
       // Refuse even with a caller-supplied tree: signalTree runs taskkill /T on the live tree, so an unsafe rootPid kills far more.
       if (isUnsafeProcessTreeRoot(rootPid)) return;
-      const capturedProcesses = capturedProcessesForSignal(
-        tree.descendants,
-        signal,
-        deps.readCurrentProcesses,
-        verifiedDescendants,
-      );
+      // A Windows PID is safe to signal directly only after a fresh CIM identity check.
+      const capturedProcesses =
+        deps.platform === "win32" && !verifiedDescendants
+          ? []
+          : capturedProcessesForSignal(
+              tree.descendants,
+              signal,
+              deps.readCurrentProcesses,
+              verifiedDescendants,
+            );
       for (const descendant of capturedProcesses.toReversed()) {
+        if (descendant.pid === rootPid || descendant.pid === globalThis.process.pid) continue;
         const error = deps.signalPid(descendant.pid, signal);
         if (error) onError(error, { pid: descendant.pid, source: "captured" });
       }
@@ -496,10 +501,19 @@ export async function inspectProcessTree(
   const childrenByParentPid = await (
     options.captureWindowsChildren ?? captureWindowsProcessChildrenMap
   )();
-  return inspectCapturedProcesses(
-    tree.descendants,
-    childrenByParentPid ? processesByPid(childrenByParentPid) : null,
-  );
+  const currentProcesses = childrenByParentPid ? processesByPid(childrenByParentPid) : null;
+  for (const expected of tree.descendants) {
+    const current = currentProcesses?.get(expected.pid);
+    if (
+      current &&
+      (!expected.startedAt ||
+        !current.startedAt ||
+        (expected.startedAt === current.startedAt && expected.command !== current.command))
+    ) {
+      return { verified: false, survivors: [...tree.descendants] };
+    }
+  }
+  return inspectCapturedProcesses(tree.descendants, currentProcesses);
 }
 
 export function signalProcessTree(input: {

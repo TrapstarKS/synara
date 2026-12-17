@@ -124,10 +124,25 @@ describe("Windows process-tree controller", () => {
     });
   });
 
+  it.each([
+    { pid: 101, command: "worker.exe" },
+    { pid: 101, command: "different.exe", startedAt: "123" },
+  ])("keeps ambiguous Windows identities unverified for $command", async (current) => {
+    const expected = { pid: 101, command: "worker.exe", startedAt: "123" };
+    const tree = { descendants: [expected], captureComplete: true };
+    await expect(
+      inspectProcessTree(tree, {
+        platform: "win32",
+        captureWindowsChildren: async () => new Map([[900, [current]]]),
+      }),
+    ).resolves.toEqual({ verified: false, survivors: [expected] });
+  });
+
   it("force-signals identity-verified descendants without a POSIX command lookup", () => {
     const signalled: Array<{ pid: number; signal: "SIGTERM" | "SIGKILL" }> = [];
     let commandLookups = 0;
     const killer = createProcessTreeKiller({
+      platform: "win32",
       captureChildrenMap: () => new Map(),
       readCurrentProcesses: () => {
         commandLookups += 1;
@@ -166,6 +181,7 @@ describe("Windows process-tree controller", () => {
     const signalled: number[] = [];
     let commandLookups = 0;
     const killer = createProcessTreeKiller({
+      platform: "linux",
       captureChildrenMap: () => new Map(),
       readCurrentProcesses: () => {
         commandLookups += 1;
@@ -313,7 +329,7 @@ describe("signal target and captured identity safeguards", () => {
       includeRootTree: false,
       verifiedDescendants: true,
       tree: {
-        descendants: [0, 1, -1, 1.5, NaN, Infinity, 2 ** 32 + 1].map((pid) => ({
+        descendants: [0, 1, -1, 1.5, NaN, Infinity, 2 ** 32 + 1, 100, process.pid].map((pid) => ({
           pid,
           command: "invalid",
         })),
@@ -334,7 +350,7 @@ describe("signal target and captured identity safeguards", () => {
         ]),
     );
     const signalPid = vi.fn(() => null);
-    const killer = createProcessTreeKiller({ readCurrentProcesses, signalPid });
+    const killer = createProcessTreeKiller({ platform: "linux", readCurrentProcesses, signalPid });
     const tree = { descendants: [original, unchanged] };
     killer.signal({
       rootPid: 100,

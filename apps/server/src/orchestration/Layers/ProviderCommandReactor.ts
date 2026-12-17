@@ -11277,11 +11277,11 @@ const make = Effect.gen(function* () {
         return true;
       }
 
-      // A fresh user turn is an explicit decision to move past an older turn
-      // start whose provider acceptance could not be proven. Abandon that one
-      // delivery without replaying it, then let the new message proceed. Keep
-      // quarantines for ambiguous mutations such as rollback and task control.
-      if (event.type === "thread.turn-start-requested" && !event.payload.awaitPrecondition) {
+      if (
+        event.type === "thread.turn-start-requested" &&
+        event.payload.dispatchOrigin === "user" &&
+        !event.payload.awaitPrecondition
+      ) {
         const blocker = yield* deliveryRepository.firstBlockingDeliveryForThread({
           consumerName: PROVIDER_COMMAND_REACTOR_CONSUMER,
           threadId: event.payload.threadId,
@@ -11296,7 +11296,7 @@ const make = Effect.gen(function* () {
             sourceEvent?.type === "thread.turn-start-requested" ||
             sourceEvent?.type === "thread.message-edit-resend-requested"
           ) {
-            const reconciled = yield* deliveryRepository.reconcile({
+            const reconciliation = deliveryRepository.reconcile({
               reconciliationId: crypto.randomUUID(),
               consumerName: PROVIDER_COMMAND_REACTOR_CONSUMER,
               eventSequence: blocker.value.eventSequence,
@@ -11307,6 +11307,13 @@ const make = Effect.gen(function* () {
               note: "A newer user turn superseded the unresolved turn start; the older request was not replayed.",
               reconciledAt: new Date().toISOString(),
             });
+            const reconciled = yield* blocker.value.state === "uncertain"
+              ? withClaudeSendRecoverySafe(sourceEvent, reconciliation).pipe(
+                  Effect.catchTag("ProviderDeliveryRecoveryError", () =>
+                    Effect.succeed(Option.none()),
+                  ),
+                )
+              : reconciliation;
             if (Option.isSome(reconciled)) {
               quarantinedThreads.delete(event.payload.threadId);
               yield* Effect.logInfo("new user turn cleared an unresolved prior turn start", {

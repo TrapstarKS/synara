@@ -76,6 +76,7 @@ import {
   MINIMUM_CODEX_EXCLUDE_TURNS_CLI_VERSION,
   CODEX_CLI_UNPARSEABLE_VERSION_MESSAGE,
 } from "./provider/codexCliVersion.ts";
+import { teardownProviderProcessTree } from "./platform/supervisedProcessTeardown.ts";
 import { REPEATED_FAILURE_NOTE_BLOCK } from "./provider/repeatedFailureGuard.ts";
 
 let testCodexRoot: string;
@@ -420,6 +421,61 @@ describe("Codex startup admission", () => {
       expect(fake.children).toHaveLength(20);
     } finally {
       await Promise.all(managers.map(({ manager }) => manager.stopAll()));
+    }
+  });
+
+  it("keeps a failed Windows launch blocked until its detached child has actually exited", async () => {
+    const fake = createSyntheticCodexAppServer();
+    const { manager } = createSyntheticCodexManager(fake);
+    const input = startInput(1);
+    const internals = manager as unknown as {
+      sendThreadOpenRequest: () => Promise<unknown>;
+      teardownProcessTree: typeof teardownProviderProcessTree;
+    };
+    const open = vi
+      .spyOn(internals, "sendThreadOpenRequest")
+      .mockRejectedValueOnce(new Error("startup failed"));
+    const child = { pid: 51_000, command: "helper", startedAt: "100" };
+    let detached = false;
+    let running = true;
+    let now = 0;
+    internals.teardownProcessTree = async (request) => {
+      if (request.rootPid !== fake.children[0]?.pid) return { escalated: false, signalErrors: [] };
+      return teardownProviderProcessTree(request, {
+        platform: "win32",
+        now: () => now,
+        sleep: async (ms) => {
+          now += ms;
+        },
+        isRootRunning: async () => !detached,
+        processTreeKiller: {
+          capture: () => ({ descendants: detached ? [] : [child], captureComplete: true }),
+          inspect: (tree) => ({ verified: true, survivors: running ? tree.descendants : [] }),
+          signal: ({ includeRootTree }) => {
+            if (!includeRootTree) return;
+            detached = true;
+            fake.children[0]!.emit("exit", 0, null);
+          },
+        },
+      });
+    };
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await expect(manager.startSession(input)).rejects.toThrow(
+          "descendants still running: 51000",
+        );
+        expect(manager.hasSession(input.threadId)).toBe(false);
+        expect(fake.children).toHaveLength(1);
+      }
+      running = false;
+      await manager.startSession(input);
+      expect(fake.children).toHaveLength(2);
+      expect(manager.hasSession(input.threadId)).toBe(true);
+      expect(fake.requests.filter((request) => request.method === "turn/start")).toHaveLength(0);
+    } finally {
+      open.mockRestore();
+      running = false;
+      await manager.stopAll();
     }
   });
 

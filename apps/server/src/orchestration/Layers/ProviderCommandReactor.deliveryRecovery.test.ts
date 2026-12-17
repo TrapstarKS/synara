@@ -1795,6 +1795,56 @@ describe("ProviderCommandReactor", () => {
     expect(harness.startSession).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ["codex", "automation"],
+    ["codex", "agent"],
+    ["claudeAgent", "user"],
+  ] as const)(
+    "keeps an uncertain %s send blocked after follow-up from %s",
+    async (provider, dispatchOrigin) => {
+      const harness = await createHarness({
+        threadModelSelection:
+          provider === "claudeAgent"
+            ? { provider, model: "claude-fable-5-1" }
+            : { provider, model: "gpt-5-codex" },
+        listRetainedSessions: () => Effect.succeed([]),
+      });
+      harness.sendTurn.mockReturnValueOnce(
+        Effect.fail(
+          new ProviderAdapterRequestError({
+            provider,
+            method: "turn/start",
+            detail: "connection closed after request write",
+          }),
+        ),
+      );
+      await dispatchHarnessUserTurn(harness, {
+        messageId: "uncertain-send",
+        text: "first message",
+        createdAt: new Date().toISOString(),
+      });
+      await harness.drain();
+      const blocker = harness.deliveryRepository.firstBlockingDeliveryForThread({
+        consumerName: PROVIDER_COMMAND_REACTOR_CONSUMER,
+        threadId: "thread-1",
+      });
+      const original = await Effect.runPromise(blocker);
+      expect(Option.getOrThrow(original).state).toBe("uncertain");
+
+      await dispatchHarnessUserTurn(harness, {
+        messageId: "blocked-follow-up",
+        text: "follow-up",
+        dispatchOrigin,
+        createdAt: new Date().toISOString(),
+      });
+      await harness.drain();
+      expect(await Effect.runPromise(blocker)).toEqual(original);
+      expect(harness.sendTurn).toHaveBeenCalledTimes(1);
+      if (provider === "claudeAgent")
+        expect(harness.getRuntimeSessionStopTarget).toHaveBeenCalled();
+    },
+  );
+
   it("REL-01B gate: quarantines one thread and resumes it after explicit safe retry", async () => {
     const failure = new ProviderAdapterRequestError({
       provider: "codex",

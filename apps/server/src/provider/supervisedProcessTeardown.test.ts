@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 
 import type {
@@ -8,9 +9,14 @@ import type {
 } from "../terminal/processTreeKiller";
 import {
   ProviderProcessExitUnprovenError,
+  teardownChildProcessTree,
   teardownProviderProcessTree,
 } from "./supervisedProcessTeardown";
-import { defaultProcessTreeKiller } from "../platform/processTreeController";
+import {
+  createProcessTreeKiller,
+  defaultProcessTreeKiller,
+  inspectProcessTree,
+} from "../platform/processTreeController";
 import type { TeardownProcessChildrenSnapshotObserver } from "../platform/windowsProcessSnapshot";
 
 function deterministicClock() {
@@ -342,6 +348,195 @@ describe("teardownProviderProcessTree", () => {
       includeRootTree: false,
       verifiedDescendants: true,
       descendants: [grandchild],
+    });
+  });
+
+  it.each(["late root exit", "unavailable escalation snapshot", "failed first signal"])(
+    "forces only verified Windows survivors after %s, then checks exit again",
+    async (scenario) => {
+      const rootExit = deferred<void>();
+      const worker = { pid: 802, command: "worker.exe", startedAt: "123" };
+      const recycled = { ...worker, pid: 803 };
+      let running = true;
+      let probes = 0;
+      const failure = new Error("process busy");
+      const retry = scenario === "failed first signal";
+      const readCurrentProcesses = vi.fn(() => null);
+      const signalPid = vi.fn((): Error | null => {
+        running = false;
+        return null;
+      });
+      if (retry) signalPid.mockReturnValueOnce(failure);
+      const signalTree = vi.fn((_pid: number, signal: TerminalKillSignal) => {
+        if (signal === "SIGKILL" || scenario !== "late root exit") {
+          rootExit.resolve(undefined);
+        }
+      });
+      const killer = createProcessTreeKiller({
+        platform: "win32",
+        readCurrentProcesses,
+        signalPid,
+        signalTree,
+      });
+      const result = await teardownProviderProcessTree(
+        { rootPid: 801, rootExited: rootExit.promise, termGraceMs: 5, forceExitMs: 500, pollMs: 5 },
+        {
+          platform: "win32",
+          isRootRunning: async () => true,
+          captureProcessTree: async () => ({
+            descendants: [worker, recycled],
+            captureComplete: true,
+          }),
+          inspectProcessTree: (tree) =>
+            inspectProcessTree(tree, {
+              platform: "win32",
+              captureWindowsChildren: async () => {
+                probes += 1;
+                if (scenario === "unavailable escalation snapshot" && probes === 3) return null;
+                const current = [{ ...recycled, startedAt: "124" }];
+                if (running) current.push(worker);
+                return new Map([[900, current]]);
+              },
+            }),
+          processTreeKiller: killer,
+          ...deterministicClock(),
+        },
+      );
+      expect(result).toEqual({
+        escalated: true,
+        signalErrors: retry ? [failure] : [],
+        capturedBeforeRootExit: true,
+      });
+      expect(signalTree).toHaveBeenCalledTimes(scenario === "late root exit" ? 2 : 1);
+      expect(signalPid.mock.calls).toEqual(
+        retry
+          ? [
+              [worker.pid, "SIGKILL"],
+              [worker.pid, "SIGKILL"],
+            ]
+          : [[worker.pid, "SIGKILL"]],
+      );
+      expect(readCurrentProcesses).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps detached descendants on the same child across retries, never on a reused root PID", async () => {
+    const child = Object.assign(new EventEmitter(), {
+      pid: 69744,
+      exitCode: null,
+      signalCode: null,
+    });
+    const worker = { pid: 71512, command: "worker.exe", startedAt: "123" };
+    let current = worker;
+    const capture = vi.fn(async () => ({ descendants: [worker], captureComplete: true }));
+    const signalTree = vi.fn(() => child.emit("exit"));
+    const signalPid = vi.fn(() => null);
+    const killer = createProcessTreeKiller({ platform: "win32", signalTree, signalPid });
+    const teardown: typeof teardownProviderProcessTree = (input) =>
+      teardownProviderProcessTree(
+        { ...input, termGraceMs: 5, forceExitMs: 5, pollMs: 5 },
+        {
+          platform: "win32",
+          isRootRunning: async () => true,
+          captureProcessTree: capture,
+          inspectProcessTree: (tree) =>
+            inspectProcessTree(tree, {
+              platform: "win32",
+              captureWindowsChildren: async () => new Map([[900, [current]]]),
+            }),
+          processTreeKiller: killer,
+          ...deterministicClock(),
+        },
+      );
+    const unproven = { rootExited: true, captureComplete: true, remainingDescendantPids: [71512] };
+    await expect(teardownChildProcessTree(child, teardown)).rejects.toMatchObject(unproven);
+    capture.mockResolvedValue({ descendants: [], captureComplete: true });
+    await expect(teardownChildProcessTree(child, teardown)).rejects.toMatchObject(unproven);
+    expect(capture).toHaveBeenCalledOnce();
+    expect(signalTree).toHaveBeenCalledOnce();
+    expect(signalPid.mock.calls).toEqual([
+      [71512, "SIGKILL"],
+      [71512, "SIGKILL"],
+    ]);
+
+    const unrelated = Object.assign(new EventEmitter(), {
+      pid: child.pid,
+      exitCode: 0,
+      signalCode: null,
+    });
+    await expect(teardownChildProcessTree(unrelated, teardown)).resolves.toMatchObject({
+      capturedBeforeRootExit: false,
+    });
+    expect(capture).toHaveBeenCalledTimes(2);
+    current = { ...worker, startedAt: "124" };
+    await expect(teardownChildProcessTree(child, teardown)).resolves.toMatchObject({
+      capturedBeforeRootExit: true,
+    });
+    expect(capture).toHaveBeenCalledTimes(2);
+    expect(signalPid).toHaveBeenCalledTimes(2);
+    expect(signalTree).toHaveBeenCalledOnce();
+  });
+
+  it("cannot replace an incomplete capture with an empty post-exit tree on retry", async () => {
+    const child = Object.assign(new EventEmitter(), { pid: 801, exitCode: 0, signalCode: null });
+    const capture = vi.fn(() => ({ descendants: [], captureComplete: false }));
+    const teardown: typeof teardownProviderProcessTree = (input) =>
+      teardownProviderProcessTree(
+        { ...input, termGraceMs: 5, forceExitMs: 5 },
+        {
+          platform: "win32",
+          processTreeKiller: {
+            capture,
+            signal: vi.fn(),
+            inspect: () => ({ verified: true, survivors: [] }),
+          },
+          ...deterministicClock(),
+        },
+      );
+    await expect(teardownChildProcessTree(child, teardown)).rejects.toMatchObject({
+      rootExited: true,
+      captureComplete: false,
+    });
+    capture.mockReturnValue({ descendants: [], captureComplete: true });
+    await expect(teardownChildProcessTree(child, teardown)).rejects.toMatchObject({
+      rootExited: true,
+      captureComplete: false,
+    });
+    expect(capture).toHaveBeenCalledOnce();
+  });
+
+  it("retains detached identities alongside newly captured children if the root was still alive", async () => {
+    const child = Object.assign(new EventEmitter(), { pid: 801, exitCode: null, signalCode: null });
+    const detached = { pid: 802, command: "first.exe", startedAt: "123" };
+    const added = { pid: 803, command: "next.exe", startedAt: "124" };
+    const capture = vi.fn(() => ({ descendants: [detached], captureComplete: true }));
+    const teardown: typeof teardownProviderProcessTree = (input) =>
+      teardownProviderProcessTree(
+        { ...input, termGraceMs: 5, forceExitMs: 5 },
+        {
+          platform: "win32",
+          isRootRunning: async () => true,
+          processTreeKiller: {
+            capture,
+            inspect: (tree) => ({ verified: true, survivors: tree.descendants }),
+            signal: ({ signal, tree }) => {
+              if (signal === "SIGTERM" && tree.descendants.includes(added)) {
+                expect(tree.descendants).toEqual([added]);
+                child.emit("exit");
+              }
+            },
+          },
+          ...deterministicClock(),
+        },
+      );
+    await expect(teardownChildProcessTree(child, teardown)).rejects.toMatchObject({
+      rootExited: false,
+      remainingDescendantPids: [802],
+    });
+    capture.mockReturnValue({ descendants: [added], captureComplete: true });
+    await expect(teardownChildProcessTree(child, teardown)).rejects.toMatchObject({
+      rootExited: true,
+      remainingDescendantPids: [803, 802],
     });
   });
 

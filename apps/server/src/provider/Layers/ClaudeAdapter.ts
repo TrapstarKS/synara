@@ -965,6 +965,8 @@ export interface ClaudeAdapterLiveOptions {
 }
 
 const CLAUDE_NATIVE_COMMAND_LOOKUP_TIMEOUT_MS = 2_000;
+// supportedCommands() waits on the same cold SDK initialization even if retried.
+const CLAUDE_COMPACTION_DISCOVERY_TIMEOUT = Duration.seconds(30);
 const CLAUDE_ARTIFACT_TOOL_NAME = "Artifact";
 // `/slides` registers only while the Artifact tool is live. Used until a session
 // reports its real tool list; discovery processes never reach that message.
@@ -9788,7 +9790,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                 ),
               ),
             ),
-            Effect.timeoutOption(Duration.seconds(5)),
+            Effect.timeoutOption(CLAUDE_COMPACTION_DISCOVERY_TIMEOUT),
           );
           if (Option.isNone(commands)) {
             return yield* new ProviderAdapterValidationError({

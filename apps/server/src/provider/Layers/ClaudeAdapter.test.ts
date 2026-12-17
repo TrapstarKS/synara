@@ -16822,7 +16822,7 @@ describe("Claude explicit native compaction", () => {
                   )
                 : adapter.startClaudeCompaction!(input)
           ).pipe(Effect.result, Effect.forkChild);
-          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(discoveryOutcome === "ready" ? "15 seconds" : "2 seconds");
           if (discoveryOutcome !== "ready") {
             if (delayedPublication) {
               yield* Deferred.succeed(discovery, [fakeSlashCommand("compact")]);
@@ -17000,22 +17000,40 @@ describe("Claude explicit native compaction", () => {
     );
   });
 
-  it.effect("bounds native command discovery without queueing a prompt", () => {
+  it.effect("ignores late command discovery after timeout and allows a fresh retry", () => {
     const harness = makeHarness();
-    harness.query.supportedCommandsNeverResolves = true;
     return Effect.gen(function* () {
       const adapter = yield* ClaudeAdapter;
-      yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access" });
+      yield* adapter.startSession({
+        threadId: THREAD_ID,
+        runtimeMode: "full-access",
+        resumeCursor: { resume: nativeSessionId },
+      });
+      const late = Promise.withResolvers<ReturnType<typeof fakeSlashCommand>[]>();
+      const discovery = vi
+        .spyOn(harness.query, "supportedCommands")
+        .mockReturnValueOnce(late.promise);
+      yield* Effect.addFinalizer(() => Effect.sync(() => discovery.mockRestore()));
       const operation = yield* adapter.startClaudeCompaction!({
         threadId: THREAD_ID,
         turnId: compactionTurnId,
-      }).pipe(Effect.result, Effect.forkChild);
-      yield* TestClock.adjust("5 seconds");
-      const result = yield* Fiber.join(operation);
-      assert.equal(result._tag, "Failure");
-      if (result._tag === "Failure")
-        assert.include(providerValidationIssue(result.failure), "command discovery timed out");
-      assert.isUndefined((yield* adapter.listSessions())[0]?.activeTurnId);
+      }).pipe(Effect.flip, Effect.forkChild);
+      yield* TestClock.adjust("30 seconds");
+      const failure = yield* Fiber.join(operation);
+      assert.include(providerValidationIssue(failure), "command discovery timed out");
+      late.resolve([fakeSlashCommand("compact")]);
+      yield* TestClock.adjust("1 second");
+      const [session] = yield* adapter.listSessions();
+      assert.isUndefined(session?.activeTurnId);
+      assert.deepInclude(session?.resumeCursor, { resume: nativeSessionId });
+      harness.query.supportedCommandList = [fakeSlashCommand("compact")];
+      const input = "/compact Preserve project decisions";
+      yield* adapter.sendTurn({ threadId: THREAD_ID, input, attachments: [] });
+      assert.equal(discovery.mock.calls.length, 2);
+      const prompt = yield* Effect.promise(() =>
+        harness.getLastCreateQueryInput()!.prompt[Symbol.asyncIterator]().next(),
+      );
+      assert.deepEqual(prompt.value?.message.content, [{ type: "text", text: input }]);
     }).pipe(
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
       Effect.provide(harness.layer),
