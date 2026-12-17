@@ -1,6 +1,6 @@
 import { MessageId, ThreadId, TurnId } from "@synara/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { formatShortTimestamp } from "../../timestampFormat";
 import { makeActivity } from "../../storeTestFixtures";
 import { deriveWorkLogEntries, type WorkLogEntry } from "../../workLog";
@@ -99,6 +99,19 @@ function matchMedia() {
     removeEventListener: () => {},
   };
 }
+
+// The timeline imports Mates navigation, but these static renders have no browser history.
+vi.mock(import("@tanstack/react-router"), async (importOriginal) => {
+  const router = await importOriginal();
+  return {
+    ...router,
+    createBrowserHistory: () => router.createMemoryHistory({ initialEntries: ["/"] }),
+  };
+});
+
+afterAll(() => {
+  vi.unstubAllGlobals();
+});
 
 beforeAll(() => {
   const classList = {

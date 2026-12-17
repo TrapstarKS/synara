@@ -20,24 +20,39 @@ const workflows = JSON.parse(
     { cwd: repoRoot, encoding: "utf8", timeout: 10_000 },
   ),
 );
-const prWorkflows = new Set([
-  "ci.yml",
-  "cua-native-check.yml",
-  "cua-linux-check.yml",
-  "validate-marketing.yml",
-]);
+const prChecks = {
+  "ci.yml": ["pull_request", "workflow_dispatch"],
+  "cua-native-check.yml": ["pull_request", "workflow_dispatch"],
+  "cua-linux-check.yml": ["pull_request", "workflow_dispatch"],
+  "validate-marketing.yml": ["pull_request", "workflow_dispatch"],
+  "deploy-account-api.yml": ["pull_request", "workflow_dispatch"],
+  "defender-prerequisites.yml": ["pull_request"],
+  "editor-integration-check.yml": ["pull_request"],
+  "pr-labels.yml": ["pull_request_target"],
+};
 
-test("fork workflows are manual except the four retained PR checks", () => {
-  for (const name of prWorkflows) assert.ok(workflows[name], `Missing PR check: ${name}`);
+test("fork workflows are manual except for the retained PR checks", () => {
+  for (const name of Object.keys(prChecks)) assert.ok(workflows[name], `Missing PR check: ${name}`);
   for (const [name, workflow] of Object.entries(workflows)) {
     const triggers = Object.keys(workflow.on).toSorted();
-    // Reusable workflows only run when a manual workflow calls them.
-    if (triggers.length === 1 && triggers[0] === "workflow_call") continue;
-    const expected = prWorkflows.has(name)
-      ? ["pull_request", "workflow_dispatch"]
-      : ["workflow_dispatch"];
-    assert.deepEqual(triggers, expected, name);
+    const fallback = name === "release-platform.yml" ? ["workflow_call"] : ["workflow_dispatch"];
+    assert.deepEqual(triggers, prChecks[name] ?? fallback, name);
   }
+});
+
+test("PR verification cannot deploy the account API or run contributor code with label permissions", () => {
+  const api = workflows["deploy-account-api.yml"];
+  assert.equal(api.on.workflow_dispatch.inputs.deploy.default, false);
+  assert.equal(
+    api.jobs.deploy.if,
+    "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.deploy",
+  );
+  const labels = workflows["pr-labels.yml"];
+  assert.deepEqual(Object.keys(labels.jobs), ["label"]);
+  assert.deepEqual(
+    labels.jobs.label.steps.map((step) => step.uses),
+    ["actions/labeler@v6"],
+  );
 });
 
 const sync = workflows["fork-upstream-sync.yml"].jobs.sync;
